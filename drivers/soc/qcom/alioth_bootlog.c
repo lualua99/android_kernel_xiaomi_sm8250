@@ -34,6 +34,8 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
+#include <linux/namei.h>
+#include <linux/fs.h>
 #include <asm/barrier.h>
 #include <asm/cacheflush.h>
 #include <asm/page.h>
@@ -166,11 +168,18 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 /*
  * Splash marks, one per initcall level, so the colour left on the panel says
  * how far the boot got.  The panel keeps scanning the splash buffer until a
- * display driver takes over, and these run long before any 40s timeout.
+ * display driver takes over.  Palette:
+ *
+ *	cyan		postcore_initcall done
+ *	yellow		device_initcall done
+ *	green		/init and /bin/busybox both exist on the rootfs
+ *	blue		only /init exists (busybox missing)
+ *	magenta		no /init at all (the initramfs was not unpacked)
+ *	red		panic
  */
 static int __init alioth_paint_postcore(void)
 {
-	alioth_paint(0xff0000ff);	/* blue */
+	alioth_paint(0xff00ffff);	/* cyan */
 	return 0;
 }
 postcore_initcall(alioth_paint_postcore);
@@ -182,12 +191,34 @@ static int __init alioth_paint_device(void)
 }
 device_initcall(alioth_paint_device);
 
-static int __init alioth_paint_late(void)
+/*
+ * Runs after the rootfs initcall has unpacked the initramfs, and says whether
+ * the two files userspace needs actually made it into the rootfs.  This is
+ * the difference between "unpack failed" and "exec of /init failed", neither
+ * of which is otherwise visible without a console.
+ */
+static int __init alioth_paint_rootfs(void)
 {
-	alioth_paint(0xffffffff);	/* white: initcalls are done */
+	struct path path;
+	bool has_init, has_sh;
+
+	has_init = !kern_path("/init", 0, &path);
+	if (has_init)
+		path_put(&path);
+	has_sh = !kern_path("/bin/busybox", 0, &path);
+	if (has_sh)
+		path_put(&path);
+
+	if (has_init && has_sh)
+		alioth_paint(0xff00ff00);	/* green */
+	else if (has_init)
+		alioth_paint(0xff0000ff);	/* blue */
+	else
+		alioth_paint(0xffff00ff);	/* magenta */
+
 	return 0;
 }
-late_initcall(alioth_paint_late);
+late_initcall(alioth_paint_rootfs);
 
 static struct kmsg_dumper alioth_dumper = {
 	.dump = alioth_bootlog_kmsg_dump,
