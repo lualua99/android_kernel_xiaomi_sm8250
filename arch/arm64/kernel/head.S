@@ -86,6 +86,35 @@
 	 *  x28        create_idmap()                           callee preserved temp register
 	 */
 SYM_CODE_START(primary_entry)
+#ifdef CONFIG_ALIOTH_BOOTLOG
+	/*
+	 * alioth bring-up probe: runs before anything else, with the MMU off,
+	 * so it can only touch physical addresses.  Record a magic in the page
+	 * that alioth_bootlog's progress ladder uses and reset.  On the next
+	 * boot the magic is already there, so the probe steps aside and normal
+	 * boot continues -- one early reset therefore proves the bootloader
+	 * really jumped into this Image, no reset at all proves it did not.
+	 */
+	mov	x16, x0			// keep the FDT pointer
+	movz	x9, #0x9e2f, lsl #16
+	movk	x9, #0xf000
+	ldr	w10, [x9]
+	movz	w11, #0x4f54
+	movk	w11, #0x414c, lsl #16	// "ALOT"
+	cmp	w10, w11
+	b.eq	.Lalioth_probed
+	str	w11, [x9]
+	str	wzr, [x9, #4]		// stage = 0, the ladder restarts
+	dsb	sy
+	movz	x12, #0x0009
+	movk	x12, #0x8400, lsl #16	// PSCI SYSTEM_RESET
+	mov	x0, x12
+	smc	#0
+	hvc	#0
+	/* If neither conduit resets, fall through and boot normally. */
+.Lalioth_probed:
+	mov	x0, x16
+#endif
 	bl	preserve_boot_args
 	bl	init_kernel_el			// w0=cpu_boot_mode
 	mov	x20, x0
