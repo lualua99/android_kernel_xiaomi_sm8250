@@ -10,6 +10,7 @@
 
 #include <linux/kernel.h>
 #include <linux/err.h>
+#include <linux/memblock.h>
 #include <linux/module.h>
 #include <linux/version.h>
 #include <linux/pstore.h>
@@ -964,6 +965,46 @@ static void __init ramoops_register_dummy(void)
 		dummy = NULL;
 	}
 }
+
+/*
+ * Reserve a fixed ramoops region straight from the kernel command line.
+ *
+ * The vendor 4.19 tree carried this early_param and alioth_defconfig passed
+ * "ramoops_memreserve=4M" through CONFIG_CMDLINE, so a watchdog reset still
+ * left a console log behind.  On 6.1 the only other source of a ramoops
+ * region is the DT overlay; when the overlay is not applied there is no
+ * /reserved-memory node and therefore no log at all after a hang.  Keeping
+ * this path makes the log channel independent of the device tree.
+ *
+ * The module parameters seeded here are picked up by ramoops_register_dummy()
+ * at postcore_initcall time.
+ */
+static int __init ramoops_memreserve(char *p)
+{
+	unsigned long long size;
+
+	if (!p)
+		return 1;
+
+	size = memparse(p, &p) & PAGE_MASK;
+	if (!size)
+		return 1;
+
+	mem_address = 0xb0000000ULL;
+	mem_size = size;
+	ramoops_console_size = size / 2;
+	ramoops_pmsg_size = size / 2;
+	record_size = 0;
+	ramoops_ftrace_size = 0;
+
+	pr_info("ramoops_memreserve: addr=0x%llx size=0x%lx\n",
+		mem_address, mem_size);
+
+	memblock_reserve(mem_address, mem_size);
+
+	return 0;
+}
+early_param("ramoops_memreserve", ramoops_memreserve);
 
 static int __init ramoops_init(void)
 {
