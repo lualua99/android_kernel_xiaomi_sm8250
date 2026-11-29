@@ -83,6 +83,10 @@ static struct resource mem_res[] = {
 #define kernel_code mem_res[0]
 #define kernel_data mem_res[1]
 
+#ifdef CONFIG_ALIOTH_BOOTLOG
+extern void alioth_step(int stage);
+#endif
+
 /*
  * The recorded values of x0 .. x3 upon kernel entry.
  */
@@ -382,6 +386,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 			"This indicates a broken bootloader or old kernel\n",
 			boot_args[1], boot_args[2], boot_args[3]);
 	}
+
+#ifdef CONFIG_ALIOTH_BOOTLOG
+	alioth_step(1);		/* end of setup_arch(): PSCI is up from here */
+#endif
 }
 
 static inline bool cpu_can_disable(unsigned int cpu)

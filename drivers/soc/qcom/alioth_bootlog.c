@@ -28,6 +28,7 @@
 #include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/init.h>
+#include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/kmsg_dump.h>
 #include <linux/kthread.h>
@@ -35,6 +36,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
+#include <asm/page.h>
 
 #define ALIOTH_BOOTLOG_TIMEOUT	40
 #define ALIOTH_WRITE_BUDGET	20
@@ -43,6 +45,38 @@
 #define ALIOTH_OOPS_BYTES	(16 * 1024 * 1024)
 /* sda15 == /dev/block/by-name/oops */
 #define ALIOTH_OOPS_DEV		MKDEV(8, 15)
+
+/*
+ * Progress ladder.  The panel keeps showing the bootloader logo whether the
+ * kernel hung at head.S or merely has no display driver, and the storage
+ * driver cannot be trusted to produce a log, so neither the screen nor the
+ * oops partition can tell us how far the kernel got.  Two things can:
+ *
+ *   1. It can repaint the bootloader's splash buffer.  The panel scans that
+ *      buffer until the kernel's display driver takes over, so a colour
+ *      change is visible without any driver at all.
+ *   2. It can reset the machine.  PSCI is up by the end of setup_arch(), so
+ *      a reset there is unambiguous.
+ *
+ * Combining them gives a ladder that advances one rung per boot: each rung
+ * stores its number in a page the bootloader reserved (so the page allocator
+ * never touches it, and DDR survives a warm reset), repaints, and resets
+ * unless that rung was already recorded.  Counting the resets therefore
+ * counts the rungs the kernel actually reached.
+ */
+#define ALIOTH_TRACE_MAGIC	0x414c4f54U	/* "ALOT" */
+/* last page of cont_splash_region (0x9c000000 + 0x2300000) */
+#define ALIOTH_TRACE_PHYS	0x9e2ff000UL
+#define ALIOTH_SPLASH_PHYS	0x9c000000UL
+#define ALIOTH_SPLASH_BYTES	(2 * 1024 * 1024)
+
+struct alioth_trace {
+	u32 magic;
+	u32 stage;
+};
+
+void alioth_step(int stage);
+
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -128,6 +162,63 @@ static struct kmsg_dumper alioth_dumper = {
 	.max_reason = KMSG_DUMP_PANIC,
 };
 
+/* Repaint the bootloader's splash buffer; the panel scans it until msm_drm
+ * takes over, so this needs no driver.
+ */
+static void alioth_paint(u32 color)
+{
+	u32 *fb = (u32 *)__va(ALIOTH_SPLASH_PHYS);
+	unsigned int i;
+
+	for (i = 0; i < ALIOTH_SPLASH_BYTES / 4; i++)
+		fb[i] = color;
+	wmb();
+}
+
+/*
+ * Called from the boot path ladder: 1 = end of setup_arch(), 2 = mm_init(),
+ * 3 = rest_init(), 4 = do_basic_setup(), 5 = core_initcall.
+ * Records the rung and resets once per rung.
+ */
+void alioth_step(int stage)
+{
+	struct alioth_trace *t = (struct alioth_trace *)__va(ALIOTH_TRACE_PHYS);
+	u32 color;
+
+	switch (stage) {
+	case 1:
+		color = 0xff0000ff;	/* blue */
+		break;
+	case 2:
+		color = 0xff00ff00;	/* green */
+		break;
+	case 3:
+		color = 0xffffff00;	/* yellow */
+		break;
+	case 4:
+		color = 0xffff00ff;	/* magenta */
+		break;
+	default:
+		color = 0xffffffff;	/* white */
+		break;
+	}
+
+	alioth_paint(color);
+
+	if (t->magic != ALIOTH_TRACE_MAGIC) {
+		t->magic = ALIOTH_TRACE_MAGIC;
+		t->stage = 0;
+	}
+
+	if (t->stage >= (u32)stage)
+		return;
+
+	t->stage = stage;
+	wmb();
+
+	kernel_restart(NULL);
+}
+
 /*
  * The block layer can block indefinitely if the storage driver is the thing
  * that hung, so the write runs on its own thread and the caller only waits
@@ -150,6 +241,7 @@ static int alioth_writer_thread(void *unused)
 
 static int alioth_bootlog_thread(void *unused)
 {
+	struct alioth_trace *t = (struct alioth_trace *)__va(ALIOTH_TRACE_PHYS);
 	struct task_struct *writer;
 
 	ssleep(ALIOTH_BOOTLOG_TIMEOUT);
@@ -161,7 +253,15 @@ static int alioth_bootlog_thread(void *unused)
 		wait_for_completion_timeout(&alioth_write_done,
 					    ALIOTH_WRITE_BUDGET * HZ);
 
-	pr_emerg("alioth-bootlog: write ret=%d, restarting\n", alioth_write_ret);
+	pr_emerg("alioth-bootlog: write ret=%d\n", alioth_write_ret);
+
+	/* The ladder proves core_initcall was reached; stop resetting so the
+	 * device stays put and the log can be read back.
+	 */
+	if (t->magic == ALIOTH_TRACE_MAGIC && t->stage >= 5)
+		return 0;
+
+	pr_emerg("alioth-bootlog: restarting\n");
 
 	/* Give a successful UFS write a moment to settle. */
 	msleep(500);
@@ -173,6 +273,8 @@ static int alioth_bootlog_thread(void *unused)
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
+
+	alioth_step(5);
 
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)
