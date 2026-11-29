@@ -53,30 +53,15 @@
 #define ALIOTH_SIGNAL_COLOR	0xffffffffU	/* white */
 
 /*
- * Boot ladder.  The head.S rungs proved the kernel reaches rest_init, but the
- * 40s thread never runs and the oops partition stays untouched, which means
- * the boot CPU ends up wedged with preemption off.  The window between
- * rest_init and the first initcall level holds smp_init(), i.e. PSCI CPU_ON
- * for the seven secondary cores, so probe that window directly: each rung is
- * recorded in DDR and resets once, so the number of resets counts the rungs
- * reached.
- *
- * The rung page is 0xB0000000, what the vendor 4.19 kernel used for ramoops;
- * DDR keeps it across a warm reset (but a stock slot-a boot overwrites it).
- *
- * Rungs: 1 = rest_init, 2 = kernel_init, 3 = kernel_init_freeable,
- *        4 = before smp_init, 5 = after smp_init, 6 = first initcall level.
+ * Reachability probe.  DDR does not survive the reset path on this device
+ * (the vendor 4.19 kernel's ramoops had record_size = 0 and never proved
+ * otherwise), so a ladder that stores state in memory cannot work: the probe
+ * in head.S fired on every single boot while every probe that ran later
+ * never fired at all.  Test one point per build instead: the probe resets
+ * unconditionally, so "the device reboots" means the named point was
+ * reached, and "still stuck on the logo" means it was not.
  */
-#define ALIOTH_TRACE_MAGIC	0x414c4f57U	/* "ALOW", bumped to defeat stale state */
-#define ALIOTH_TRACE_PHYS	0xb0000000UL
-#define ALIOTH_LAST_STAGE	6
-
-struct alioth_trace {
-	u32 magic;
-	u32 stage;
-};
-
-void alioth_step(int stage);
+void alioth_probe_reset(void);
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -184,29 +169,10 @@ static void alioth_raw_reset(void)
 	asm volatile("hvc #0" : "+r"(x0) :: "memory");
 }
 
-/* Returns true when this rung is new, i.e. when a reset is owed. */
-static bool alioth_trace_update(struct alioth_trace *t, int stage)
+/* Reset the machine right here; see the note above about one probe per build. */
+void alioth_probe_reset(void)
 {
-	if (t->magic != ALIOTH_TRACE_MAGIC) {
-		t->magic = ALIOTH_TRACE_MAGIC;
-		t->stage = 0;
-	}
-
-	if (t->stage >= (u32)stage)
-		return false;
-
-	t->stage = stage;
-	wmb();
-	return true;
-}
-
-/* Called once per initcall level; see the ranking above. */
-void alioth_step(int stage)
-{
-	struct alioth_trace *t = (struct alioth_trace *)__va(ALIOTH_TRACE_PHYS);
-
-	if (alioth_trace_update(t, stage))
-		alioth_raw_reset();
+	alioth_raw_reset();
 }
 
 /*

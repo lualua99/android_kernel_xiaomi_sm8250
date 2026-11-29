@@ -119,9 +119,9 @@ extern void radix_tree_init(void);
 extern void maple_tree_init(void);
 
 #ifdef CONFIG_ALIOTH_BOOTLOG
-extern void alioth_step(int stage);
+extern void alioth_probe_reset(void);
 #else
-static inline void alioth_step(int stage) { }
+static inline void alioth_probe_reset(void) { }
 #endif
 
 /*
@@ -672,8 +672,6 @@ noinline void __ref rest_init(void)
 	struct task_struct *tsk;
 	int pid;
 
-	alioth_step(1);
-
 	rcu_scheduler_starting();
 	/*
 	 * We need to spawn init first so that it obtains pid 1, however
@@ -1046,6 +1044,9 @@ void start_kernel(void)
 {
 	char *command_line;
 	char *after_dashes;
+
+	/* Reachability probe: reset the machine if we got this far at all. */
+	alioth_probe_reset();
 
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
@@ -1495,10 +1496,6 @@ static void __init do_initcalls(void)
 		/* Parser modifies command_line, restore it each time */
 		strcpy(command_line, saved_command_line);
 		do_initcall_level(level, command_line);
-
-		/* Rung after the first initcall level; see alioth_bootlog.c */
-		if (level == 0)
-			alioth_step(6);
 	}
 
 	kfree(command_line);
@@ -1625,8 +1622,6 @@ static int __ref kernel_init(void *unused)
 	 */
 	wait_for_completion(&kthreadd_done);
 
-	alioth_step(2);
-
 	kernel_init_freeable();
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
@@ -1710,8 +1705,6 @@ void __init console_on_rootfs(void)
 
 static noinline void __init kernel_init_freeable(void)
 {
-	alioth_step(3);
-
 	/* Now the scheduler is fully set up and can do blocking allocations */
 	gfp_allowed_mask = __GFP_BITS_MASK;
 
@@ -1732,9 +1725,7 @@ static noinline void __init kernel_init_freeable(void)
 	do_pre_smp_initcalls();
 	lockup_detector_init();
 
-	alioth_step(4);
 	smp_init();
-	alioth_step(5);
 	sched_init_smp();
 
 	padata_init();
