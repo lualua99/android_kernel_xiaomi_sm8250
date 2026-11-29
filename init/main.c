@@ -1056,16 +1056,22 @@ void start_kernel(void)
 	char *after_dashes;
 
 	ALIOTH_PROBE_START();		/* site 0: entry, right here */
+	ALIOTH_PROBE(1);		/* site 1: the parse above returned */
 
 	set_task_stack_end_magic(&init_task);
-	ALIOTH_PROBE(1);
+	ALIOTH_PROBE(2);		/* site 2: init stack marked */
 
 	smp_setup_processor_id();
+	ALIOTH_PROBE(3);		/* site 3: first printk done */
+
 	debug_objects_early_init();
+	ALIOTH_PROBE(4);
+
 	init_vmlinux_build_id();
-	ALIOTH_PROBE(2);
+	ALIOTH_PROBE(5);
 
 	cgroup_init_early();
+	ALIOTH_PROBE(6);
 
 	local_irq_disable();
 	early_boot_irqs_disabled = true;
@@ -1075,16 +1081,18 @@ void start_kernel(void)
 	 * enable them.
 	 */
 	boot_cpu_init();
+	ALIOTH_PROBE(7);
+
 	page_address_init();
-	ALIOTH_PROBE(3);
+	ALIOTH_PROBE(8);
 
 	pr_notice("%s", linux_banner);
-	ALIOTH_PROBE(4);
+	ALIOTH_PROBE(9);
 #ifdef CONFIG_GKI_DYNAMIC_TASK_STRUCT_SIZE
 	setup_arch_task_struct_size();
 #endif
 	early_security_init();
-	ALIOTH_PROBE(5);
+	ALIOTH_PROBE(10);
 	setup_arch(&command_line);
 	setup_boot_config();
 	setup_command_line(command_line);

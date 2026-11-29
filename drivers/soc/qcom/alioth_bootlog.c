@@ -263,7 +263,7 @@ void alioth_probe_paint_reset(void)
  *	alioth.probe=NN	two digits, the site number (see init/main.c and
  *			arch/arm64/kernel/setup.c for the numbering)
  *
- * Sites 0..5 are in start_kernel() (before setup_arch()), 6..17 inside
+ * Sites 0..10 are in start_kernel() (before setup_arch()), 11..22 inside
  * setup_arch().  Nothing resets unconditionally any more: a boot that neither
  * reboots nor shows anything means "the gated site was not reached", and that
  * is a readable answer for every value.

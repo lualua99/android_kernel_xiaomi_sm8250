@@ -319,16 +319,16 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * everything later.
 	 */
 	arm64_use_ng_mappings = kaslr_requires_kpti();
-	ALIOTH_PROBE(6);
+	ALIOTH_PROBE(11);
 
 	early_fixmap_init();
-	ALIOTH_PROBE(7);
+	ALIOTH_PROBE(12);
 
 	early_ioremap_init();
-	ALIOTH_PROBE(8);
+	ALIOTH_PROBE(13);
 
 	setup_machine_fdt(__fdt_pointer);
-	ALIOTH_PROBE(9);
+	ALIOTH_PROBE(14);
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
@@ -336,7 +336,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 */
 	jump_label_init();
 	parse_early_param();
-	ALIOTH_PROBE(10);
+	ALIOTH_PROBE(15);
 
 	dynamic_scs_init();
 
@@ -352,7 +352,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * point to zero page to avoid speculatively fetching new entries.
 	 */
 	cpu_uninstall_idmap();
-	ALIOTH_PROBE(11);
+	ALIOTH_PROBE(16);
 
 	xen_early_init();
 	efi_init();
@@ -361,10 +361,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	     pr_warn(FW_BUG "Kernel image misaligned at boot, please fix your bootloader!");
 
 	arm64_memblock_init();
-	ALIOTH_PROBE(12);
+	ALIOTH_PROBE(17);
 
 	paging_init();
-	ALIOTH_PROBE(13);
+	ALIOTH_PROBE(18);
 
 	acpi_table_upgrade();
 
@@ -373,10 +373,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 	if (acpi_disabled)
 		unflatten_device_tree();
-	ALIOTH_PROBE(14);
+	ALIOTH_PROBE(19);
 
 	bootmem_init();
-	ALIOTH_PROBE(15);
+	ALIOTH_PROBE(20);
 
 	kasan_init();
 
@@ -392,7 +392,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	init_bootcpu_ops();
 	smp_init_cpus();
 	smp_build_mpidr_hash();
-	ALIOTH_PROBE(16);
+	ALIOTH_PROBE(21);
 
 #ifdef CONFIG_ARM64_SW_TTBR0_PAN
 	/*
@@ -410,7 +410,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 			boot_args[1], boot_args[2], boot_args[3]);
 	}
 
-	ALIOTH_PROBE(17);		/* end of setup_arch() */
+	ALIOTH_PROBE(22);		/* end of setup_arch() */
 }
 
 static inline bool cpu_can_disable(unsigned int cpu)

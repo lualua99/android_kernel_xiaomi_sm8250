@@ -170,5 +170,6 @@ jobs:
           out_*/arch/arm64/boot/dts/vendor/qcom/*.img
           APTKernel_*.zip
           out_*/build.log
+          out_*/System.map
         if-no-files-found: warn
         compression-level: 0
