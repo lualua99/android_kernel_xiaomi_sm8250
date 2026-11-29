@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Vendor drivers ported from the 4.19 alioth tree (M3+).
+# Kept empty on purpose in M2 so the Kbuild hook can be validated on its own.
+
+obj-$(CONFIG_VENDOR_QCOM) :=

@@ -178,6 +178,21 @@ build_target() {
 
     echo "[+] ${os_type}: ${image} ($(du -h "$image" | cut -f1))"
     strings "$image" | grep -m1 -E "^[0-9]+\.[0-9]+\.[0-9]+" || true
+
+    if [ "${WITH_DTBS:-0}" = "1" ]; then
+        echo "[*] Building device trees (dtbs)..."
+        make "${opts[@]}" dtbs 2>&1 | tee -a "${out_dir}/build.log" | tail -5
+
+        local dts_dir="${out_dir}/arch/arm64/boot/dts/vendor/qcom"
+        for f in kona.dtb alioth-sm8250-overlay.dtbo kona-alioth.dtb; do
+            if [ -f "${dts_dir}/${f}" ]; then
+                echo "[+] ${os_type}: ${dts_dir}/${f} ($(du -h "${dts_dir}/${f}" | cut -f1))"
+            else
+                echo "[-] ${os_type}: missing ${f}"
+                exit 1
+            fi
+        done
+    fi
 }
 
 if [ "$TARGET_OS" == "aosp" ] || [ "$TARGET_OS" == "both" ]; then

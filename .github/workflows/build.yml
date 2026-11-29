@@ -94,6 +94,7 @@ jobs:
       run: |
         {
           echo "JOBS=${{ inputs.jobs }}"
+          echo "WITH_DTBS=1"
           echo "CCACHE_DIR=$HOME/.cache/ccache_alioth_6.1"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
         } >> "$GITHUB_ENV"
@@ -124,6 +125,10 @@ jobs:
           ls -l "$img"
           sha256sum "$img"
           strings "$img" | grep -m1 -E "6\.1\.[0-9]+" || true
+          dts="out_${os}/arch/arm64/boot/dts/vendor/qcom"
+          for f in kona.dtb alioth-sm8250-overlay.dtbo kona-alioth.dtb; do
+            [ -f "${dts}/${f}" ] && { ls -l "${dts}/${f}"; sha256sum "${dts}/${f}"; }
+          done
         done
         ccache -s || true
 
@@ -143,6 +148,8 @@ jobs:
         name: alioth-6.1-image-${{ inputs.target_os }}-${{ github.run_id }}
         path: |
           out_*/arch/arm64/boot/Image
+          out_*/arch/arm64/boot/dts/vendor/qcom/*.dtb
+          out_*/arch/arm64/boot/dts/vendor/qcom/*.dtbo
           out_*/build.log
         if-no-files-found: warn
         compression-level: 0

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Qualcomm vendor code ported from the 4.19 alioth tree.
+#
+# Everything here is physically isolated from upstream 6.1 code: nothing in
+# this directory is named after an upstream file, and upstream files are only
+# touched at the few documented hook points (top-level Kconfig / Makefile and
+# arch/arm64/boot/dts/Makefile).
+
+menuconfig VENDOR_QCOM
+	bool "Qualcomm vendor code for alioth (SM8250)"
+	depends on ARCH_QCOM
+	default y
+	help
+	  Vendor drivers, techpack and private headers carried over from the
+	  4.19 alioth kernel. SM8250 has no 6.1 vendor source, so alioth is
+	  built as a monolithic (non-GKI) kernel with these drivers built in.
+
+	  If unsure, say Y.
+
+if VENDOR_QCOM
+
+source "vendor/qcom/drivers/Kconfig"
+source "vendor/qcom/techpack/Kconfig"
+
+endif # VENDOR_QCOM
+
+config MACH_XIAOMI_ALIOTH
+	bool "Xiaomi alioth (SM8250) device tree"
+	depends on ARCH_QCOM
+	default y
+	help
+	  Build the alioth device trees from arch/arm64/boot/dts/vendor/qcom.

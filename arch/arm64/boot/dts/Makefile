@@ -31,4 +31,6 @@ subdir-y += synaptics
 subdir-y += tesla
 subdir-y += ti
 subdir-y += toshiba
+# alioth: vendor device trees (ported from the 4.19 tree)
+subdir-y += vendor
 subdir-y += xilinx

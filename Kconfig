@@ -19,6 +19,9 @@ source "net/Kconfig"
 
 source "drivers/Kconfig"
 
+# alioth: Qualcomm vendor code ported from the 4.19 tree
+source "vendor/qcom/Kconfig"
+
 source "fs/Kconfig"
 
 source "security/Kconfig"

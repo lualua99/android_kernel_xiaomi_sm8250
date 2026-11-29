@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Vendor driver Kconfig entries land here in M3+. M2 only validates the hook.
+
+comment "Qualcomm vendor drivers (alioth)"
