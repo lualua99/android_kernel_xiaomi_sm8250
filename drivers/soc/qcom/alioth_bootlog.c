@@ -62,6 +62,7 @@
  * reached, and "still stuck on the logo" means it was not.
  */
 void alioth_probe_reset(void);
+void alioth_probe_paint_reset(void);
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -172,6 +173,19 @@ static void alioth_raw_reset(void)
 /* Reset the machine right here; see the note above about one probe per build. */
 void alioth_probe_reset(void)
 {
+	alioth_raw_reset();
+}
+
+/*
+ * Same probe, but paint the splash red and stay there for two seconds first.
+ * A reboot without a red screen means the panel does not scan the splash
+ * buffer, so colour cannot be used as a progress channel; a red screen means
+ * it can.
+ */
+void alioth_probe_paint_reset(void)
+{
+	alioth_paint(0xffff0000);	/* red */
+	mdelay(2000);
 	alioth_raw_reset();
 }
 
