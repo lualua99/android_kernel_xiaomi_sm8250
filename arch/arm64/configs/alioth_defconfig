@@ -62,6 +62,16 @@ CONFIG_RANDOMIZE_BASE=y
 CONFIG_CMDLINE="console=ttyMSM0,115200n8 cgroup_disable=pressure ramoops_memreserve=4M"
 CONFIG_CMDLINE_EXTEND=y
 # CONFIG_EFI is not set
+# Kona is ARMv8.2: disable the v8.3+/v8.5 hardening features that the vendor
+# 4.19 kernel never had.  They are applied in head.S / __cpu_setup, i.e.
+# before any console exists, so a mismatch there is a silent early crash.
+# CONFIG_ARM64_PTR_AUTH is not set
+# CONFIG_ARM64_BTI is not set
+# CONFIG_ARM64_MTE is not set
+# CONFIG_ARM64_EPAN is not set
+# CONFIG_ARM64_SVE is not set
+# CONFIG_ARM64_AMU_EXTN is not set
+# CONFIG_ARM64_RAS_EXTN is not set
 # CONFIG_DMI is not set
 CONFIG_HIBERNATION=y
 CONFIG_PM_USERSPACE_AUTOSLEEP=y
