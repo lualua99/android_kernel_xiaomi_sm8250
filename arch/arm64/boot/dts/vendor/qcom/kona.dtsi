@@ -2459,6 +2459,8 @@
 
 	clock_aop: qcom,aopclk {
 		compatible = "qcom,sm8250-aoss-qmp", "qcom,aop-qmp-clk";
+		/* AOP message RAM, needed by the upstream qcom_aoss driver */
+		reg = <0x0c300000 0x1000>;
 		#clock-cells = <1>;
 		mboxes = <&qmp_aop 0>;
 		mbox-names = "qdss_clk";
@@ -2474,6 +2476,8 @@
 		vdd_mm-supply = <&VDD_MMCX_LEVEL>;
 		#clock-cells = <1>;
 		#reset-cells = <1>;
+		/* required by the upstream gcc-sm8250 driver for GDSC consumers */
+		#power-domain-cells = <1>;
 	};
 
 	clock_npucc: qcom,npucc@9980000 {
