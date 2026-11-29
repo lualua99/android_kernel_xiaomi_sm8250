@@ -53,18 +53,21 @@
 #define ALIOTH_SIGNAL_COLOR	0xffffffffU	/* white */
 
 /*
- * Initcall-level ladder.  The kernel is known to reach core_initcall, but the
+ * Boot ladder.  The head.S rungs proved the kernel reaches rest_init, but the
  * 40s thread never runs and the oops partition stays untouched, which means
- * the machine is wedged on the boot CPU with preemption off -- a driver probe
- * spinning forever.  Record one rung per initcall level, resetting once per
- * rung, so the number of resets says which level hung.
+ * the boot CPU ends up wedged with preemption off.  The window between
+ * rest_init and the first initcall level holds smp_init(), i.e. PSCI CPU_ON
+ * for the seven secondary cores, so probe that window directly: each rung is
+ * recorded in DDR and resets once, so the number of resets counts the rungs
+ * reached.
  *
  * The rung page is 0xB0000000, what the vendor 4.19 kernel used for ramoops;
  * DDR keeps it across a warm reset (but a stock slot-a boot overwrites it).
  *
- * Rungs: 1 = pure done, 2 = core, 3 = postcore, 4 = arch, 5 = subsys, 6 = fs.
+ * Rungs: 1 = rest_init, 2 = kernel_init, 3 = kernel_init_freeable,
+ *        4 = before smp_init, 5 = after smp_init, 6 = first initcall level.
  */
-#define ALIOTH_TRACE_MAGIC	0x414c4f56U	/* "ALOV", bumped to defeat stale state */
+#define ALIOTH_TRACE_MAGIC	0x414c4f57U	/* "ALOW", bumped to defeat stale state */
 #define ALIOTH_TRACE_PHYS	0xb0000000UL
 #define ALIOTH_LAST_STAGE	6
 

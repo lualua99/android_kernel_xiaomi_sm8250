@@ -672,6 +672,8 @@ noinline void __ref rest_init(void)
 	struct task_struct *tsk;
 	int pid;
 
+	alioth_step(1);
+
 	rcu_scheduler_starting();
 	/*
 	 * We need to spawn init first so that it obtains pid 1, however
@@ -1494,9 +1496,9 @@ static void __init do_initcalls(void)
 		strcpy(command_line, saved_command_line);
 		do_initcall_level(level, command_line);
 
-		/* One rung per level; see alioth_bootlog.c */
-		if (level <= 5)
-			alioth_step(level + 1);
+		/* Rung after the first initcall level; see alioth_bootlog.c */
+		if (level == 0)
+			alioth_step(6);
 	}
 
 	kfree(command_line);
@@ -1623,6 +1625,8 @@ static int __ref kernel_init(void *unused)
 	 */
 	wait_for_completion(&kthreadd_done);
 
+	alioth_step(2);
+
 	kernel_init_freeable();
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
@@ -1706,6 +1710,8 @@ void __init console_on_rootfs(void)
 
 static noinline void __init kernel_init_freeable(void)
 {
+	alioth_step(3);
+
 	/* Now the scheduler is fully set up and can do blocking allocations */
 	gfp_allowed_mask = __GFP_BITS_MASK;
 
@@ -1726,7 +1732,9 @@ static noinline void __init kernel_init_freeable(void)
 	do_pre_smp_initcalls();
 	lockup_detector_init();
 
+	alioth_step(4);
 	smp_init();
+	alioth_step(5);
 	sched_init_smp();
 
 	padata_init();
