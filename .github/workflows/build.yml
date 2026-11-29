@@ -24,11 +24,34 @@ on:
           - aosp
           - miui
           - both
+      jobs:
+        description: 'Parallel make jobs (empty = auto by RAM)'
+        required: false
+        default: ''
+        type: string
+
+# One build per branch: a new run cancels the stale one instead of queueing
+# another full compile.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_os }}
+  cancel-in-progress: true
+
+env:
+  # CCACHE_DIR / CCACHE_BASEDIR are exported in the "Export build environment"
+  # step because they need $HOME / $GITHUB_WORKSPACE expansion.
+  CCACHE_COMPILERCHECK: content
+  CCACHE_COMPRESS: 'true'
+  CCACHE_MAXSIZE: 2G
+  CCACHE_NOHASHDIR: 'true'
+  CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  TOOLCHAIN_URL: https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
 
 jobs:
   build-kernel:
     name: Build ${{ inputs.device }} | KSU:${{ inputs.ksu }} | OS:${{ inputs.target_os }}
     runs-on: ubuntu-latest
+    timeout-minutes: 120
 
     steps:
     - name: Checkout Repository
@@ -43,20 +66,40 @@ jobs:
           gawk git kmod libelf-dev libncurses-dev libssl-dev libxml2-utils \
           lz4 python3 rsync xz-utils zip zlib1g-dev
 
-    - name: Cache ccache
+    - name: Cache toolchain
+      id: tc
       uses: actions/cache@v4
       with:
-        path: ~/.cache/ccache_alioth_6.1
-        key: ${{ runner.os }}-alioth61-ccache-${{ github.run_id }}
-        restore-keys: |
-          ${{ runner.os }}-alioth61-ccache-
+        path: ~/toolchains/zyc-clang-16
+        key: zyc-clang-16.0.6-20260807
 
     - name: Setup ZyC Clang 16 Toolchain
+      if: steps.tc.outputs.cache-hit != 'true'
       run: |
         mkdir -p "$HOME/toolchains/zyc-clang-16"
-        curl -L -o /tmp/clang16.tar.gz \
-          https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
+        curl -L --retry 3 -o /tmp/clang16.tar.gz "$TOOLCHAIN_URL"
         tar -zxf /tmp/clang16.tar.gz -C "$HOME/toolchains/zyc-clang-16"
+
+    - name: Restore ccache
+      id: ccache-restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/ccache_alioth_6.1
+        # Exact key per commit, fall back to the newest cache of this branch.
+        key: ccache-${{ runner.os }}-${{ github.sha }}
+        restore-keys: |
+          ccache-${{ runner.os }}-
+
+    - name: Export build environment
+      run: |
+        {
+          echo "JOBS=${{ inputs.jobs }}"
+          echo "CCACHE_DIR=$HOME/.cache/ccache_alioth_6.1"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+        } >> "$GITHUB_ENV"
+        mkdir -p "$HOME/.cache/ccache_alioth_6.1"
+        ccache --version | head -1
+        ccache -s || true
 
     - name: Run Build Script
       run: |
@@ -72,6 +115,7 @@ jobs:
         ./build_kernel.sh $ARGS
 
     - name: Verify Image
+      if: always()
       run: |
         for os in aosp miui; do
           img="out_${os}/arch/arm64/boot/Image"
@@ -81,12 +125,24 @@ jobs:
           sha256sum "$img"
           strings "$img" | grep -m1 -E "6\.1\.[0-9]+" || true
         done
+        ccache -s || true
+
+    # Save even when the build failed: the warm cache is what makes the next
+    # iteration fast.
+    - name: Save ccache
+      if: always()
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/ccache_alioth_6.1
+        key: ccache-${{ runner.os }}-${{ github.sha }}
 
     - name: Upload Kernel Image
+      if: always()
       uses: actions/upload-artifact@v4
       with:
         name: alioth-6.1-image-${{ inputs.target_os }}-${{ github.run_id }}
         path: |
           out_*/arch/arm64/boot/Image
           out_*/build.log
+        if-no-files-found: warn
         compression-level: 0
