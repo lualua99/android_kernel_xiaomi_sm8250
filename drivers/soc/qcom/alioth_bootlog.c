@@ -62,11 +62,11 @@
  * The rung page is 0xB0000000, what the vendor 4.19 kernel used for ramoops;
  * DDR keeps it across a warm reset (but a stock slot-a boot overwrites it).
  *
- * Rungs: 1 = postcore done, 2 = arch, 3 = subsys, 4 = fs, 5 = device.
+ * Rungs: 1 = pure done, 2 = core, 3 = postcore, 4 = arch, 5 = subsys, 6 = fs.
  */
-#define ALIOTH_TRACE_MAGIC	0x414c4f54U	/* "ALOT" */
+#define ALIOTH_TRACE_MAGIC	0x414c4f56U	/* "ALOV", bumped to defeat stale state */
 #define ALIOTH_TRACE_PHYS	0xb0000000UL
-#define ALIOTH_LAST_STAGE	5
+#define ALIOTH_LAST_STAGE	6
 
 struct alioth_trace {
 	u32 magic;

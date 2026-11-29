@@ -1494,9 +1494,9 @@ static void __init do_initcalls(void)
 		strcpy(command_line, saved_command_line);
 		do_initcall_level(level, command_line);
 
-		/* One rung per level from postcore on; see alioth_bootlog.c */
-		if (level >= 2 && level <= 6)
-			alioth_step(level - 1);
+		/* One rung per level; see alioth_bootlog.c */
+		if (level <= 5)
+			alioth_step(level + 1);
 	}
 
 	kfree(command_line);
