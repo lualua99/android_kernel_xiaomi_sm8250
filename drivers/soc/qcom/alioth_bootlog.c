@@ -64,14 +64,16 @@
  * so DDR is known to persist), repaints, and resets unless that rung was
  * already recorded.  Counting the resets counts the rungs reached.
  *
- * Rungs: 1 = start of setup_arch(), 2 = end of setup_arch(), 3 = mm_init(),
- *        4 = rest_init(), 5 = do_basic_setup(), 6 = core_initcall.
+ * Rungs: 0 = after create_idmap(), 1 = before the MMU is enabled (both from
+ *        head.S), 2 = start of setup_arch(), 3 = end of setup_arch(),
+ *        4 = mm_init(), 5 = rest_init(), 6 = do_basic_setup(),
+ *        7 = core_initcall.
  */
 #define ALIOTH_TRACE_MAGIC	0x414c4f54U	/* "ALOT" */
 #define ALIOTH_TRACE_PHYS	0xb0000000UL
 #define ALIOTH_SPLASH_PHYS	0x9c000000UL
 #define ALIOTH_SPLASH_BYTES	(2 * 1024 * 1024)
-#define ALIOTH_LAST_STAGE	6
+#define ALIOTH_LAST_STAGE	7
 
 struct alioth_trace {
 	u32 magic;
@@ -225,16 +227,16 @@ void alioth_step(int stage)
 	u32 color;
 
 	switch (stage) {
-	case 2:
+	case 3:
 		color = 0xff0000ff;	/* blue */
 		break;
-	case 3:
+	case 4:
 		color = 0xff00ff00;	/* green */
 		break;
-	case 4:
+	case 5:
 		color = 0xffffff00;	/* yellow */
 		break;
-	case 5:
+	case 6:
 		color = 0xffff00ff;	/* magenta */
 		break;
 	default:
