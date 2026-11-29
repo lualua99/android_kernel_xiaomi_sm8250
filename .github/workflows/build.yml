@@ -114,6 +114,7 @@ jobs:
         {
           echo "JOBS=${JOBS_IN}"
           echo "WITH_DTBS=$([ "${DTBS}" = "true" ] && echo 1 || echo 0)"
+          echo "PACKAGE=1"
           echo "CCACHE_DIR=$HOME/.cache/ccache_alioth_6.1"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
         } >> "$GITHUB_ENV"
@@ -166,6 +167,8 @@ jobs:
           out_*/arch/arm64/boot/Image
           out_*/arch/arm64/boot/dts/vendor/qcom/*.dtb
           out_*/arch/arm64/boot/dts/vendor/qcom/*.dtbo
+          out_*/arch/arm64/boot/dts/vendor/qcom/*.img
+          APTKernel_*.zip
           out_*/build.log
         if-no-files-found: warn
         compression-level: 0

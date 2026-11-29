@@ -153,6 +153,10 @@ x509.genkey
 /allrandom.config
 /allyes.config
 
+# alioth: AnyKernel3 working copy (cloned at build time)
+/anykernel/
+/APTKernel_*.zip
+
 # Kconfig savedefconfig output
 /defconfig
 
