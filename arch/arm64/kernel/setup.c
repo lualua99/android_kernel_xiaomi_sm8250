@@ -83,20 +83,7 @@ static struct resource mem_res[] = {
 #define kernel_code mem_res[0]
 #define kernel_data mem_res[1]
 
-#ifdef CONFIG_ALIOTH_BOOTLOG
-/*
- * Boot progress probes.  The whole boot can only answer one yes/no question
- * per run ("did the reset happen?"), so which site resets is chosen by a digit
- * patched into the image at packaging time instead of by rebuilding.  See the
- * gate description in drivers/soc/qcom/alioth_bootlog.c.
- */
-extern void alioth_probe_reset(void);
-extern void alioth_probe_site(int level);
-
-#define ALIOTH_PROBE(n)		alioth_probe_site(n)
-#else
-#define ALIOTH_PROBE(n)		do { } while (0)
-#endif
+#include <linux/alioth_probe.h>
 
 /*
  * The recorded values of x0 .. x3 upon kernel entry.

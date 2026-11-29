@@ -36,6 +36,7 @@
 #include <linux/sched/mm.h>
 #include <linux/sched/coredump.h>
 #include <linux/sched/signal.h>
+#include <linux/alioth_probe.h>
 #include <linux/sched/numa_balancing.h>
 #include <linux/sched/task.h>
 #include <linux/pagemap.h>
@@ -1503,6 +1504,8 @@ EXPORT_SYMBOL(setup_new_exec);
 /* Runs immediately before start_thread() takes over. */
 void finalize_exec(struct linux_binprm *bprm)
 {
+	ALIOTH_PROBE(39);		/* exec done, user code about to run */
+
 	/* Store any stack rlimit changes before starting thread. */
 	task_lock(current->group_leader);
 	current->signal->rlim[RLIMIT_STACK] = bprm->rlim_stack;
@@ -1764,6 +1767,8 @@ static int search_binary_handler(struct linux_binprm *bprm)
 	struct linux_binfmt *fmt;
 	int retval;
 
+	ALIOTH_PROBE(38);		/* binary format lookup reached */
+
 	retval = prepare_binprm(bprm);
 	if (retval < 0)
 		return retval;
@@ -1926,6 +1931,8 @@ static int do_execveat_common(int fd, struct filename *filename,
 {
 	struct linux_binprm *bprm;
 	int retval;
+
+	ALIOTH_PROBE(37);		/* execve() entered */
 
 	if (IS_ERR(filename))
 		return PTR_ERR(filename);

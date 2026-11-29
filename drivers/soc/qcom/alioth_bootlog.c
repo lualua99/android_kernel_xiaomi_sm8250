@@ -394,9 +394,11 @@ void alioth_probe_paint_reset(void)
  * Sites 0..10 are in start_kernel() (before setup_arch()), 11..22 inside
  * setup_arch(), 23 before arch_call_rest_init(), 24/25 in kernel_init(),
  * 26..34 one per initcall level, 35 after do_initcalls() and 36 just before
- * the init process is started.  Nothing resets unconditionally: a boot that
- * neither reboots nor shows anything means "the gated site was not reached",
- * and that is a readable answer for every value.
+ * the init process is started.  37 is do_execveat_common(), 38
+ * search_binary_handler(), 39 finalize_exec() (exec succeeded, user code about
+ * to run) and 41 the first page fault seen at all.  Nothing resets
+ * unconditionally: a boot that neither reboots nor shows anything means "the
+ * gated site was not reached", and that is a readable answer for every value.
  */
 static const char alioth_probe_gate[] = "alioth.probe=00";
 /* Not __initdata: sites also exist in kernel_init(), which outlives the
