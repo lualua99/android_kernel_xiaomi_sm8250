@@ -418,19 +418,6 @@ SYM_FUNC_END(create_kernel_mapping)
  *   x0 = __pa(KERNEL_START)
  */
 SYM_FUNC_START_LOCAL(__primary_switched)
-#ifdef CONFIG_ALIOTH_BOOTLOG
-	/*
-	 * alioth bring-up probe: reaching here means create_kernel_mapping,
-	 * load_ttbr1, __relocate_kernel and the branch all worked; the only
-	 * work left is the stack, BSS clearing and the jump to start_kernel.
-	 */
-	mov	x16, x0
-	movz	x0, #0x0009
-	movk	x0, #0x8400, lsl #16		// PSCI SYSTEM_RESET
-	smc	#0
-	hvc	#0
-	mov	x0, x16
-#endif
 	adr_l	x4, init_task
 	init_cpu_task x4, x5, x6
 
@@ -832,20 +819,6 @@ SYM_FUNC_START_LOCAL(__primary_switch)
 
 	adrp	x1, init_pg_dir
 	load_ttbr1 x1, x1, x2
-#ifdef CONFIG_ALIOTH_BOOTLOG
-	/*
-	 * alioth bring-up probe: this instruction is fetched through the page
-	 * tables that create_kernel_mapping() just built, so a reset proves
-	 * the new mapping is usable and the death is further down, while a
-	 * silent hang proves the mapping itself is broken.
-	 */
-	mov	x16, x0
-	movz	x0, #0x0009
-	movk	x0, #0x8400, lsl #16		// PSCI SYSTEM_RESET
-	smc	#0
-	hvc	#0
-	mov	x0, x16
-#endif
 #ifdef CONFIG_RELOCATABLE
 	bl	__relocate_kernel
 #endif
