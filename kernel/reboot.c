@@ -15,6 +15,7 @@
 #include <linux/kmsg_dump.h>
 #include <linux/rcupdate.h>
 #include <linux/reboot.h>
+#include <linux/alioth_probe.h>
 #include <linux/sched/signal.h>
 #include <linux/suspend.h>
 #include <linux/syscalls.h>
@@ -269,6 +270,8 @@ static void do_kernel_restart_prepare(void)
  */
 void kernel_restart(char *cmd)
 {
+	ALIOTH_PROBE(43);		/* reboot(2) reached the kernel */
+
 	kernel_restart_prepare(cmd);
 	do_kernel_restart_prepare();
 	migrate_to_reboot_cpu();

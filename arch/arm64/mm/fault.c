@@ -553,6 +553,9 @@ static int __kprobes do_page_fault(unsigned long far, unsigned long esr,
 
 	ALIOTH_PROBE(41);	/* first page fault at all (EL0 included) */
 
+	if (user_mode(regs))
+		ALIOTH_PROBE(42);	/* first fault taken from EL0 */
+
 	if (kprobe_page_fault(regs, esr))
 		return 0;
 
