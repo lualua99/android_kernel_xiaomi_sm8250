@@ -1,6 +1,12 @@
 name: Build alioth 6.1 Kernel
 
 on:
+  push:
+    branches:
+      - alioth-6.1-dev
+    paths-ignore:
+      - '**/*.md'
+      - '.trae/**'
   workflow_dispatch:
     inputs:
       device:
@@ -38,7 +44,7 @@ on:
 # One build per branch: a new run cancels the stale one instead of queueing
 # another full compile.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_os }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_os || 'aosp' }}
   cancel-in-progress: true
 
 env:
@@ -54,9 +60,17 @@ env:
 
 jobs:
   build-kernel:
-    name: Build ${{ inputs.device }} | KSU:${{ inputs.ksu }} | OS:${{ inputs.target_os }}
+    name: Build ${{ inputs.device || 'alioth' }} | KSU:${{ inputs.ksu || 'false' }} | OS:${{ inputs.target_os || 'aosp' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+
+    # push builds use the defaults below; workflow_dispatch can override them
+    env:
+      DEVICE: ${{ inputs.device || 'alioth' }}
+      TARGET_OS: ${{ inputs.target_os || 'aosp' }}
+      KSU: ${{ inputs.ksu || 'false' }}
+      DTBS: ${{ inputs.dtbs || 'false' }}
+      JOBS_IN: ${{ inputs.jobs || '' }}
 
     steps:
     - name: Checkout Repository
@@ -98,8 +112,8 @@ jobs:
     - name: Export build environment
       run: |
         {
-          echo "JOBS=${{ inputs.jobs }}"
-          echo "WITH_DTBS=${{ inputs.dtbs && '1' || '0' }}"
+          echo "JOBS=${JOBS_IN}"
+          echo "WITH_DTBS=$([ "${DTBS}" = "true" ] && echo 1 || echo 0)"
           echo "CCACHE_DIR=$HOME/.cache/ccache_alioth_6.1"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
         } >> "$GITHUB_ENV"
@@ -111,13 +125,9 @@ jobs:
     - name: Run Build Script
       run: |
         chmod +x build_kernel.sh
-        ARGS="${{ inputs.device }}"
-        if [ "${{ inputs.ksu }}" = "true" ]; then
-          ARGS="$ARGS ksu"
-        fi
-        if [ "${{ inputs.target_os }}" != "both" ]; then
-          ARGS="$ARGS ${{ inputs.target_os }}"
-        fi
+        ARGS="${DEVICE}"
+        [ "${KSU}" = "true" ] && ARGS="$ARGS ksu"
+        [ "${TARGET_OS}" != "both" ] && ARGS="$ARGS ${TARGET_OS}"
         echo "Executing: ./build_kernel.sh $ARGS"
         ./build_kernel.sh $ARGS
 
@@ -151,7 +161,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: alioth-6.1-image-${{ inputs.target_os }}-${{ github.run_id }}
+        name: alioth-6.1-image-${{ inputs.target_os || 'aosp' }}-${{ github.run_id }}
         path: |
           out_*/arch/arm64/boot/Image
           out_*/arch/arm64/boot/dts/vendor/qcom/*.dtb
