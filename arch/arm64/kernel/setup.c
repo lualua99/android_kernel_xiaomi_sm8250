@@ -91,16 +91,11 @@ static struct resource mem_res[] = {
  * gate description in drivers/soc/qcom/alioth_bootlog.c.
  */
 extern void alioth_probe_reset(void);
-extern void alioth_probe_start(void);
 extern void alioth_probe_site(int level);
 
-#define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
-#define ALIOTH_PROBE_END()	alioth_probe_reset()
 #else
-#define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
-#define ALIOTH_PROBE_END()	do { } while (0)
 #endif
 
 /*
@@ -324,14 +319,16 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * everything later.
 	 */
 	arm64_use_ng_mappings = kaslr_requires_kpti();
+	ALIOTH_PROBE(6);
 
 	early_fixmap_init();
-	early_ioremap_init();
+	ALIOTH_PROBE(7);
 
-	ALIOTH_PROBE_START();		/* read the gate; reset if it names site 0 */
+	early_ioremap_init();
+	ALIOTH_PROBE(8);
 
 	setup_machine_fdt(__fdt_pointer);
-	ALIOTH_PROBE(1);
+	ALIOTH_PROBE(9);
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
@@ -339,7 +336,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 */
 	jump_label_init();
 	parse_early_param();
-	ALIOTH_PROBE(2);
+	ALIOTH_PROBE(10);
 
 	dynamic_scs_init();
 
@@ -355,7 +352,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * point to zero page to avoid speculatively fetching new entries.
 	 */
 	cpu_uninstall_idmap();
-	ALIOTH_PROBE(3);
+	ALIOTH_PROBE(11);
 
 	xen_early_init();
 	efi_init();
@@ -364,10 +361,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	     pr_warn(FW_BUG "Kernel image misaligned at boot, please fix your bootloader!");
 
 	arm64_memblock_init();
-	ALIOTH_PROBE(4);
+	ALIOTH_PROBE(12);
 
 	paging_init();
-	ALIOTH_PROBE(5);
+	ALIOTH_PROBE(13);
 
 	acpi_table_upgrade();
 
@@ -376,10 +373,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 	if (acpi_disabled)
 		unflatten_device_tree();
-	ALIOTH_PROBE(6);
+	ALIOTH_PROBE(14);
 
 	bootmem_init();
-	ALIOTH_PROBE(7);
+	ALIOTH_PROBE(15);
 
 	kasan_init();
 
@@ -395,7 +392,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	init_bootcpu_ops();
 	smp_init_cpus();
 	smp_build_mpidr_hash();
-	ALIOTH_PROBE(8);
+	ALIOTH_PROBE(16);
 
 #ifdef CONFIG_ARM64_SW_TTBR0_PAN
 	/*
@@ -413,7 +410,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 			boot_args[1], boot_args[2], boot_args[3]);
 	}
 
-	ALIOTH_PROBE_END();		/* end of setup_arch(): always reset */
+	ALIOTH_PROBE(17);		/* end of setup_arch() */
 }
 
 static inline bool cpu_can_disable(unsigned int cpu)

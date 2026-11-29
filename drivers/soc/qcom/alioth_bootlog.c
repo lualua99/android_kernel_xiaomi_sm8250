@@ -260,11 +260,15 @@ void alioth_probe_paint_reset(void)
  * The command line is deliberately not used as the carrier - whether the
  * bootloader forwards the boot image's cmdline has never been confirmed here.
  *
- *	alioth.probe=0	the entry of setup_arch()
- *	alioth.probe=N	site N (the ALIOTH_PROBE() calls in setup.c)
- *	anything else	no site fires; only the unconditional end probe does
+ *	alioth.probe=NN	two digits, the site number (see init/main.c and
+ *			arch/arm64/kernel/setup.c for the numbering)
+ *
+ * Sites 0..5 are in start_kernel() (before setup_arch()), 6..17 inside
+ * setup_arch().  Nothing resets unconditionally any more: a boot that neither
+ * reboots nor shows anything means "the gated site was not reached", and that
+ * is a readable answer for every value.
  */
-static const char alioth_probe_gate[] = "alioth.probe=0";
+static const char alioth_probe_gate[] = "alioth.probe=00";
 static int alioth_probe_level __initdata = -1;
 
 /*

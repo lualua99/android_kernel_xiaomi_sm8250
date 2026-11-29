@@ -1033,16 +1033,37 @@ static int __init task_struct_vendor_size_setup(char *str)
 early_param("android_arch_task_struct_size", task_struct_vendor_size_setup);
 #endif
 
+#ifdef CONFIG_ALIOTH_BOOTLOG
+/*
+ * Boot progress probes: the image carries a gate value that selects which of
+ * the ALIOTH_PROBE() sites resets the machine, so one build can be asked
+ * about any single point without rebuilding.  See alioth_bootlog.c.
+ */
+extern void alioth_probe_start(void);
+extern void alioth_probe_site(int level);
+
+#define ALIOTH_PROBE_START()	alioth_probe_start()
+#define ALIOTH_PROBE(n)		alioth_probe_site(n)
+#else
+#define ALIOTH_PROBE_START()	do { } while (0)
+#define ALIOTH_PROBE(n)		do { } while (0)
+#endif
+
 asmlinkage __visible __init __no_sanitize_address __no_stack_protector
 void start_kernel(void)
 {
 	char *command_line;
 	char *after_dashes;
 
+	ALIOTH_PROBE_START();		/* site 0: entry, right here */
+
 	set_task_stack_end_magic(&init_task);
+	ALIOTH_PROBE(1);
+
 	smp_setup_processor_id();
 	debug_objects_early_init();
 	init_vmlinux_build_id();
+	ALIOTH_PROBE(2);
 
 	cgroup_init_early();
 
@@ -1055,11 +1076,15 @@ void start_kernel(void)
 	 */
 	boot_cpu_init();
 	page_address_init();
+	ALIOTH_PROBE(3);
+
 	pr_notice("%s", linux_banner);
+	ALIOTH_PROBE(4);
 #ifdef CONFIG_GKI_DYNAMIC_TASK_STRUCT_SIZE
 	setup_arch_task_struct_size();
 #endif
 	early_security_init();
+	ALIOTH_PROBE(5);
 	setup_arch(&command_line);
 	setup_boot_config();
 	setup_command_line(command_line);
