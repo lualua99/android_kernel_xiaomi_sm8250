@@ -118,12 +118,6 @@ extern void init_IRQ(void);
 extern void radix_tree_init(void);
 extern void maple_tree_init(void);
 
-#ifdef CONFIG_ALIOTH_BOOTLOG
-extern void alioth_step(int stage);
-#else
-static inline void alioth_step(int stage) { }
-#endif
-
 /*
  * Debug helper: via this flag we know that we are in 'early bootup code'
  * where only the boot processor is running with IRQ disabled.  This means
@@ -672,8 +666,6 @@ noinline void __ref rest_init(void)
 	struct task_struct *tsk;
 	int pid;
 
-	alioth_step(5);
-
 	rcu_scheduler_starting();
 	/*
 	 * We need to spawn init first so that it obtains pid 1, however
@@ -817,8 +809,6 @@ static void __init report_meminit(void)
  */
 static void __init mm_init(void)
 {
-	alioth_step(4);
-
 	/*
 	 * page_ext requires contiguous pages,
 	 * bigger than MAX_ORDER unless SPARSEMEM.
@@ -1511,8 +1501,6 @@ static void __init do_initcalls(void)
  */
 static void __init do_basic_setup(void)
 {
-	alioth_step(6);
-
 	cpuset_init_smp();
 	driver_init();
 	init_irq_proc();

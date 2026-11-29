@@ -12,13 +12,9 @@
  *
  *   - a panic dumper, so a panic that parks the kernel (panic_timeout=0)
  *     still gets its log saved;
- *   - a thread armed at core_initcall, before the driver probes that are
- *     suspected to hang, which saves the log and then resets the device
- *     unconditionally.  The reset itself is the signal: with no display
- *     driver the panel keeps showing the bootloader logo whether the kernel
- *     hung at head.S or merely lacks a display, so "stuck at logo forever"
- *     is ambiguous.  A device that comes back ~40s later proves that
- *     core_initcall was reached.
+ *   - a thread armed at core_initcall, which saves the log once userspace
+ *     has had 40s to come up and then leaves the device alone, so the
+ *     partition can be read back from recovery.
  *
  * The partition can then be read back from recovery with dd.
  */
@@ -47,42 +43,14 @@
 #define ALIOTH_OOPS_DEV		MKDEV(8, 15)
 
 /*
- * Progress ladder.  The panel keeps showing the bootloader logo whether the
- * kernel hung early or merely has no display driver, and the storage driver
- * cannot be trusted to produce a log, so neither the screen nor the oops
- * partition says how far the kernel got.  Two things do:
- *
- *   1. It can repaint the bootloader's splash buffer.  The panel scans that
- *      buffer until the kernel's display driver takes over, so a colour
- *      change is visible without any driver at all (only possible once the
- *      linear map exists).
- *   2. It can reset the machine through PSCI, which is a raw smc/hvc and so
- *      works from any point, including before the reboot framework exists.
- *
- * Each rung records its number in a page ABL leaves alone (the vendor 4.19
- * kernel used 0xB0000000 for ramoops and those logs survive a warm reset,
- * so DDR is known to persist), repaints, and resets unless that rung was
- * already recorded.  Counting the resets counts the rungs reached.
- *
- * Rungs: 0 = after create_idmap(), 1 = before the MMU is enabled (both from
- *        head.S), 2 = start of setup_arch(), 3 = end of setup_arch(),
- *        4 = mm_init(), 5 = rest_init(), 6 = do_basic_setup(),
- *        7 = core_initcall.
+ * The panel keeps showing the bootloader's logo until a display driver takes
+ * over, so repainting the bootloader's splash buffer is the only way to show
+ * anything without one.  Painting it flat white right before the reset tells
+ * "the 40s thread did run" apart from "the kernel never got that far".
  */
-#define ALIOTH_TRACE_MAGIC	0x414c4f54U	/* "ALOT" */
-#define ALIOTH_TRACE_PHYS	0xb0000000UL
 #define ALIOTH_SPLASH_PHYS	0x9c000000UL
 #define ALIOTH_SPLASH_BYTES	(2 * 1024 * 1024)
-#define ALIOTH_LAST_STAGE	7
-
-struct alioth_trace {
-	u32 magic;
-	u32 stage;
-};
-
-void alioth_step(int stage);
-void alioth_step_early(int stage);
-
+#define ALIOTH_SIGNAL_COLOR	0xffffffffU	/* white */
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -181,81 +149,10 @@ static void alioth_paint(u32 color)
 	wmb();
 }
 
-/* PSCI SYSTEM_RESET; a raw smc/hvc needs no reboot framework. */
-static void alioth_raw_reset(void)
-{
-	register u64 x0 asm("x0") = 0x84000009UL;
-
-	asm volatile("smc #0" : "+r"(x0) :: "memory");
-	asm volatile("hvc #0" : "+r"(x0) :: "memory");
-}
-
-/* Returns true when this rung is new, i.e. when a reset is owed. */
-static bool alioth_trace_update(struct alioth_trace *t, int stage)
-{
-	if (t->magic != ALIOTH_TRACE_MAGIC) {
-		t->magic = ALIOTH_TRACE_MAGIC;
-		t->stage = 0;
-	}
-
-	if (t->stage >= (u32)stage)
-		return false;
-
-	t->stage = stage;
-	wmb();
-	return true;
-}
-
-/* Before paging_init(): no linear map yet, so go through the fixmap. */
-void alioth_step_early(int stage)
-{
-	void __iomem *p = early_ioremap(ALIOTH_TRACE_PHYS, PAGE_SIZE);
-	struct alioth_trace *t = (struct alioth_trace *)p;
-
-	if (!p)
-		return;
-
-	if (alioth_trace_update(t, stage))
-		alioth_raw_reset();
-
-	early_iounmap(p, PAGE_SIZE);
-}
-
-void alioth_step(int stage)
-{
-	struct alioth_trace *t = (struct alioth_trace *)__va(ALIOTH_TRACE_PHYS);
-	u32 color;
-
-	switch (stage) {
-	case 3:
-		color = 0xff0000ff;	/* blue */
-		break;
-	case 4:
-		color = 0xff00ff00;	/* green */
-		break;
-	case 5:
-		color = 0xffffff00;	/* yellow */
-		break;
-	case 6:
-		color = 0xffff00ff;	/* magenta */
-		break;
-	default:
-		color = 0xffffffff;	/* white */
-		break;
-	}
-
-	alioth_paint(color);
-
-	if (alioth_trace_update(t, stage))
-		alioth_raw_reset();
-}
-
 /*
  * The block layer can block indefinitely if the storage driver is the thing
  * that hung, so the write runs on its own thread and the caller only waits
- * for a bounded time.  Otherwise a stuck blkdev_get_by_dev() would keep us
- * from ever resetting, which is exactly what a bring-up kernel must not do:
- * the reset is the one signal that survives a dead display.
+ * for a bounded time.
  */
 static int alioth_writer_thread(void *unused)
 {
@@ -272,7 +169,6 @@ static int alioth_writer_thread(void *unused)
 
 static int alioth_bootlog_thread(void *unused)
 {
-	struct alioth_trace *t = (struct alioth_trace *)__va(ALIOTH_TRACE_PHYS);
 	struct task_struct *writer;
 
 	ssleep(ALIOTH_BOOTLOG_TIMEOUT);
@@ -286,17 +182,12 @@ static int alioth_bootlog_thread(void *unused)
 
 	pr_emerg("alioth-bootlog: write ret=%d\n", alioth_write_ret);
 
-	/* The ladder proves core_initcall was reached; stop resetting so the
-	 * device stays put and the log can be read back.
+	/*
+	 * Stay put instead of resetting: the device is then reachable from
+	 * recovery to read the partition back, and a white splash is the
+	 * visible mark that this thread ran at all.
 	 */
-	if (t->magic == ALIOTH_TRACE_MAGIC && t->stage >= ALIOTH_LAST_STAGE)
-		return 0;
-
-	pr_emerg("alioth-bootlog: restarting\n");
-
-	/* Give a successful UFS write a moment to settle. */
-	msleep(500);
-	kernel_restart("bootloader");
+	alioth_paint(ALIOTH_SIGNAL_COLOR);
 
 	return 0;
 }
@@ -304,8 +195,6 @@ static int alioth_bootlog_thread(void *unused)
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
-
-	alioth_step(ALIOTH_LAST_STAGE);
 
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)

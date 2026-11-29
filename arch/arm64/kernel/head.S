@@ -85,46 +85,11 @@
 	 *  x25        primary_entry() .. start_kernel()        supported VA size
 	 *  x28        create_idmap()                           callee preserved temp register
 	 */
-#ifdef CONFIG_ALIOTH_BOOTLOG
-/*
- * alioth bring-up ladder rung for the MMU-off part of the boot path: it can
- * only touch physical addresses.  Records the rung in 0xB0000000 and resets
- * through PSCI once per rung, exactly like the C side does; see
- * drivers/soc/qcom/alioth_bootlog.c for the ranking.
- */
-	.macro	alioth_rung_mmuoff stage
-	movz	x9, #0xb000, lsl #16
-	ldr	w10, [x9]
-	movz	w11, #0x4f54
-	movk	w11, #0x414c, lsl #16		// "ALOT"
-	cmp	w10, w11
-	b.eq	.Lalioth_have\@
-	str	w11, [x9]
-	str	wzr, [x9, #4]
-.Lalioth_have\@:
-	ldr	w10, [x9, #4]
-	cmp	w10, #\stage
-	b.hs	.Lalioth_done\@
-	mov	w10, #\stage
-	str	w10, [x9, #4]
-	dsb	sy
-	movz	x12, #0x0009
-	movk	x12, #0x8400, lsl #16		// PSCI SYSTEM_RESET
-	mov	x0, x12
-	smc	#0
-	hvc	#0
-.Lalioth_done\@:
-	.endm
-#endif
-
 SYM_CODE_START(primary_entry)
 	bl	preserve_boot_args
 	bl	init_kernel_el			// w0=cpu_boot_mode
 	mov	x20, x0
 	bl	create_idmap
-#ifdef CONFIG_ALIOTH_BOOTLOG
-	alioth_rung_mmuoff 0
-#endif
 
 	/*
 	 * The following calls CPU setup code, see arch/arm64/mm/proc.S for
@@ -832,9 +797,6 @@ SYM_FUNC_END(__relocate_kernel)
 #endif
 
 SYM_FUNC_START_LOCAL(__primary_switch)
-#ifdef CONFIG_ALIOTH_BOOTLOG
-	alioth_rung_mmuoff 1
-#endif
 	adrp	x1, reserved_pg_dir
 	adrp	x2, init_idmap_pg_dir
 	bl	__enable_mmu
