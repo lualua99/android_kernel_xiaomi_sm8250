@@ -118,6 +118,12 @@ extern void init_IRQ(void);
 extern void radix_tree_init(void);
 extern void maple_tree_init(void);
 
+#ifdef CONFIG_ALIOTH_BOOTLOG
+extern void alioth_probe_reset(void);
+#else
+static inline void alioth_probe_reset(void) { }
+#endif
+
 /*
  * Debug helper: via this flag we know that we are in 'early bootup code'
  * where only the boot processor is running with IRQ disabled.  This means
@@ -1038,6 +1044,9 @@ void start_kernel(void)
 {
 	char *command_line;
 	char *after_dashes;
+
+	/* Reachability probe: reset if the C entry is reached at all. */
+	alioth_probe_reset();
 
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
