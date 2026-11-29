@@ -118,6 +118,12 @@ extern void init_IRQ(void);
 extern void radix_tree_init(void);
 extern void maple_tree_init(void);
 
+#ifdef CONFIG_ALIOTH_BOOTLOG
+extern void alioth_step(int stage);
+#else
+static inline void alioth_step(int stage) { }
+#endif
+
 /*
  * Debug helper: via this flag we know that we are in 'early bootup code'
  * where only the boot processor is running with IRQ disabled.  This means
@@ -1487,6 +1493,10 @@ static void __init do_initcalls(void)
 		/* Parser modifies command_line, restore it each time */
 		strcpy(command_line, saved_command_line);
 		do_initcall_level(level, command_line);
+
+		/* One rung per level from postcore on; see alioth_bootlog.c */
+		if (level >= 2 && level <= 6)
+			alioth_step(level - 1);
 	}
 
 	kfree(command_line);

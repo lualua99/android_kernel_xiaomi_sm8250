@@ -52,6 +52,29 @@
 #define ALIOTH_SPLASH_BYTES	(2 * 1024 * 1024)
 #define ALIOTH_SIGNAL_COLOR	0xffffffffU	/* white */
 
+/*
+ * Initcall-level ladder.  The kernel is known to reach core_initcall, but the
+ * 40s thread never runs and the oops partition stays untouched, which means
+ * the machine is wedged on the boot CPU with preemption off -- a driver probe
+ * spinning forever.  Record one rung per initcall level, resetting once per
+ * rung, so the number of resets says which level hung.
+ *
+ * The rung page is 0xB0000000, what the vendor 4.19 kernel used for ramoops;
+ * DDR keeps it across a warm reset (but a stock slot-a boot overwrites it).
+ *
+ * Rungs: 1 = postcore done, 2 = arch, 3 = subsys, 4 = fs, 5 = device.
+ */
+#define ALIOTH_TRACE_MAGIC	0x414c4f54U	/* "ALOT" */
+#define ALIOTH_TRACE_PHYS	0xb0000000UL
+#define ALIOTH_LAST_STAGE	5
+
+struct alioth_trace {
+	u32 magic;
+	u32 stage;
+};
+
+void alioth_step(int stage);
+
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
 static struct completion alioth_write_done;
@@ -147,6 +170,40 @@ static void alioth_paint(u32 color)
 	for (i = 0; i < ALIOTH_SPLASH_BYTES / 4; i++)
 		fb[i] = color;
 	wmb();
+}
+
+/* PSCI SYSTEM_RESET; a raw smc/hvc needs no reboot framework. */
+static void alioth_raw_reset(void)
+{
+	register u64 x0 asm("x0") = 0x84000009UL;
+
+	asm volatile("smc #0" : "+r"(x0) :: "memory");
+	asm volatile("hvc #0" : "+r"(x0) :: "memory");
+}
+
+/* Returns true when this rung is new, i.e. when a reset is owed. */
+static bool alioth_trace_update(struct alioth_trace *t, int stage)
+{
+	if (t->magic != ALIOTH_TRACE_MAGIC) {
+		t->magic = ALIOTH_TRACE_MAGIC;
+		t->stage = 0;
+	}
+
+	if (t->stage >= (u32)stage)
+		return false;
+
+	t->stage = stage;
+	wmb();
+	return true;
+}
+
+/* Called once per initcall level; see the ranking above. */
+void alioth_step(int stage)
+{
+	struct alioth_trace *t = (struct alioth_trace *)__va(ALIOTH_TRACE_PHYS);
+
+	if (alioth_trace_update(t, stage))
+		alioth_raw_reset();
 }
 
 /*
