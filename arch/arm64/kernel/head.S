@@ -418,6 +418,19 @@ SYM_FUNC_END(create_kernel_mapping)
  *   x0 = __pa(KERNEL_START)
  */
 SYM_FUNC_START_LOCAL(__primary_switched)
+#ifdef CONFIG_ALIOTH_BOOTLOG
+	/*
+	 * alioth bring-up probe: reaching here means create_kernel_mapping,
+	 * load_ttbr1, __relocate_kernel and the branch all worked; the only
+	 * work left is the stack, BSS clearing and the jump to start_kernel.
+	 */
+	mov	x16, x0
+	movz	x0, #0x0009
+	movk	x0, #0x8400, lsl #16		// PSCI SYSTEM_RESET
+	smc	#0
+	hvc	#0
+	mov	x0, x16
+#endif
 	adr_l	x4, init_task
 	init_cpu_task x4, x5, x6
 
@@ -800,23 +813,6 @@ SYM_FUNC_START_LOCAL(__primary_switch)
 	adrp	x1, reserved_pg_dir
 	adrp	x2, init_idmap_pg_dir
 	bl	__enable_mmu
-#ifdef CONFIG_ALIOTH_BOOTLOG
-	/*
-	 * alioth bring-up probe: the MMU is on here, so only PSCI is used, no
-	 * memory.  A reset means the granule check passed and the MMU really
-	 * came up; staying on the logo means the death is at or before this.
-	 */
-	mov	x16, x0
-	mov	x17, x1
-	mov	x9, x2
-	movz	x0, #0x0009
-	movk	x0, #0x8400, lsl #16		// PSCI SYSTEM_RESET
-	smc	#0
-	hvc	#0
-	mov	x0, x16
-	mov	x1, x17
-	mov	x2, x9
-#endif
 #ifdef CONFIG_RELOCATABLE
 	adrp	x23, KERNEL_START
 	and	x23, x23, MIN_KIMG_ALIGN - 1
