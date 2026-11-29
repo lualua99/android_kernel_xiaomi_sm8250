@@ -149,19 +149,87 @@ out:
 /* Forward declaration: the paint helper is defined further down. */
 static void alioth_paint(u32 color);
 
-/* Panic path: the oops partition needs a block device, which does not appear
- * until UFS probes, so this may fail.  The splash repaint is the fallback that
- * works with no driver at all: red means "the kernel panicked".
+/*
+ * Fill part of the bootloader's splash buffer.  The display pipeline keeps
+ * scanning it until a driver takes over, so this is the only output device the
+ * port has; the linear mapping is cacheable, hence the cache clean.
+ */
+static void alioth_fill(u32 color, unsigned long off, unsigned long bytes)
+{
+	unsigned long start = (unsigned long)__va(ALIOTH_SPLASH_PHYS + off);
+	unsigned long end = start + bytes;
+	u32 *p = (u32 *)start;
+
+	while ((unsigned long)p < end)
+		*p++ = color;
+	dsb(sy);
+	dcache_clean_inval_poc(start, end);
+}
+
+/* 0 unknown, 1 /init+busybox, 2 /init only, 3 no /init at all. */
+static int alioth_rootfs_state;
+
+static size_t alioth_log_len;
+
+static bool alioth_log_contains(const char *needle)
+{
+	size_t nlen = strlen(needle);
+	size_t i;
+
+	if (!alioth_log_len || nlen > alioth_log_len)
+		return false;
+
+	for (i = 0; i + nlen <= alioth_log_len; i++) {
+		if (alioth_logbuf[i] == needle[0] &&
+		    !memcmp(alioth_logbuf + i, needle, nlen))
+			return true;
+	}
+	return false;
+}
+
+/* Top half: what the rootfs had.  Bottom half: what the panic was. */
+static u32 alioth_rootfs_color(void)
+{
+	switch (alioth_rootfs_state) {
+	case 1:  return 0xff00ff00;	/* green   */
+	case 2:  return 0xff0000ff;	/* blue    */
+	case 3:  return 0xffff00ff;	/* magenta */
+	default: return 0xff000000;	/* black: probe never ran */
+	}
+}
+
+static u32 alioth_panic_color(void)
+{
+	if (alioth_log_contains("No working init found"))
+		return 0xffffffff;	/* white  */
+	if (alioth_log_contains("Attempted to kill init"))
+		return 0xff00ffff;	/* cyan   */
+	if (alioth_log_contains("Unable to handle kernel"))
+		return 0xffffff00;	/* yellow */
+	if (alioth_log_contains("Initramfs unpacking failed"))
+		return 0xff808080;	/* grey   */
+
+	return 0xffff0000;		/* red: unrecognised panic */
+}
+
+/*
+ * Panic path: the oops partition needs a block device, which does not appear
+ * until UFS probes, so this may fail.  Paint two halves instead: the top says
+ * which files the rootfs had, the bottom says which panic it was.
  */
 static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
 {
 	size_t len;
 
-	alioth_paint(0xffff0000);	/* red */
-
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	alioth_log_len = len;
+
+	alioth_fill(alioth_rootfs_color(), 0, ALIOTH_SPLASH_BYTES / 2);
+	alioth_fill(alioth_panic_color(), ALIOTH_SPLASH_BYTES / 2,
+		    ALIOTH_SPLASH_BYTES / 2);
+
 	alioth_write_oops(alioth_logbuf, len);
 }
 
@@ -210,11 +278,13 @@ static int __init alioth_paint_rootfs(void)
 		path_put(&path);
 
 	if (has_init && has_sh)
-		alioth_paint(0xff00ff00);	/* green */
+		alioth_rootfs_state = 1;
 	else if (has_init)
-		alioth_paint(0xff0000ff);	/* blue */
+		alioth_rootfs_state = 2;
 	else
-		alioth_paint(0xffff00ff);	/* magenta */
+		alioth_rootfs_state = 3;
+
+	alioth_paint(alioth_rootfs_color());
 
 	return 0;
 }
@@ -232,14 +302,7 @@ static struct kmsg_dumper alioth_dumper = {
  */
 static void alioth_paint(u32 color)
 {
-	unsigned long start = (unsigned long)__va(ALIOTH_SPLASH_PHYS);
-	unsigned long end = start + ALIOTH_SPLASH_BYTES;
-	u32 *fb = (u32 *)start;
-
-	while ((unsigned long)fb < end)
-		*fb++ = color;
-	dsb(sy);
-	dcache_clean_inval_poc(start, end);
+	alioth_fill(color, 0, ALIOTH_SPLASH_BYTES);
 }
 
 /*
