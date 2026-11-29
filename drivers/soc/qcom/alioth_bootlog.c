@@ -4,18 +4,19 @@
  *
  * Retail alioth units have no accessible UART, and the ramoops region at
  * 0xB0000000 does not survive the reset path (measured: nothing readable
- * after a power cycle), so a hung boot leaves no evidence at all.  The
- * vendor 4.19 kernel wrote its crash logs to the dedicated 16 MiB "oops"
- * partition (sda15) instead, which is what makes those logs survive.
+ * after a power cycle), so a hung or panicking boot leaves no evidence.
+ * The vendor 4.19 kernel wrote its crash logs to the dedicated 16 MiB
+ * "oops" partition (sda15) instead, which is what makes those logs survive.
  *
- * Do the same here: if the kernel has not reached userspace within
- * ALIOTH_BOOTLOG_TIMEOUT seconds, dump the whole log buffer to the "oops"
- * partition and reset into the bootloader.  The partition can then be read
- * back from recovery with dd and inspected on the host.
+ * Do the same here through two paths:
  *
- * The watchdog thread is started at core_initcall, before the driver probes
- * that are suspected to hang, so it keeps running even if a subsys_initcall
- * or device_initcall never returns.
+ *   - a panic dumper, so a panic that parks the kernel (panic_timeout=0)
+ *     still gets its log saved;
+ *   - a watchdog thread armed at core_initcall, before the driver probes
+ *     that are suspected to hang, which saves the log and resets into the
+ *     bootloader if userspace never comes up.
+ *
+ * The partition can then be read back from recovery with dd.
  */
 
 #include <linux/blkdev.h>
@@ -37,6 +38,7 @@
 /* sda15 == /dev/block/by-name/oops */
 #define ALIOTH_OOPS_DEV		MKDEV(8, 15)
 
+static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
 
 static size_t alioth_collect_log(void)
@@ -102,9 +104,24 @@ out:
 	return ret;
 }
 
+/* Panic path: panic_timeout is 0, so the kernel parks here for good. */
+static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
+				     enum kmsg_dump_reason reason)
+{
+	size_t len;
+
+	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	alioth_write_oops(alioth_logbuf, len);
+}
+
+static struct kmsg_dumper alioth_dumper = {
+	.dump = alioth_bootlog_kmsg_dump,
+	.max_reason = KMSG_DUMP_PANIC,
+};
+
 static int alioth_bootlog_thread(void *unused)
 {
-	static const char hdr[] = "==== alioth bootlog (stalled boot) ====\n";
 	size_t len;
 	int ret;
 
@@ -118,8 +135,8 @@ static int alioth_bootlog_thread(void *unused)
 
 	pr_emerg("alioth-bootlog: boot stalled, saving log to oops partition\n");
 
-	memcpy(alioth_logbuf, hdr, sizeof(hdr) - 1);
-	len = sizeof(hdr) - 1 + alioth_collect_log();
+	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 
 	ret = alioth_write_oops(alioth_logbuf, len);
 	pr_emerg("alioth-bootlog: saved %zu bytes (ret=%d)\n", len, ret);
@@ -139,8 +156,11 @@ static int __init alioth_bootlog_init(void)
 	if (!alioth_logbuf)
 		return -ENOMEM;
 
+	kmsg_dump_register(&alioth_dumper);
+
 	task = kthread_run(alioth_bootlog_thread, NULL, "alioth-bootlog");
 	if (IS_ERR(task)) {
+		kmsg_dump_unregister(&alioth_dumper);
 		vfree(alioth_logbuf);
 		alioth_logbuf = NULL;
 		return PTR_ERR(task);
