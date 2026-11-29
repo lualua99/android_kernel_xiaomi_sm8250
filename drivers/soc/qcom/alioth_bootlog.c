@@ -251,6 +251,66 @@ void alioth_probe_paint_reset(void)
 }
 
 /*
+ * Probe gate.
+ *
+ * The reset probe answers one yes/no question per boot, and every answer used
+ * to cost a CI build.  Make the questions selectable at packaging time
+ * instead: the string below ends up in .rodata of the (uncompressed) Image,
+ * so the build script patches that one digit to choose which site resets.
+ * The command line is deliberately not used as the carrier - whether the
+ * bootloader forwards the boot image's cmdline has never been confirmed here.
+ *
+ *	alioth.probe=0	the entry of setup_arch()
+ *	alioth.probe=N	site N (the ALIOTH_PROBE() calls in setup.c)
+ *	anything else	no site fires; only the unconditional end probe does
+ */
+static const char alioth_probe_gate[] = "alioth.probe=0";
+static int alioth_probe_level __initdata = -1;
+
+/*
+ * Read the digit back through a volatile pointer: the compiler can see the
+ * contents of the array and would otherwise fold every answer to zero.
+ */
+static int __init alioth_gate_level(void)
+{
+	const volatile char *p = alioth_probe_gate;
+	int value = 0, digits = 0;
+
+	while (*p && !(*p >= '0' && *p <= '9'))
+		p++;
+	while (*p >= '0' && *p <= '9') {
+		value = value * 10 + (*p++ - '0');
+		digits++;
+	}
+
+	return digits ? value : -1;
+}
+
+/* Called first thing in setup_arch(): read the gate, reset if it names the
+ * entry point.  A site other than 0 keeps running, so the same image can be
+ * asked about any single point just by patching the digit.
+ */
+void __init alioth_probe_start(void)
+{
+	alioth_probe_level = alioth_gate_level();
+	if (alioth_probe_level == 0)
+		alioth_probe_reset();
+}
+
+/* Called at each site inside setup_arch(); resets only for the chosen one.
+ * Resetting here means "this point was reached"; a gate that names a point
+ * the kernel never gets to is indistinguishable from "no gate", which is why
+ * the end of setup_arch() keeps an unconditional probe.
+ */
+void __init alioth_probe_site(int level)
+{
+	if (level != alioth_probe_level)
+		return;
+
+	alioth_probe_reset();
+}
+
+/*
  * The block layer can block indefinitely if the storage driver is the thing
  * that hung, so the write runs on its own thread and the caller only waits
  * for a bounded time.

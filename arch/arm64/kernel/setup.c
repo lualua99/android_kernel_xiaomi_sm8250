@@ -84,8 +84,23 @@ static struct resource mem_res[] = {
 #define kernel_data mem_res[1]
 
 #ifdef CONFIG_ALIOTH_BOOTLOG
-extern void alioth_probe_paint_reset(void);
-extern void alioth_probe_paint_band(u32 color, unsigned int bytes);
+/*
+ * Boot progress probes.  The whole boot can only answer one yes/no question
+ * per run ("did the reset happen?"), so which site resets is chosen by a digit
+ * patched into the image at packaging time instead of by rebuilding.  See the
+ * gate description in drivers/soc/qcom/alioth_bootlog.c.
+ */
+extern void alioth_probe_reset(void);
+extern void alioth_probe_start(void);
+extern void alioth_probe_site(int level);
+
+#define ALIOTH_PROBE_START()	alioth_probe_start()
+#define ALIOTH_PROBE(n)		alioth_probe_site(n)
+#define ALIOTH_PROBE_END()	alioth_probe_reset()
+#else
+#define ALIOTH_PROBE_START()	do { } while (0)
+#define ALIOTH_PROBE(n)		do { } while (0)
+#define ALIOTH_PROBE_END()	do { } while (0)
 #endif
 
 /*
@@ -313,12 +328,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	early_fixmap_init();
 	early_ioremap_init();
 
-#ifdef CONFIG_ALIOTH_BOOTLOG
-	/* Red band across the top of the screen: setup_arch() was entered. */
-	alioth_probe_paint_band(0xffff0000, 1024 * 1024);
-#endif
+	ALIOTH_PROBE_START();		/* read the gate; reset if it names site 0 */
 
 	setup_machine_fdt(__fdt_pointer);
+	ALIOTH_PROBE(1);
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
@@ -326,6 +339,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 */
 	jump_label_init();
 	parse_early_param();
+	ALIOTH_PROBE(2);
 
 	dynamic_scs_init();
 
@@ -341,6 +355,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * point to zero page to avoid speculatively fetching new entries.
 	 */
 	cpu_uninstall_idmap();
+	ALIOTH_PROBE(3);
 
 	xen_early_init();
 	efi_init();
@@ -349,8 +364,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	     pr_warn(FW_BUG "Kernel image misaligned at boot, please fix your bootloader!");
 
 	arm64_memblock_init();
+	ALIOTH_PROBE(4);
 
 	paging_init();
+	ALIOTH_PROBE(5);
 
 	acpi_table_upgrade();
 
@@ -359,8 +376,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 	if (acpi_disabled)
 		unflatten_device_tree();
+	ALIOTH_PROBE(6);
 
 	bootmem_init();
+	ALIOTH_PROBE(7);
 
 	kasan_init();
 
@@ -376,6 +395,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	init_bootcpu_ops();
 	smp_init_cpus();
 	smp_build_mpidr_hash();
+	ALIOTH_PROBE(8);
 
 #ifdef CONFIG_ARM64_SW_TTBR0_PAN
 	/*
@@ -393,9 +413,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 			boot_args[1], boot_args[2], boot_args[3]);
 	}
 
-#ifdef CONFIG_ALIOTH_BOOTLOG
-	alioth_probe_paint_reset();	/* end of setup_arch(): paint red, reset */
-#endif
+	ALIOTH_PROBE_END();		/* end of setup_arch(): always reset */
 }
 
 static inline bool cpu_can_disable(unsigned int cpu)
