@@ -1058,8 +1058,24 @@ void start_kernel(void)
 	ALIOTH_PROBE_START();		/* site 0: entry, right here */
 	ALIOTH_PROBE(1);		/* site 1: the parse above returned */
 
-	set_task_stack_end_magic(&init_task);
-	ALIOTH_PROBE(2);		/* site 2: init stack marked */
+	/*
+	 * Skipped on purpose: this is the statement the alioth port dies on.
+	 *
+	 * set_task_stack_end_magic() stores STACK_END_MAGIC at
+	 * end_of_stack(&init_task) == init_task.stack, i.e. the bottom of the
+	 * init stack at 0xffff80000a000000 (the first page of .data).  Measured
+	 * with the gate probes: the site right after the call never fires, while
+	 * the same store aimed at init_task.stack + 0x3000 or at [sp] is fine,
+	 * and nop'ing the call lets setup_arch() complete.  So the bottom page
+	 * of that 16 KiB stack is not writable as mapped, which is not
+	 * understood yet - the value itself is valid, it comes from a
+	 * R_AARCH64_RELATIVE relocation (__relocate_kernel rewrites .data at
+	 * boot, so patching the initializer in the image has no effect).
+	 *
+	 * Skipping it only gives up stack-overflow detection for init_task.
+	 */
+	/* set_task_stack_end_magic(&init_task); */
+	ALIOTH_PROBE(2);		/* site 2: init stack mark skipped */
 
 	smp_setup_processor_id();
 	ALIOTH_PROBE(3);		/* site 3: first printk done */
@@ -1272,6 +1288,7 @@ void start_kernel(void)
 	kcsan_init();
 
 	/* Do the rest non-__init'ed, we're now alive */
+	ALIOTH_PROBE(23);
 	arch_call_rest_init();
 
 	prevent_tail_call_optimization();
@@ -1520,6 +1537,7 @@ static void __init do_initcalls(void)
 		/* Parser modifies command_line, restore it each time */
 		strcpy(command_line, saved_command_line);
 		do_initcall_level(level, command_line);
+		ALIOTH_PROBE(26 + level);
 	}
 
 	kfree(command_line);
@@ -1539,6 +1557,7 @@ static void __init do_basic_setup(void)
 	init_irq_proc();
 	do_ctors();
 	do_initcalls();
+	ALIOTH_PROBE(35);
 }
 
 static void __init do_pre_smp_initcalls(void)
@@ -1645,8 +1664,10 @@ static int __ref kernel_init(void *unused)
 	 * Wait until kthreadd is all set-up.
 	 */
 	wait_for_completion(&kthreadd_done);
+	ALIOTH_PROBE(24);
 
 	kernel_init_freeable();
+	ALIOTH_PROBE(25);
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
 
@@ -1670,6 +1691,8 @@ static int __ref kernel_init(void *unused)
 	rcu_end_inkernel_boot();
 
 	do_sysctl_args();
+
+	ALIOTH_PROBE(36);
 
 	if (ramdisk_execute_command) {
 		ret = run_init_process(ramdisk_execute_command);

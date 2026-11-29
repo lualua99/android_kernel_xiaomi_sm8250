@@ -264,12 +264,16 @@ void alioth_probe_paint_reset(void)
  *			arch/arm64/kernel/setup.c for the numbering)
  *
  * Sites 0..10 are in start_kernel() (before setup_arch()), 11..22 inside
- * setup_arch().  Nothing resets unconditionally any more: a boot that neither
- * reboots nor shows anything means "the gated site was not reached", and that
- * is a readable answer for every value.
+ * setup_arch(), 23 before arch_call_rest_init(), 24/25 in kernel_init(),
+ * 26..34 one per initcall level, 35 after do_initcalls() and 36 just before
+ * the init process is started.  Nothing resets unconditionally: a boot that
+ * neither reboots nor shows anything means "the gated site was not reached",
+ * and that is a readable answer for every value.
  */
 static const char alioth_probe_gate[] = "alioth.probe=00";
-static int alioth_probe_level __initdata = -1;
+/* Not __initdata: sites also exist in kernel_init(), which outlives the
+ * init sections. */
+static int alioth_probe_level = -1;
 
 /*
  * Read the digit back through a volatile pointer: the compiler can see the
@@ -306,7 +310,7 @@ void __init alioth_probe_start(void)
  * the kernel never gets to is indistinguishable from "no gate", which is why
  * the end of setup_arch() keeps an unconditional probe.
  */
-void __init alioth_probe_site(int level)
+void alioth_probe_site(int level)
 {
 	if (level != alioth_probe_level)
 		return;
