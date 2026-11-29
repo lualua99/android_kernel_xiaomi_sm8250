@@ -28,11 +28,16 @@
 #include <linux/kernel.h>
 #include <linux/kmsg_dump.h>
 #include <linux/kthread.h>
+#include <linux/math64.h>
+#include <linux/processor.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
+#include <asm/barrier.h>
+#include <asm/cacheflush.h>
 #include <asm/page.h>
+#include <asm/sysreg.h>
 
 #define ALIOTH_BOOTLOG_TIMEOUT	40
 #define ALIOTH_WRITE_BUDGET	20
@@ -45,24 +50,31 @@
 /*
  * The panel keeps showing the bootloader's logo until a display driver takes
  * over, so repainting the bootloader's splash buffer is the only way to show
- * anything without one.  Painting it flat white right before the reset tells
- * "the 40s thread did run" apart from "the kernel never got that far".
+ * anything without one.  Two probes use it: a band painted early in
+ * setup_arch() (through early_ioremap, before the linear map exists) and a
+ * full-screen repaint right before the reset at its end.
  */
 #define ALIOTH_SPLASH_PHYS	0x9c000000UL
-#define ALIOTH_SPLASH_BYTES	(2 * 1024 * 1024)
+#define ALIOTH_SPLASH_BYTES	0x02300000UL	/* cont_splash_region */
 #define ALIOTH_SIGNAL_COLOR	0xffffffffU	/* white */
 
 /*
- * Reachability probe.  DDR does not survive the reset path on this device
+ * Reachability probes.  DDR does not survive the reset path on this device
  * (the vendor 4.19 kernel's ramoops had record_size = 0 and never proved
  * otherwise), so a ladder that stores state in memory cannot work: the probe
  * in head.S fired on every single boot while every probe that ran later
- * never fired at all.  Test one point per build instead: the probe resets
- * unconditionally, so "the device reboots" means the named point was
- * reached, and "still stuck on the logo" means it was not.
+ * never fired at all.
+ *
+ * Hence two signals, both readable from outside the kernel:
+ *
+ *   - the reset itself, which says "this point was reached";
+ *   - the splash buffer, whose first megabyte can be repainted into a visible
+ *     band even before the linear map exists, so a point can be marked
+ *     without resetting and several can be tested in one build.
  */
 void alioth_probe_reset(void);
 void alioth_probe_paint_reset(void);
+void alioth_probe_paint_band(u32 color, unsigned int bytes);
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -148,17 +160,66 @@ static struct kmsg_dumper alioth_dumper = {
 	.max_reason = KMSG_DUMP_PANIC,
 };
 
-/* Repaint the bootloader's splash buffer; the panel scans it until msm_drm
- * takes over, so this needs no driver.
+/* Repaint the bootloader's splash buffer; the display pipeline keeps scanning
+ * it until msm_drm takes over, so this needs no driver.  The linear mapping is
+ * cacheable, so the frame has to be pushed to the point of coherency or
+ * nothing outside the CPU will ever see it.
  */
 static void alioth_paint(u32 color)
 {
-	u32 *fb = (u32 *)__va(ALIOTH_SPLASH_PHYS);
-	unsigned int i;
+	unsigned long start = (unsigned long)__va(ALIOTH_SPLASH_PHYS);
+	unsigned long end = start + ALIOTH_SPLASH_BYTES;
+	u32 *fb = (u32 *)start;
 
-	for (i = 0; i < ALIOTH_SPLASH_BYTES / 4; i++)
-		fb[i] = color;
-	wmb();
+	while ((unsigned long)fb < end)
+		*fb++ = color;
+	dsb(sy);
+	dcache_clean_inval_poc(start, end);
+}
+
+/*
+ * Same, but through early_ioremap so it also works before paging_init() has
+ * built the linear map.  Only the first `bytes' are painted, which shows up as
+ * a band at the top of the screen and is enough to tell "setup_arch() was
+ * entered" apart from "nothing ran at all".  A NULL return simply means the
+ * early fixmap slots cannot hold that much and the paint is skipped.
+ */
+extern void __iomem *early_ioremap(resource_size_t phys, unsigned long size);
+extern void early_iounmap(void __iomem *addr, unsigned long size);
+
+void alioth_probe_paint_band(u32 color, unsigned int bytes)
+{
+	unsigned int done = 0;
+
+	while (done < bytes) {
+		unsigned int chunk = min_t(unsigned int, 256 * 1024, bytes - done);
+		void __iomem *p = early_ioremap(ALIOTH_SPLASH_PHYS + done, chunk);
+		u8 __iomem *q = p;
+		unsigned int i;
+
+		if (!p)
+			return;
+		for (i = 0; i < chunk; i += 4)
+			writel(color, q + i);
+		dsb(sy);
+		dcache_clean_inval_poc((unsigned long)p, (unsigned long)p + chunk);
+		early_iounmap(p, chunk);
+		done += chunk;
+	}
+}
+
+/* Wait without relying on the timer framework, which is not up yet. */
+static void alioth_spin_ms(unsigned int ms)
+{
+	u64 freq = read_sysreg(cntfrq_el0);
+	u64 start, delta;
+
+	if (!freq)
+		return;
+	start = read_sysreg(cntvct_el0);
+	delta = div_u64(freq, 1000) * ms;
+	while (read_sysreg(cntvct_el0) - start < delta)
+		cpu_relax();
 }
 
 /* PSCI SYSTEM_RESET; a raw smc/hvc needs no reboot framework. */
@@ -177,15 +238,15 @@ void alioth_probe_reset(void)
 }
 
 /*
- * Same probe, but paint the splash red and stay there for two seconds first.
- * A reboot without a red screen means the panel does not scan the splash
- * buffer, so colour cannot be used as a progress channel; a red screen means
- * it can.
+ * Same probe, but repaint the whole screen green and hold it for two seconds
+ * first, so that "reached this point" is visible and not just inferred from a
+ * reboot.  The wait uses the counter, not mdelay(), because the timer has not
+ * been calibrated this early.
  */
 void alioth_probe_paint_reset(void)
 {
-	alioth_paint(0xffff0000);	/* red */
-	mdelay(2000);
+	alioth_paint(0xff00ff00);	/* green */
+	alioth_spin_ms(2000);
 	alioth_raw_reset();
 }
 

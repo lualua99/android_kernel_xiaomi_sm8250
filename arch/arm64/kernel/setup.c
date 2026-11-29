@@ -85,6 +85,7 @@ static struct resource mem_res[] = {
 
 #ifdef CONFIG_ALIOTH_BOOTLOG
 extern void alioth_probe_paint_reset(void);
+extern void alioth_probe_paint_band(u32 color, unsigned int bytes);
 #endif
 
 /*
@@ -311,6 +312,11 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 	early_fixmap_init();
 	early_ioremap_init();
+
+#ifdef CONFIG_ALIOTH_BOOTLOG
+	/* Red band across the top of the screen: setup_arch() was entered. */
+	alioth_probe_paint_band(0xffff0000, 1024 * 1024);
+#endif
 
 	setup_machine_fdt(__fdt_pointer);
 
