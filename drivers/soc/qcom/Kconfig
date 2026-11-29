@@ -248,4 +248,13 @@ config QCOM_ICC_BWMON
 	  the fixed bandwidth votes from cpufreq (CPU nodes) thus achieve high
 	  memory throughput even with lower CPU frequencies.
 
+config ALIOTH_BOOTLOG
+	bool "alioth: save kernel log to oops partition on stalled boot"
+	depends on ARCH_QCOM || COMPILE_TEST
+	help
+	  If the kernel does not reach userspace within 90 seconds, dump the
+	  kernel log into the dedicated "oops" partition and reset into the
+	  bootloader.  Used to debug bring-up hangs on devices that have no
+	  accessible UART and where ramoops does not survive a reset.
+
 endmenu
