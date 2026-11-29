@@ -86,25 +86,6 @@
 	 *  x28        create_idmap()                           callee preserved temp register
 	 */
 SYM_CODE_START(primary_entry)
-#ifdef CONFIG_ALIOTH_BOOTLOG
-	/*
-	 * alioth bring-up probe: booting.rst requires the Image to sit at a
-	 * 2MB aligned base plus text_offset, and create_kernel_mapping()
-	 * derives its mapping from the runtime misalignment (x23).  Reset
-	 * only when _text is 2MB aligned, so a reboot means the loader did
-	 * place the image correctly and a hang means it did not.
-	 */
-	adrp	x9, _text
-	lsl	x9, x9, #43			// keep the low 21 bits
-	cbnz	x9, .Lalioth_unaligned
-	mov	x16, x0
-	movz	x0, #0x0009
-	movk	x0, #0x8400, lsl #16		// PSCI SYSTEM_RESET
-	smc	#0
-	hvc	#0
-	mov	x0, x16
-.Lalioth_unaligned:
-#endif
 	bl	preserve_boot_args
 	bl	init_kernel_el			// w0=cpu_boot_mode
 	mov	x20, x0
