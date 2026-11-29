@@ -29,6 +29,11 @@ on:
         required: false
         default: ''
         type: string
+      dtbs:
+        description: 'Also build all device trees (adds minutes)'
+        required: false
+        type: boolean
+        default: false
 
 # One build per branch: a new run cancels the stale one instead of queueing
 # another full compile.
@@ -94,12 +99,13 @@ jobs:
       run: |
         {
           echo "JOBS=${{ inputs.jobs }}"
-          echo "WITH_DTBS=1"
+          echo "WITH_DTBS=${{ inputs.dtbs && '1' || '0' }}"
           echo "CCACHE_DIR=$HOME/.cache/ccache_alioth_6.1"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
         } >> "$GITHUB_ENV"
         mkdir -p "$HOME/.cache/ccache_alioth_6.1"
         ccache --version | head -1
+        echo "--- ccache state before build ---"
         ccache -s || true
 
     - name: Run Build Script

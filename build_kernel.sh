@@ -170,8 +170,13 @@ build_target() {
     echo " Building ${DEVICE_NAME} (${os_type}) -> ${out_dir}"
     echo "==========================================="
 
+    local t0=$SECONDS
     make "${opts[@]}" "${DEFCONFIG}"
+    echo "[time] defconfig: $((SECONDS - t0))s"
+
+    t0=$SECONDS
     make "${opts[@]}" Image 2>&1 | tee "${out_dir}/build.log"
+    echo "[time] Image: $((SECONDS - t0))s"
 
     local image="${out_dir}/arch/arm64/boot/Image"
     [ -f "$image" ] || { echo "[-] ${os_type}: Image not produced"; exit 1; }
@@ -181,7 +186,9 @@ build_target() {
 
     if [ "${WITH_DTBS:-0}" = "1" ]; then
         echo "[*] Building device trees (dtbs)..."
+        t0=$SECONDS
         make "${opts[@]}" dtbs 2>&1 | tee -a "${out_dir}/build.log" | tail -5
+        echo "[time] dtbs: $((SECONDS - t0))s"
 
         local dts_dir="${out_dir}/arch/arm64/boot/dts/vendor/qcom"
         for f in kona.dtb alioth-sm8250-overlay.dtbo kona-alioth.dtb; do
