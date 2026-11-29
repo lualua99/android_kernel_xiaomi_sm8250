@@ -85,6 +85,7 @@ static struct resource mem_res[] = {
 
 #ifdef CONFIG_ALIOTH_BOOTLOG
 extern void alioth_step(int stage);
+extern void alioth_step_early(int stage);
 #endif
 
 /*
@@ -312,6 +313,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	early_fixmap_init();
 	early_ioremap_init();
 
+#ifdef CONFIG_ALIOTH_BOOTLOG
+	alioth_step_early(1);	/* start of setup_arch() */
+#endif
+
 	setup_machine_fdt(__fdt_pointer);
 
 	/*
@@ -388,7 +393,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	}
 
 #ifdef CONFIG_ALIOTH_BOOTLOG
-	alioth_step(1);		/* end of setup_arch(): PSCI is up from here */
+	alioth_step(2);		/* end of setup_arch(): linear map is up */
 #endif
 }
 

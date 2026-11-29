@@ -672,7 +672,7 @@ noinline void __ref rest_init(void)
 	struct task_struct *tsk;
 	int pid;
 
-	alioth_step(3);
+	alioth_step(4);
 
 	rcu_scheduler_starting();
 	/*
@@ -817,7 +817,7 @@ static void __init report_meminit(void)
  */
 static void __init mm_init(void)
 {
-	alioth_step(2);
+	alioth_step(3);
 
 	/*
 	 * page_ext requires contiguous pages,
@@ -1511,7 +1511,7 @@ static void __init do_initcalls(void)
  */
 static void __init do_basic_setup(void)
 {
-	alioth_step(4);
+	alioth_step(5);
 
 	cpuset_init_smp();
 	driver_init();

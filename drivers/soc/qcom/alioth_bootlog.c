@@ -48,27 +48,30 @@
 
 /*
  * Progress ladder.  The panel keeps showing the bootloader logo whether the
- * kernel hung at head.S or merely has no display driver, and the storage
- * driver cannot be trusted to produce a log, so neither the screen nor the
- * oops partition can tell us how far the kernel got.  Two things can:
+ * kernel hung early or merely has no display driver, and the storage driver
+ * cannot be trusted to produce a log, so neither the screen nor the oops
+ * partition says how far the kernel got.  Two things do:
  *
  *   1. It can repaint the bootloader's splash buffer.  The panel scans that
  *      buffer until the kernel's display driver takes over, so a colour
- *      change is visible without any driver at all.
- *   2. It can reset the machine.  PSCI is up by the end of setup_arch(), so
- *      a reset there is unambiguous.
+ *      change is visible without any driver at all (only possible once the
+ *      linear map exists).
+ *   2. It can reset the machine through PSCI, which is a raw smc/hvc and so
+ *      works from any point, including before the reboot framework exists.
  *
- * Combining them gives a ladder that advances one rung per boot: each rung
- * stores its number in a page the bootloader reserved (so the page allocator
- * never touches it, and DDR survives a warm reset), repaints, and resets
- * unless that rung was already recorded.  Counting the resets therefore
- * counts the rungs the kernel actually reached.
+ * Each rung records its number in a page ABL leaves alone (the vendor 4.19
+ * kernel used 0xB0000000 for ramoops and those logs survive a warm reset,
+ * so DDR is known to persist), repaints, and resets unless that rung was
+ * already recorded.  Counting the resets counts the rungs reached.
+ *
+ * Rungs: 1 = start of setup_arch(), 2 = end of setup_arch(), 3 = mm_init(),
+ *        4 = rest_init(), 5 = do_basic_setup(), 6 = core_initcall.
  */
 #define ALIOTH_TRACE_MAGIC	0x414c4f54U	/* "ALOT" */
-/* last page of cont_splash_region (0x9c000000 + 0x2300000) */
-#define ALIOTH_TRACE_PHYS	0x9e2ff000UL
+#define ALIOTH_TRACE_PHYS	0xb0000000UL
 #define ALIOTH_SPLASH_PHYS	0x9c000000UL
 #define ALIOTH_SPLASH_BYTES	(2 * 1024 * 1024)
+#define ALIOTH_LAST_STAGE	6
 
 struct alioth_trace {
 	u32 magic;
@@ -76,6 +79,7 @@ struct alioth_trace {
 };
 
 void alioth_step(int stage);
+void alioth_step_early(int stage);
 
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
@@ -175,27 +179,62 @@ static void alioth_paint(u32 color)
 	wmb();
 }
 
-/*
- * Called from the boot path ladder: 1 = end of setup_arch(), 2 = mm_init(),
- * 3 = rest_init(), 4 = do_basic_setup(), 5 = core_initcall.
- * Records the rung and resets once per rung.
- */
+/* PSCI SYSTEM_RESET; a raw smc/hvc needs no reboot framework. */
+static void alioth_raw_reset(void)
+{
+	register u64 x0 asm("x0") = 0x84000009UL;
+
+	asm volatile("smc #0" : "+r"(x0) :: "memory");
+	asm volatile("hvc #0" : "+r"(x0) :: "memory");
+}
+
+/* Returns true when this rung is new, i.e. when a reset is owed. */
+static bool alioth_trace_update(struct alioth_trace *t, int stage)
+{
+	if (t->magic != ALIOTH_TRACE_MAGIC) {
+		t->magic = ALIOTH_TRACE_MAGIC;
+		t->stage = 0;
+	}
+
+	if (t->stage >= (u32)stage)
+		return false;
+
+	t->stage = stage;
+	wmb();
+	return true;
+}
+
+/* Before paging_init(): no linear map yet, so go through the fixmap. */
+void alioth_step_early(int stage)
+{
+	void __iomem *p = early_ioremap(ALIOTH_TRACE_PHYS, PAGE_SIZE);
+	struct alioth_trace *t = (struct alioth_trace *)p;
+
+	if (!p)
+		return;
+
+	if (alioth_trace_update(t, stage))
+		alioth_raw_reset();
+
+	early_iounmap(p, PAGE_SIZE);
+}
+
 void alioth_step(int stage)
 {
 	struct alioth_trace *t = (struct alioth_trace *)__va(ALIOTH_TRACE_PHYS);
 	u32 color;
 
 	switch (stage) {
-	case 1:
+	case 2:
 		color = 0xff0000ff;	/* blue */
 		break;
-	case 2:
+	case 3:
 		color = 0xff00ff00;	/* green */
 		break;
-	case 3:
+	case 4:
 		color = 0xffffff00;	/* yellow */
 		break;
-	case 4:
+	case 5:
 		color = 0xffff00ff;	/* magenta */
 		break;
 	default:
@@ -205,18 +244,8 @@ void alioth_step(int stage)
 
 	alioth_paint(color);
 
-	if (t->magic != ALIOTH_TRACE_MAGIC) {
-		t->magic = ALIOTH_TRACE_MAGIC;
-		t->stage = 0;
-	}
-
-	if (t->stage >= (u32)stage)
-		return;
-
-	t->stage = stage;
-	wmb();
-
-	kernel_restart(NULL);
+	if (alioth_trace_update(t, stage))
+		alioth_raw_reset();
 }
 
 /*
@@ -258,7 +287,7 @@ static int alioth_bootlog_thread(void *unused)
 	/* The ladder proves core_initcall was reached; stop resetting so the
 	 * device stays put and the log can be read back.
 	 */
-	if (t->magic == ALIOTH_TRACE_MAGIC && t->stage >= 5)
+	if (t->magic == ALIOTH_TRACE_MAGIC && t->stage >= ALIOTH_LAST_STAGE)
 		return 0;
 
 	pr_emerg("alioth-bootlog: restarting\n");
@@ -274,7 +303,7 @@ static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
 
-	alioth_step(5);
+	alioth_step(ALIOTH_LAST_STAGE);
 
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)
