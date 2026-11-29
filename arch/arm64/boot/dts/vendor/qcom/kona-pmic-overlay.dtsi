@@ -26,7 +26,7 @@
 	};
 
 	qcom,pmxprairie@9 {
-		compatible ="qcom,spmi-pmic";
+		compatible = "qcom,spmi-pmic";
 		reg = <0x9 SPMI_USID>;
 		#address-cells = <2>;
 		#size-cells = <0>;

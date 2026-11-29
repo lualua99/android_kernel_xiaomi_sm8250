@@ -8,7 +8,7 @@
 	#interrupt-cells = <4>;
 
 	qcom,pm8009@a {
-		compatible ="qcom,spmi-pmic";
+		compatible = "qcom,spmi-pmic";
 		reg = <0xa SPMI_USID>;
 		#address-cells = <2>;
 		#size-cells = <0>;

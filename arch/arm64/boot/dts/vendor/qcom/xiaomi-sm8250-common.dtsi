@@ -41,7 +41,7 @@
 };
 
 &ufsphy_mem {
-	compatible = "qcom,ufs-phy-qmp-v4";
+	compatible = "qcom,sm8250-qmp-ufs-phy", "qcom,ufs-phy-qmp-v4";
 
 	vdda-phy-supply = <&pm8150_l5>;
 	vdda-phy-always-on;

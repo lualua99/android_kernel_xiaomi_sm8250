@@ -110,8 +110,7 @@
 
 		/* bus table */
 		qcom,gpu-bus-table-0 {
-			compatible = "qcom,gpu-bus-table",
-				"qcom,gpu-bus-table-ddr7";
+			compatible = "qcom,gpu-bus-table", "qcom,gpu-bus-table-ddr7";
 			qcom,msm-bus,name = "grp3d";
 			qcom,msm-bus,num-cases = <12>;
 			qcom,msm-bus,num-paths = <1>;
@@ -131,8 +130,7 @@
 		};
 
 		qcom,gpu-bus-table-1 {
-			compatible = "qcom,gpu-bus-table",
-				"qcom,gpu-bus-table-ddr8";
+			compatible = "qcom,gpu-bus-table", "qcom,gpu-bus-table-ddr8";
 			qcom,msm-bus,name = "grp3d";
 			qcom,msm-bus,num-cases = <12>;
 			qcom,msm-bus,num-paths = <1>;

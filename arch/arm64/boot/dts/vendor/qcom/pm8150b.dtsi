@@ -434,7 +434,7 @@
 	};
 
 	qcom,pm8150b@3 {
-		compatible ="qcom,spmi-pmic";
+		compatible = "qcom,spmi-pmic";
 		reg = <0x3 SPMI_USID>;
 		#address-cells = <2>;
 		#size-cells = <0>;
