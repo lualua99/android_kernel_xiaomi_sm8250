@@ -371,21 +371,14 @@
 		#size-cells = <2>;
 		ranges;
 
-		/* pstore/ramoops: the only way to get kernel logs after a failed
-		 * boot on this device (no usable UART on retail units).
-		 *
-		 * The 4.19 tree enabled this through a vendor patch: the
-		 * "ramoops_memreserve=4M" cmdline early_param reserved a fixed
-		 * 4MB at 0xB0000000 with console/pmsg split evenly. 6.1 has no
-		 * such early_param, so declare the same region from DT.
+		/* NOTE: no ramoops node here on purpose.  The vendor 4.19 tree
+		 * reserved 0xB0000000 from the command line (ramoops_memreserve)
+		 * and never described it in DT; declaring it as no-map from DT
+		 * makes the kernel drop that range from the linear mapping, and
+		 * it is not part of the bootloader's reserved layout.  The 6.1
+		 * port implements the same early_param instead - see
+		 * fs/pstore/ram.c.  Do not add a node back.
 		 */
-		ramoops@b0000000 {
-			compatible = "ramoops";
-			reg = <0x0 0xb0000000 0x0 0x400000>;
-			console-size = <0x200000>;
-			pmsg-size = <0x200000>;
-			no-map;
-		};
 
 		hyp_mem: hyp_region@80000000 {
 			no-map;
