@@ -7,6 +7,7 @@
 #include <linux/ptrace.h>
 #include <linux/randomize_kstack.h>
 #include <linux/syscalls.h>
+#include <linux/alioth_probe.h>
 
 #include <asm/daifflags.h>
 #include <asm/debug-monitors.h>
@@ -80,6 +81,8 @@ static void el0_svc_common(struct pt_regs *regs, int scno, int sc_nr,
 			   const syscall_fn_t syscall_table[])
 {
 	unsigned long flags = read_thread_flags();
+
+	ALIOTH_PROBE(44);		/* first syscall taken from EL0 */
 
 	regs->orig_x0 = regs->regs[0];
 	regs->syscallno = scno;
