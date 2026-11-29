@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# alioth (Xiaomi SM8250) non-GKI monolithic kernel build config.
+#
+# IMPORTANT: this file is intentionally self-contained. It does NOT source
+# build.config.common / build.config.gki* so that no KMI/ABI constraints
+# (KMI_SYMBOL_LIST, TRIM_NONLISTED_KMI, abi_gki_aarch64*) apply to alioth.
+# SM8250 has no 6.1 vendor source, so alioth ships as a monolithic kernel.
+
+ARCH=arm64
+DEFCONFIG=alioth_defconfig
+
+# Non-GKI monolithic: vendor drivers are built in, not shipped as vendor_dlkm.
+BRANCH=alioth
+KMI_GENERATION=
+
+# Kernel image produced by arch/arm64/boot/Makefile
+KERNEL_BINARY=Image
+FILES="Image"
+
+# Toolchain: ZyC clang + the binutils shipped inside the same package.
+# lld is used when usable; otherwise the bundled GNU aarch64 binutils are used.
+LLVM=1
+LLVM_IAS=1
+CLANG_TRIPLE=aarch64-linux-gnu-
+CROSS_COMPILE=aarch64-linux-gnu-
+
+# Matches the 4.19 tree so the version string stays 6.1.193-aptusitu-perf
+LOCALVERSION="-aptusitu-perf"
+
+# LTO/CFI are disabled for the M1 skeleton (build memory is limited locally);
+# they are re-evaluated per milestone.
+POST_DEFCONFIG_CMDS=""

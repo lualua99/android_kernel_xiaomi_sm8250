@@ -1,0 +1,94 @@
+name: Build alioth 6.1 Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: 'Target device'
+        required: true
+        default: 'alioth'
+        type: choice
+        options:
+          - alioth
+      ksu:
+        description: 'Enable KernelSU (ReSukiSU) -- M7, not implemented yet'
+        required: true
+        type: boolean
+        default: false
+      target_os:
+        description: 'Target OS'
+        required: true
+        default: 'aosp'
+        type: choice
+        options:
+          - aosp
+          - miui
+          - both
+
+jobs:
+  build-kernel:
+    name: Build ${{ inputs.device }} | KSU:${{ inputs.ksu }} | OS:${{ inputs.target_os }}
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+
+    - name: Set up Environment
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bc bison build-essential ccache curl flex gawk \
+          git gnupg gperf imagemagick libncurses-dev \
+          lib32readline-dev lib32z1-dev liblz4-tool \
+          libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync \
+          schedtool squashfs-tools xsltproc zip zlib1g-dev python3
+
+    - name: Cache ccache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ccache_alioth_6.1
+        key: ${{ runner.os }}-alioth61-ccache-${{ github.run_id }}
+        restore-keys: |
+          ${{ runner.os }}-alioth61-ccache-
+
+    - name: Setup ZyC Clang 16 Toolchain
+      run: |
+        mkdir -p "$HOME/toolchains/zyc-clang-16"
+        curl -L -o /tmp/clang16.tar.gz \
+          https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
+        tar -zxf /tmp/clang16.tar.gz -C "$HOME/toolchains/zyc-clang-16"
+
+    - name: Run Build Script
+      run: |
+        chmod +x build_kernel.sh
+        ARGS="${{ inputs.device }}"
+        if [ "${{ inputs.ksu }}" = "true" ]; then
+          ARGS="$ARGS ksu"
+        fi
+        if [ "${{ inputs.target_os }}" != "both" ]; then
+          ARGS="$ARGS ${{ inputs.target_os }}"
+        fi
+        echo "Executing: ./build_kernel.sh $ARGS"
+        ./build_kernel.sh $ARGS
+
+    - name: Verify Image
+      run: |
+        for os in aosp miui; do
+          img="out_${os}/arch/arm64/boot/Image"
+          [ -f "$img" ] || continue
+          echo "== $os =="
+          ls -l "$img"
+          sha256sum "$img"
+          strings "$img" | grep -m1 -E "6\.1\.[0-9]+" || true
+        done
+
+    - name: Upload Kernel Image
+      uses: actions/upload-artifact@v4
+      with:
+        name: alioth-6.1-image-${{ inputs.target_os }}-${{ github.run_id }}
+        path: |
+          out_*/arch/arm64/boot/Image
+          out_*/build.log
+        compression-level: 0
