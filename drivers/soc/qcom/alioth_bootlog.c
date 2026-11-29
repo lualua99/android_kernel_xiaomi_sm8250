@@ -124,22 +124,28 @@ static int alioth_bootlog_thread(void *unused)
 {
 	size_t len;
 	int ret;
+	bool stalled;
 
 	ssleep(ALIOTH_BOOTLOG_TIMEOUT);
 
-	/* Userspace came up, the kernel is fine; disarm. */
-	if (system_state == SYSTEM_RUNNING) {
-		pr_info("alioth-bootlog: boot completed, disarmed\n");
-		return 0;
-	}
+	/*
+	 * Always save the log while this is a bring-up kernel: "no log at all"
+	 * cannot be told apart from "booted fine but userspace does not run",
+	 * and that ambiguity already cost several test cycles.
+	 */
+	stalled = (system_state != SYSTEM_RUNNING);
 
-	pr_emerg("alioth-bootlog: boot stalled, saving log to oops partition\n");
+	pr_info("alioth-bootlog: dumping log (%s)\n",
+		stalled ? "boot stalled" : "userspace reached");
 
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 
 	ret = alioth_write_oops(alioth_logbuf, len);
 	pr_emerg("alioth-bootlog: saved %zu bytes (ret=%d)\n", len, ret);
+
+	if (!stalled)
+		return 0;
 
 	/* Give the UFS write a chance to settle before resetting. */
 	msleep(2000);
