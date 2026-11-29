@@ -144,16 +144,50 @@ out:
 	return ret;
 }
 
-/* Panic path: panic_timeout is 0, so the kernel parks here for good. */
+/* Forward declaration: the paint helper is defined further down. */
+static void alioth_paint(u32 color);
+
+/* Panic path: the oops partition needs a block device, which does not appear
+ * until UFS probes, so this may fail.  The splash repaint is the fallback that
+ * works with no driver at all: red means "the kernel panicked".
+ */
 static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
 {
 	size_t len;
 
+	alioth_paint(0xffff0000);	/* red */
+
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 	alioth_write_oops(alioth_logbuf, len);
 }
+
+/*
+ * Splash marks, one per initcall level, so the colour left on the panel says
+ * how far the boot got.  The panel keeps scanning the splash buffer until a
+ * display driver takes over, and these run long before any 40s timeout.
+ */
+static int __init alioth_paint_postcore(void)
+{
+	alioth_paint(0xff0000ff);	/* blue */
+	return 0;
+}
+postcore_initcall(alioth_paint_postcore);
+
+static int __init alioth_paint_device(void)
+{
+	alioth_paint(0xffffff00);	/* yellow */
+	return 0;
+}
+device_initcall(alioth_paint_device);
+
+static int __init alioth_paint_late(void)
+{
+	alioth_paint(0xffffffff);	/* white: initcalls are done */
+	return 0;
+}
+late_initcall(alioth_paint_late);
 
 static struct kmsg_dumper alioth_dumper = {
 	.dump = alioth_bootlog_kmsg_dump,
