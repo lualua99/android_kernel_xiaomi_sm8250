@@ -322,6 +322,8 @@ static int alioth_write_vfs(const char *buf, size_t len)
 		}
 
 		n = kernel_write(f, buf, len, &pos);
+		if (n >= 0)
+			vfs_fsync(f, 0);	/* the write is buffered otherwise */
 		filp_close(f, NULL);
 
 		return n < 0 ? (int)n : 0;
