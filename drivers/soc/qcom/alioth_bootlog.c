@@ -570,6 +570,65 @@ static void alioth_screen_card(void)
 }
 
 /*
+ * Gate 50: what block devices exist at all.
+ *
+ * The oops partition could not be found by size and signature, so print every
+ * partition of major 8 with its size and the first bytes of its content.  That
+ * says which LUNs came up, whether the partition table was parsed, and where
+ * the vendor log actually lives.
+ */
+static void alioth_block_map(void)
+{
+	char line[ALIOTH_COLS + 1];
+	unsigned int row = 1;
+	int i, p;
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_text("block devices", 0, 0, ALIOTH_COLOR_DIM);
+
+	for (i = 0; i < 8 && row < ALIOTH_ROWS; i++) {
+		for (p = 0; p <= 20 && row < ALIOTH_ROWS; p++) {
+			struct block_device *bdev;
+			struct buffer_head *bh;
+			dev_t dev = MKDEV(8, i * 16 + p);
+			unsigned long long mb;
+			char head[17];
+			int c;
+
+			bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
+			if (IS_ERR(bdev))
+				continue;
+
+			mb = div_u64(bdev_nr_bytes(bdev), 1024 * 1024);
+			for (c = 0; c < 16; c++)
+				head[c] = '.';
+			head[16] = '\0';
+
+			set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+			bh = __bread(bdev, 0, ALIOTH_BLOCK_SIZE);
+			if (bh) {
+				for (c = 0; c < 16; c++) {
+					char ch = bh->b_data[c];
+
+					head[c] = ch >= 32 && ch < 127 ? ch : '.';
+				}
+				brelse(bh);
+			}
+
+			snprintf(line, sizeof(line), "8:%-3d %lluMB %s",
+				 MINOR(dev), mb, head);
+			alioth_text(line, 0, row++, ALIOTH_COLOR_FG);
+			blkdev_put(bdev, FMODE_READ);
+		}
+	}
+
+	if (row == 1)
+		alioth_text("none", 0, 1, 0xffff0000);
+
+	alioth_screen_flush();
+}
+
+/*
  * DDR black box.
  *
  * Every writable block device on this board sits behind UFS, which is the very
@@ -617,6 +676,7 @@ static void alioth_screen_card(void)
 #define ALIOTH_CLOCK_GATE	53
 #define ALIOTH_INLINE_GATE	52
 #define ALIOTH_DUMP_GATE	51
+#define ALIOTH_BLOCK_GATE	50
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -1675,6 +1735,14 @@ static int alioth_vfs_writer(void *unused)
 static int __init alioth_dump_now(void)
 {
 	size_t len;
+
+	/* Gate 50 prints every block device that exists. */
+	if (alioth_probe_level == ALIOTH_BLOCK_GATE) {
+		alioth_screen_mode = true;
+		alioth_live_inline();
+		alioth_block_map();
+		return 0;
+	}
 
 	/* Gate 51 watches for a minute and then writes the log to sda15. */
 	if (alioth_probe_level == ALIOTH_DUMP_GATE) {
