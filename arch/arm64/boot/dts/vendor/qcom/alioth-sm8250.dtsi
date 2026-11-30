@@ -704,23 +704,7 @@ this file is for attribution only of alioth
 				     0x1AD 0x4F
 				     0x12C 0x4F>;
 
-	/* A/B test: keep the controller from being probed at all, to see whether
-	 * its async scan is what freezes the whole SoC. */
-	status = "disabled";
-};
-
-/* A/B test: the USB and SD controllers are the only remaining devices whose
- * drivers touch hardware during probe, and this port uses neither yet. */
-&usb0 {
-	status = "disabled";
-};
-
-&usb1 {
-	status = "disabled";
-};
-
-&sdhc_2 {
-	status = "disabled";
+	status = "ok";
 };
 
 &maxim_ds28e16 {
