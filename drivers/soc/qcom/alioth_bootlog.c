@@ -530,6 +530,7 @@ static void alioth_screen_card(void)
 #define ALIOTH_LIVE_FAST	15
 #define ALIOTH_BUSY_GATE	57
 #define ALIOTH_STAGE_GATE	56
+#define ALIOTH_BLINK_GATE	55
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -721,8 +722,8 @@ static void alioth_screen_show(int gate)
 		return;
 	}
 
-	/* Gate 56 paints stage colours from init/main.c; leave the panel alone. */
-	if (gate == ALIOTH_STAGE_GATE)
+	/* Gates 55/56 paint on their own; leave the panel alone. */
+	if (gate == ALIOTH_STAGE_GATE || gate == ALIOTH_BLINK_GATE)
 		return;
 
 	/* Gates 58/59 show the live tail, so the 40 s refresh thread passes their
@@ -1588,6 +1589,17 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gate 55 blinks the panel to show the CPU still runs. */
+	if (alioth_probe_level == ALIOTH_BLINK_GATE) {
+		struct task_struct *t;
+
+		alioth_screen_mode = true;
+		t = kthread_run(alioth_blink_loop, NULL, "alioth-blink");
+		if (IS_ERR(t))
+			pr_emerg("alioth-bootlog: no blink thread\n");
+		return 0;
+	}
+
 	/* Gate 56 wants nothing but the stage colours coming from init/main.c. */
 	if (alioth_probe_level == ALIOTH_STAGE_GATE) {
 		alioth_screen_mode = true;
@@ -1793,6 +1805,29 @@ void alioth_probe_paint_reset(void)
 	alioth_paint(0xff00ff00);	/* green */
 	alioth_spin_ms(2000);
 	alioth_raw_reset();
+}
+
+/*
+ * Gate 55: is the machine alive at all?
+ *
+ * Gate 56 reaches the blue stage, which is either "exec succeeded and init is
+ * blocked" or "exec hung", and the log page never repaints either way.  This
+ * blinks the panel between two colours using nothing but stores and CNTVCT: no
+ * kmsg_dump, no timers, no scheduling.  A blinking panel means the CPU still
+ * runs and the log page is what is stuck; a frozen colour means the whole SoC
+ * stopped, inside exec.
+ */
+static int alioth_blink_loop(void *unused)
+{
+	u32 color = 0xff0000ff;
+
+	for (;;) {
+		alioth_spin_ms(500);
+		color = (color == 0xff0000ff) ? 0xffff0000 : 0xff0000ff;
+		alioth_paint(color);
+	}
+
+	return 0;
 }
 
 /*
