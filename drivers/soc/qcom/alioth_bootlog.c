@@ -168,6 +168,7 @@ out:
 static void alioth_paint(u32 color);
 static void alioth_spin_ms(unsigned int ms);
 static unsigned int alioth_counter_sec(void);
+static int alioth_blink_loop(void *unused);
 
 /*
  * Fill part of the bootloader's splash buffer.  The display pipeline keeps
