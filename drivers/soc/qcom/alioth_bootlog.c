@@ -840,6 +840,16 @@ static void alioth_dep_fwnodes(struct device *dev, unsigned int *row)
  * error of each resource request.  Only failures are printed: a node whose
  * dependencies are all fine shows nothing, which keeps the page readable.
  */
+static bool alioth_sda15(void)
+{
+	struct path path;
+	bool ok = !kern_path("/dev/sda15", 0, &path);
+
+	if (ok)
+		path_put(&path);
+	return ok;
+}
+
 static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
 {
 	struct device *dev = &pdev->dev;
@@ -847,6 +857,11 @@ static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
 	char line[ALIOTH_COLS + 1];
 	const char *name;
 	struct phy *phy;
+
+	snprintf(line, sizeof(line), " drv=%s st=%d sda15=%s",
+		 dev->driver ? dev->driver->name : "-",
+		 (int)dev->links.status, alioth_sda15() ? "yes" : "no");
+	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
 
 	alioth_dep_reason(dev, row);
 	alioth_dep_fwnodes(dev, row);
@@ -938,6 +953,24 @@ static void alioth_screen_deps(void)
 	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
 	alioth_dt_deps_walk(of_root, &row);
 	alioth_screen_flush();
+}
+
+/*
+ * The page above is painted from late_initcall, which may run before deferred
+ * probe has had its first pass, so a driver that only needs a supplier that
+ * binds later still shows drv=- there.  Repaint once the same 40s the log
+ * pages wait for, so the picture shows the state after every retry.
+ */
+static int alioth_deps_refresh(void *unused)
+{
+	unsigned int i;
+
+	for (i = 0; i < ALIOTH_BOOTLOG_TIMEOUT; i++)
+		msleep(1000);
+
+	alioth_screen_deps();
+
+	return 0;
 }
 
 /*
@@ -1241,8 +1274,13 @@ static int __init alioth_dump_now(void)
 		return 0;
 	}
 	if (alioth_probe_level == ALIOTH_SCREEN_DEPS) {
+		struct task_struct *t;
+
 		alioth_screen_mode = true;
 		alioth_screen_deps();
+		t = kthread_run(alioth_deps_refresh, NULL, "alioth-deps");
+		if (IS_ERR(t))
+			pr_emerg("alioth-bootlog: no deps thread\n");
 		return 0;
 	}
 	if (alioth_probe_level == ALIOTH_SCREEN_RETRY) {
