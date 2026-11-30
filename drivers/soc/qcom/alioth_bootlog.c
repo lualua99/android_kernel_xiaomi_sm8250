@@ -638,8 +638,7 @@ static void alioth_dt_links(struct platform_device *pdev, unsigned int *row)
 	struct device *dev = &pdev->dev;
 	char line[ALIOTH_COLS + 1];
 
-	snprintf(line, sizeof(line), "  dev_state=%d wait=%d",
-		 (int)dev->links.status, dev->links.waiting_for_suppliers);
+	snprintf(line, sizeof(line), "  dev_state=%d", (int)dev->links.status);
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
 
 	list_for_each_entry(link, &dev->links.suppliers, c_node) {
