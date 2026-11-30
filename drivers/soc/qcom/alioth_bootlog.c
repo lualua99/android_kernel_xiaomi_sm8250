@@ -30,6 +30,7 @@
 #include <linux/kmsg_dump.h>
 #include <linux/kthread.h>
 #include <linux/math64.h>
+#include <linux/memblock.h>
 #include <linux/processor.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
@@ -513,6 +514,9 @@ static void alioth_screen_card(void)
 #define ALIOTH_BB_MAGIC		0x42424741U	/* "AGBB" */
 #define ALIOTH_BB_PAGE		60
 #define ALIOTH_BB_LAST		69
+#define ALIOTH_BB_DIAG		60	/* instead of page 0 */
+#define ALIOTH_BB_LOOP		59	/* tail page, then reset to loop */
+#define ALIOTH_BB_LOOP_DELAY	60
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -574,6 +578,57 @@ static int alioth_bb_thread(void *unused)
 	return 0;
 }
 
+/*
+ * Gate 60: what is actually in the reserved page.
+ *
+ * A replay that finds nothing cannot tell "the writer never ran" from "DDR did
+ * not survive the reset", and a power-key reset may well be a cold one.  Show
+ * the header the previous boot left (snap), the header that is there now
+ * (live), whether memblock still has the range reserved, and whether a store
+ * followed by a cache clean reads back in this boot.
+ */
+static void alioth_bb_diag(void)
+{
+	unsigned long start = (unsigned long)__va(ALIOTH_BB_PHYS);
+	struct alioth_bb_hdr *live = (struct alioth_bb_hdr *)start;
+	struct alioth_bb_hdr *snap = (struct alioth_bb_hdr *)alioth_bb_snap;
+	volatile u32 *probe = (volatile u32 *)(start + ALIOTH_BB_BYTES - 4);
+	char line[ALIOTH_COLS + 1];
+	unsigned int row = 1;
+	u32 got;
+	bool ok;
+
+	dcache_inval_poc(start, start + ALIOTH_BB_BYTES);
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_text("black box diagnostic", 0, row++, ALIOTH_COLOR_FG);
+
+	snprintf(line, sizeof(line), "snap magic=%08x len=%u seq=%u t=%us",
+		 snap->magic, snap->len, snap->seq, snap->stamp);
+	alioth_text(line, 0, row++, ALIOTH_COLOR_FG);
+
+	snprintf(line, sizeof(line), "live magic=%08x len=%u seq=%u t=%us",
+		 live->magic, live->len, live->seq, live->stamp);
+	alioth_text(line, 0, row++, ALIOTH_COLOR_FG);
+
+	snprintf(line, sizeof(line), "reserved=%d snap_len=%u",
+		 memblock_is_reserved(ALIOTH_BB_PHYS) ? 1 : 0,
+		 (unsigned int)alioth_bb_snap_len);
+	alioth_text(line, 0, row++, ALIOTH_COLOR_DIM);
+
+	*probe = 0xa5a5c3c3;
+	dsb(sy);
+	dcache_clean_inval_poc((unsigned long)probe, (unsigned long)probe + 4);
+	dcache_inval_poc((unsigned long)probe, (unsigned long)probe + 4);
+	got = *probe;
+	ok = got == 0xa5a5c3c3;
+
+	snprintf(line, sizeof(line), "selftest %08x %s", got, ok ? "ok" : "FAIL");
+	alioth_text(line, 0, row++, ok ? ALIOTH_COLOR_FG : 0xffff0000);
+
+	alioth_screen_flush();
+}
+
 static void alioth_bb_show(int gate)
 {
 	const char *text = alioth_bb_snap + ALIOTH_BB_HDR;
@@ -581,17 +636,24 @@ static void alioth_bb_show(int gate)
 	unsigned int lines, first;
 
 	alioth_grep_init();
+
+	if (gate == ALIOTH_BB_DIAG) {
+		alioth_bb_diag();
+		return;
+	}
+
 	alioth_screen_fill(ALIOTH_COLOR_BG);
 
 	if (!alioth_bb_snap_len) {
 		alioth_text("black box empty", 0, 1, ALIOTH_COLOR_FG);
 		alioth_text("no valid saved log in DDR", 0, 3, ALIOTH_COLOR_DIM);
+		alioth_text("gate 60 shows why", 0, 5, ALIOTH_COLOR_DIM);
 		alioth_screen_flush();
 		return;
 	}
 
 	lines = alioth_wrapped_lines(text, alioth_bb_snap_len);
-	if (gate >= ALIOTH_BB_LAST) {
+	if (gate < ALIOTH_BB_PAGE || gate >= ALIOTH_BB_LAST) {
 		first = lines > ALIOTH_ROWS ? lines - ALIOTH_ROWS : 0;
 	} else {
 		first = (unsigned int)(gate - ALIOTH_BB_PAGE) * ALIOTH_ROWS;
@@ -607,6 +669,20 @@ static void alioth_bb_show(int gate)
 	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
 	alioth_render_lines(text, alioth_bb_snap_len, first, ALIOTH_ROWS);
 	alioth_screen_flush();
+}
+
+/*
+ * Gate 59: the same tail page, but reset through PSCI once the writer has had
+ * a minute to fill the black box.  A power-key reset may be a cold one that
+ * reinitialises DDR, while the resets the probe ladder proved retention with
+ * were PSCI ones, so make the cycle self-driving instead of asking for a key
+ * press.
+ */
+static int alioth_bb_loop(void *unused)
+{
+	ssleep(ALIOTH_BB_LOOP_DELAY);
+	alioth_probe_reset();
+	return 0;
 }
 
 static void alioth_screen_show(int gate)
@@ -1419,6 +1495,19 @@ static int alioth_vfs_writer(void *unused)
 static int __init alioth_dump_now(void)
 {
 	size_t len;
+
+	/* Gate 59 replays the tail and then resets, so each boot shows the log of
+	 * the one before it without a key press. */
+	if (alioth_probe_level == ALIOTH_BB_LOOP) {
+		struct task_struct *t;
+
+		alioth_screen_mode = true;
+		alioth_screen_show(ALIOTH_BB_LAST);
+		t = kthread_run(alioth_bb_loop, NULL, "alioth-bbloop");
+		if (IS_ERR(t))
+			pr_emerg("alioth-bootlog: no black box loop thread\n");
+		return 0;
+	}
 
 	/* Gates 60..69 replay the log the previous boot left in DDR. */
 	if (alioth_probe_level >= ALIOTH_BB_PAGE &&
