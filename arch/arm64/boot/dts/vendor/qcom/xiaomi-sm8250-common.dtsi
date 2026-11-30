@@ -40,12 +40,53 @@
 	};
 };
 
+&soc {
+	/*
+	 * The vendor RPMh regulator nodes use the 4.19 binding, which no
+	 * upstream driver matches, so every UFS supply would defer forever.
+	 * The rails are already up when the bootloader hands over, so model
+	 * them as always-on fixed regulators for now; the real RPMh
+	 * regulators are an M4 item.
+	 */
+	alioth_ufs_vcc: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "alioth-ufs-vcc";
+		regulator-min-microvolt = <2950000>;
+		regulator-max-microvolt = <2950000>;
+		regulator-always-on;
+	};
+
+	alioth_ufs_vccq: regulator-ufs-vccq {
+		compatible = "regulator-fixed";
+		regulator-name = "alioth-ufs-vccq";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
+	alioth_ufs_vdda_phy: regulator-ufs-vdda-phy {
+		compatible = "regulator-fixed";
+		regulator-name = "alioth-ufs-vdda-phy";
+		regulator-min-microvolt = <880000>;
+		regulator-max-microvolt = <880000>;
+		regulator-always-on;
+	};
+
+	alioth_ufs_vdda_pll: regulator-ufs-vdda-pll {
+		compatible = "regulator-fixed";
+		regulator-name = "alioth-ufs-vdda-pll";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		regulator-always-on;
+	};
+};
+
 &ufsphy_mem {
 	compatible = "qcom,sm8250-qmp-ufs-phy", "qcom,ufs-phy-qmp-v4";
 
-	vdda-phy-supply = <&pm8150_l5>;
+	vdda-phy-supply = <&alioth_ufs_vdda_phy>;
 	vdda-phy-always-on;
-	vdda-pll-supply = <&pm8150_l9>;
+	vdda-pll-supply = <&alioth_ufs_vdda_pll>;
 	vdda-phy-max-microamp = <89900>;
 	vdda-pll-max-microamp = <18800>;
 
@@ -53,21 +94,21 @@
 };
 
 &ufshc_mem {
-	vdd-hba-supply = <&ufs_phy_gdsc>;
+	vdd-hba-supply = <&alioth_ufs_vccq>;
 	vdd-hba-fixed-regulator;
-	vcc-supply = <&pm8150_l17>;
+	vcc-supply = <&alioth_ufs_vcc>;
 	vcc-voltage-level = <2504000 2950000>;
 	vcc-low-voltage-sup;
-	vccq-supply = <&pm8150_l6>;
-	vccq2-supply = <&pm8150_s4>;
+	vccq-supply = <&alioth_ufs_vccq>;
+	vccq2-supply = <&alioth_ufs_vcc>;
 	vcc-max-microamp = <800000>;
 	vccq-max-microamp = <800000>;
 	vccq2-max-microamp = <800000>;
 
-	qcom,vddp-ref-clk-supply = <&pm8150_l6>;
+	qcom,vddp-ref-clk-supply = <&alioth_ufs_vdda_pll>;
 	qcom,vddp-ref-clk-max-microamp = <100>;
-        qcom,vccq-parent-supply = <&pm8150a_s8>;
-        qcom,vccq-parent-max-microamp = <210000>;
+	qcom,vccq-parent-supply = <&alioth_ufs_vccq>;
+	qcom,vccq-parent-max-microamp = <210000>;
 
 	status = "ok";
 };
