@@ -36,6 +36,8 @@
 #include <linux/vmalloc.h>
 #include <linux/namei.h>
 #include <linux/fs.h>
+#include <linux/file.h>
+#include <linux/syscalls.h>
 #include <asm/barrier.h>
 #include <asm/cacheflush.h>
 #include <asm/page.h>
@@ -296,6 +298,36 @@ static int __init alioth_paint_rootfs(void)
 late_initcall(alioth_paint_rootfs);
 
 /*
+ * Second attempt: write through the VFS instead of buffer heads.  devtmpfs is
+ * built in and auto-mounted, but that happens slightly after this initcall, so
+ * mount it here first and tolerate "already mounted".
+ */
+static int alioth_write_vfs(const char *buf, size_t len)
+{
+	struct file *f;
+	loff_t pos = 0;
+	ssize_t n;
+	int ret;
+
+	ret = ksys_mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+	if (ret && ret != -EBUSY) {
+		pr_emerg("alioth-bootlog: devtmpfs mount failed: %d\n", ret);
+		return ret;
+	}
+
+	f = filp_open("/dev/block/sda15", O_WRONLY | O_LARGEFILE, 0);
+	if (IS_ERR(f)) {
+		pr_emerg("alioth-bootlog: open sda15 failed: %ld\n", PTR_ERR(f));
+		return PTR_ERR(f);
+	}
+
+	n = kernel_write(f, buf, len, &pos);
+	filp_close(f, NULL);
+
+	return n < 0 ? (int)n : 0;
+}
+
+/*
  * Dump the log as soon as the initcalls are done, instead of waiting for a
  * panic or for the 40s thread: the oops partition needs a block device, and
  * whether UFS even probes is one of the open questions.  The colour says
@@ -315,6 +347,11 @@ static int __init alioth_dump_now(void)
 	alioth_log_len = len;
 
 	alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
+	if (alioth_write_ret) {
+		alioth_write_ret = alioth_write_vfs(alioth_logbuf, len);
+		if (!alioth_write_ret)
+			pr_emerg("alioth-bootlog: VFS path wrote the log\n");
+	}
 
 	if (!alioth_write_ret) {
 		alioth_paint(0xffffffff);	/* white: log is on disk */
