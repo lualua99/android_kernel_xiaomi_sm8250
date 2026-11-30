@@ -626,6 +626,31 @@ static void alioth_dt_match_list(struct device_node *np, char *out, size_t len)
 		strscpy(out, "-", len);
 }
 
+/*
+ * A device that matches a driver but is never probed is usually held back by
+ * fw_devlink: the device links to suppliers that never became ready, and such
+ * devices never reach the deferred list, so the log says nothing at all.
+ * Print the links and their state.
+ */
+static void alioth_dt_links(struct platform_device *pdev, unsigned int *row)
+{
+	struct device_link *link;
+	struct device *dev = &pdev->dev;
+	char line[ALIOTH_COLS + 1];
+
+	snprintf(line, sizeof(line), "  dev_state=%d wait=%d",
+		 (int)dev->links.status, dev->links.waiting_for_suppliers);
+	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
+
+	list_for_each_entry(link, &dev->links.suppliers, c_node) {
+		if (*row >= ALIOTH_ROWS)
+			break;
+		snprintf(line, sizeof(line), "  sup %s dl=%d",
+			 dev_name(link->supplier), (int)link->status);
+		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
+	}
+}
+
 static void alioth_dt_node(struct device_node *np, unsigned int *row)
 {
 	char compat[80];
@@ -637,11 +662,8 @@ static void alioth_dt_node(struct device_node *np, unsigned int *row)
 	/* A node with a matching compatible can still have no platform device
 	 * (not populated) or no driver (not matched); say which. */
 	pdev = of_find_device_by_node(np);
-	if (pdev) {
-		if (pdev->dev.driver)
-			drv = pdev->dev.driver->name;
-		platform_device_put(pdev);
-	}
+	if (pdev && pdev->dev.driver)
+		drv = pdev->dev.driver->name;
 
 	snprintf(line, sizeof(line), "%s", of_node_full_name(np));
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
@@ -657,6 +679,11 @@ static void alioth_dt_node(struct device_node *np, unsigned int *row)
 	alioth_dt_match_list(np, match, sizeof(match));
 	snprintf(line, sizeof(line), "  match=%s", match);
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
+
+	if (pdev) {
+		alioth_dt_links(pdev, row);
+		platform_device_put(pdev);
+	}
 
 	alioth_dt_supplies(np, row);
 }
