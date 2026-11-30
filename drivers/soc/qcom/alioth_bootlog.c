@@ -34,10 +34,13 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
+#include <linux/clk.h>
 #include <linux/namei.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/regulator/consumer.h>
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/syscalls.h>
@@ -208,6 +211,7 @@ static size_t alioth_log_len;
 #define ALIOTH_SCREEN_CARD	90
 #define ALIOTH_SCREEN_DT	88
 #define ALIOTH_SCREEN_DEVS	89
+#define ALIOTH_SCREEN_DEPS	86
 #define ALIOTH_SCREEN_RETRY	87
 #define ALIOTH_SCREEN_LAST	99
 #define ALIOTH_SCREEN_W		1080
@@ -767,6 +771,103 @@ static void alioth_screen_devs(void)
 }
 
 /*
+ * Gate 86: probe the pieces a driver asks for, one by one, and print the
+ * error each returns.  A driver that defers says nothing about which
+ * dependency is missing, so ask for them directly.
+ */
+static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
+{
+	struct device *dev = &pdev->dev;
+	struct property *prop;
+	char line[ALIOTH_COLS + 1];
+	const char *name;
+	struct phy *phy;
+
+	phy = phy_get(dev, "ufsphy");
+	snprintf(line, sizeof(line), "  phy err=%d",
+		 IS_ERR(phy) ? (int)PTR_ERR(phy) : 0);
+	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+	if (!IS_ERR(phy))
+		phy_put(dev, phy);
+
+	of_property_for_each_string(dev->of_node, "clock-names", prop, name) {
+		struct clk *clk;
+
+		if (*row >= ALIOTH_ROWS)
+			return;
+		clk = clk_get(dev, name);
+		snprintf(line, sizeof(line), "  clk %s=%d", name,
+			 IS_ERR(clk) ? (int)PTR_ERR(clk) : 0);
+		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+		if (!IS_ERR(clk))
+			clk_put(clk);
+	}
+
+	prop = dev->of_node->properties;
+	for (; prop && *row < ALIOTH_ROWS; prop = prop->next) {
+		struct regulator *reg;
+		char supply[40];
+		size_t len = strlen(prop->name);
+
+		if (len < 8 || len > ARRAY_SIZE(supply) - 1 ||
+		    strcmp(prop->name + len - 7, "-supply"))
+			continue;
+
+		strscpy(supply, prop->name, sizeof(supply));
+		supply[len - 8] = '\0';
+		reg = regulator_get(dev, supply);
+		snprintf(line, sizeof(line), "  reg %s=%d", supply,
+			 IS_ERR(reg) ? (int)PTR_ERR(reg) : 0);
+		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+		if (!IS_ERR(reg))
+			regulator_put(reg);
+	}
+}
+
+
+static void alioth_dt_deps_walk(struct device_node *parent, unsigned int *row)
+{
+	struct device_node *child;
+
+	for_each_child_of_node(parent, child) {
+		struct platform_device *pdev;
+		const char *path;
+
+		if (*row >= ALIOTH_ROWS)
+			break;
+
+		path = of_node_full_name(child);
+		if (path && alioth_line_matches(path, strlen(path))) {
+			pdev = of_find_device_by_node(child);
+			if (pdev) {
+				char line[ALIOTH_COLS + 1];
+
+				snprintf(line, sizeof(line), "%s", path);
+				alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+				alioth_try_deps(pdev, row);
+				platform_device_put(pdev);
+			}
+		}
+		alioth_dt_deps_walk(child, row);
+	}
+}
+
+static void alioth_screen_deps(void)
+{
+	char header[ALIOTH_COLS + 1];
+	unsigned int row = 1;
+
+	alioth_grep_init();
+	snprintf(header, sizeof(header), "deps %.20s",
+		 alioth_grep_active ? alioth_grep_keys : "(all)");
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
+	alioth_dt_deps_walk(of_root, &row);
+	alioth_screen_flush();
+}
+
+/*
  * Gate 87: force a retry of the driver probe for the matching nodes.
  * Everything the device needs is ready by now, so this either binds and
  * brings UFS up, or prints the error the automatic path swallowed.
@@ -882,7 +983,8 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	if (alioth_screen_mode) {
 		if (alioth_probe_level != ALIOTH_SCREEN_DT &&
 		    alioth_probe_level != ALIOTH_SCREEN_DEVS &&
-		    alioth_probe_level != ALIOTH_SCREEN_RETRY)
+		    alioth_probe_level != ALIOTH_SCREEN_RETRY &&
+		    alioth_probe_level != ALIOTH_SCREEN_DEPS)
 			alioth_screen_show(ALIOTH_SCREEN_LAST);
 		return;
 	}
@@ -1063,6 +1165,11 @@ static int __init alioth_dump_now(void)
 	if (alioth_probe_level == ALIOTH_SCREEN_DEVS) {
 		alioth_screen_mode = true;
 		alioth_screen_devs();
+		return 0;
+	}
+	if (alioth_probe_level == ALIOTH_SCREEN_DEPS) {
+		alioth_screen_mode = true;
+		alioth_screen_deps();
 		return 0;
 	}
 	if (alioth_probe_level == ALIOTH_SCREEN_RETRY) {
@@ -1288,6 +1395,8 @@ static int alioth_bootlog_thread(void *unused)
 			alioth_screen_devs();
 		else if (alioth_probe_level == ALIOTH_SCREEN_RETRY)
 			alioth_screen_retry();
+		else if (alioth_probe_level == ALIOTH_SCREEN_DEPS)
+			alioth_screen_deps();
 		else
 			alioth_screen_show(alioth_probe_level);
 		return 0;
