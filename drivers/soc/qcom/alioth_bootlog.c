@@ -118,14 +118,14 @@ static size_t alioth_collect_log(void)
 	return total;
 }
 
-static int alioth_write_oops_path(const char *path, const char *buf, size_t len)
+static int alioth_write_oops_dev(dev_t dev, const char *buf, size_t len)
 {
 	struct block_device *bdev;
 	sector_t nblocks;
 	sector_t i;
 	int ret = 0;
 
-	bdev = blkdev_get_by_path(path, FMODE_WRITE | FMODE_READ, NULL);
+	bdev = blkdev_get_by_dev(dev, FMODE_WRITE | FMODE_READ, NULL);
 	if (IS_ERR(bdev))
 		return PTR_ERR(bdev);
 
@@ -165,73 +165,66 @@ out:
 	return ret;
 }
 
-/* Set by the locator below so the screen can say where the log went. */
+/* Where the log ended up, for the screen. */
 static char alioth_oops_name[32];
 
-static int alioth_read_text(const char *path, char *buf, size_t size)
-{
-	struct file *f;
-	ssize_t n;
-
-	f = filp_open(path, O_RDONLY, 0);
-	if (IS_ERR(f))
-		return PTR_ERR(f);
-
-	n = kernel_read(f, buf, size - 1, &f->f_pos);
-	filp_close(f, NULL);
-	if (n < 0)
-		return n;
-
-	buf[n] = '\0';
-	return 0;
-}
-
 /*
- * Find the oops partition by its partition name.
+ * Find the oops partition without any mount.
  *
- * The disk letter is not stable (UFS exposes several LUNs and whichever probes
- * first takes sda), and matching on the 16 MiB size alone could hit another
- * partition, so read the PARTNAME out of sysfs and only accept "oops".
+ * With an initramfs present the kernel never calls prepare_namespace(), so
+ * neither devtmpfs nor sysfs is mounted and both /dev/sdX and /sys/block are
+ * missing.  Go through the block devices directly instead: accept a partition
+ * only if it is exactly ALIOTH_OOPS_BYTES and its first block already holds a
+ * kernel log dump, which is what the vendor kernel leaves there.  That rules
+ * out a same-sized partition holding something else.
  */
-static int alioth_find_oops(void)
+static bool alioth_is_oops(struct block_device *bdev)
 {
-	char path[96], buf[512], *p;
-	int i, n;
+	static const char *const marks[] = { "alioth bootlog", "Linux version" };
+	struct buffer_head *bh;
+	bool ok = false;
+	int i;
 
-	for (i = 0; i < 8; i++) {
-		for (n = 1; n <= 20; n++) {
-			snprintf(path, sizeof(path),
-				 "/sys/block/sd%c/sd%c%d/uevent", 'a' + i, 'a' + i, n);
-			if (alioth_read_text(path, buf, sizeof(buf)))
-				continue;
-			if (!strstr(buf, "PARTNAME=oops"))
-				continue;
+	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+	bh = __bread(bdev, 0, ALIOTH_BLOCK_SIZE);
+	if (!bh)
+		return false;
 
-			p = strstr(buf, "DEVNAME=");
-			if (!p)
-				continue;
-			p += strlen("DEVNAME=");
-			strscpy(alioth_oops_name, p, sizeof(alioth_oops_name));
-			strim(alioth_oops_name);
-			return 0;
-		}
-	}
+	for (i = 0; i < ARRAY_SIZE(marks) && !ok; i++)
+		ok = memmem(bh->b_data, ALIOTH_BLOCK_SIZE, marks[i],
+			    strlen(marks[i])) != NULL;
 
-	return -ENOENT;
+	brelse(bh);
+	return ok;
 }
 
 static int alioth_write_oops(const char *buf, size_t len)
 {
-	char path[64];
-	int ret;
+	struct block_device *bdev;
+	dev_t dev;
+	int i, p, ret = -ENOENT;
 
-	ret = alioth_find_oops();
-	if (ret)
-		return ret;
+	for (i = 0; i < 8; i++) {
+		for (p = 1; p < 21; p++) {
+			dev = MKDEV(8, i * 16 + p);
+			bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
+			if (IS_ERR(bdev))
+				continue;
+			if (bdev_nr_bytes(bdev) != ALIOTH_OOPS_BYTES ||
+			    !alioth_is_oops(bdev)) {
+				blkdev_put(bdev, FMODE_READ);
+				continue;
+			}
+			blkdev_put(bdev, FMODE_READ);
 
-	snprintf(path, sizeof(path), "/dev/%s", alioth_oops_name);
+			snprintf(alioth_oops_name, sizeof(alioth_oops_name),
+				 "%u:%u", MAJOR(dev), MINOR(dev));
+			ret = alioth_write_oops_dev(dev, buf, len);
+			return ret;
+		}
+	}
 
-	return alioth_write_oops_path(path, buf, len);
+	return ret;
 }
 
 /* Forward declaration: the paint helper is defined further down. */
