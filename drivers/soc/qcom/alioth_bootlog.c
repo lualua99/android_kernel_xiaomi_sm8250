@@ -172,6 +172,7 @@ static int alioth_blink_loop(void *unused);
 static int alioth_late_loop(void *unused);
 static void alioth_clock_test(void);
 static void alioth_live_inline(void);
+static void alioth_dump_after_wait(void);
 
 /*
  * Fill part of the bootloader's splash buffer.  The display pipeline keeps
@@ -538,6 +539,7 @@ static void alioth_screen_card(void)
 #define ALIOTH_LATE_GATE	54
 #define ALIOTH_CLOCK_GATE	53
 #define ALIOTH_INLINE_GATE	52
+#define ALIOTH_DUMP_GATE	51
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -1597,6 +1599,14 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gate 51 watches for a minute and then writes the log to sda15. */
+	if (alioth_probe_level == ALIOTH_DUMP_GATE) {
+		alioth_screen_mode = true;
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+		alioth_dump_after_wait();
+		return 0;
+	}
+
 	/* Gate 52 repaints the tail from here, without any thread. */
 	if (alioth_probe_level == ALIOTH_INLINE_GATE) {
 		alioth_screen_mode = true;
@@ -1839,6 +1849,29 @@ void alioth_probe_paint_reset(void)
 	alioth_paint(0xff00ff00);	/* green */
 	alioth_spin_ms(2000);
 	alioth_raw_reset();
+}
+
+/*
+ * Gate 51: watch for a minute, then put the log on the oops partition.
+ *
+ * With gate 52 the panel can finally be followed past late_initcall, and it
+ * shows UFS reaching "scsi host0: ufshcd" but not the end of the scan.  Keep
+ * repainting for a minute so the scan has every chance to finish, then hand
+ * over to the VFS writer, which only writes when /dev/sda15 is actually there.
+ * A white screen means the whole log is on disk and can be read from recovery.
+ */
+#define ALIOTH_DUMP_SECS	60
+
+static void alioth_dump_after_wait(void)
+{
+	unsigned int i;
+
+	for (i = 1; i <= ALIOTH_DUMP_SECS; i++) {
+		alioth_spin_ms(1000);
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+	}
+
+	alioth_vfs_writer(NULL);
 }
 
 /*
