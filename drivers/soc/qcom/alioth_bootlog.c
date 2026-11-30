@@ -35,6 +35,9 @@
 #include <linux/string.h>
 #include <linux/vmalloc.h>
 #include <linux/namei.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/syscalls.h>
@@ -203,6 +206,7 @@ static size_t alioth_log_len;
  * have run by then).
  */
 #define ALIOTH_SCREEN_CARD	90
+#define ALIOTH_SCREEN_DT	88
 #define ALIOTH_SCREEN_LAST	99
 #define ALIOTH_SCREEN_W		1080
 #define ALIOTH_SCREEN_H		2400
@@ -513,6 +517,112 @@ static void alioth_screen_show(int gate)
 	alioth_screen_flush();
 }
 
+/*
+ * Gate 88: device-tree inspector.
+ *
+ * Neither a successful probe nor a deferred one prints anything (dev_err_probe
+ * drops -EPROBE_DEFER on purpose), so "did the overlay apply, and did the
+ * driver bind?" cannot be answered from the log at all.  Walk the live device
+ * tree and print every node whose path matches the alioth.grep keywords, with
+ * its status, compatible and bound driver, plus where each of its supplies
+ * points and whether that supplier got a driver.
+ */
+static const char *alioth_drv_name(struct device_node *np)
+{
+	struct platform_device *pdev;
+	const char *name = "-";
+
+	pdev = of_find_device_by_node(np);
+	if (pdev) {
+		if (pdev->dev.driver)
+			name = pdev->dev.driver->name;
+		platform_device_put(pdev);
+	}
+
+	return name;
+}
+
+static void alioth_dt_supplies(struct device_node *np, unsigned int *row)
+{
+	char line[ALIOTH_COLS + 1];
+	char name[40];
+	struct property *prop;
+
+	for (prop = np->properties; prop && *row < ALIOTH_ROWS; prop = prop->next) {
+		struct device_node *supplier;
+		size_t len = strlen(prop->name);
+
+		if (len < 8 || len > ARRAY_SIZE(name) - 1 ||
+		    strcmp(prop->name + len - 7, "-supply"))
+			continue;
+
+		supplier = of_parse_phandle(np, prop->name, 0);
+		if (!supplier)
+			continue;
+
+		strscpy(name, prop->name, sizeof(name));
+		name[len - 7] = '\0';
+
+		snprintf(line, sizeof(line), "  %s -> %s", name,
+			 of_node_full_name(supplier));
+		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
+		snprintf(line, sizeof(line), "    drv=%s %s", alioth_drv_name(supplier),
+			 of_device_is_available(supplier) ? "ok" : "disabled");
+		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
+
+		of_node_put(supplier);
+	}
+}
+
+static void alioth_dt_node(struct device_node *np, unsigned int *row)
+{
+	const char *compat = of_get_property(np, "compatible", NULL);
+	char line[ALIOTH_COLS + 1];
+
+	snprintf(line, sizeof(line), "%s", of_node_full_name(np));
+	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+	snprintf(line, sizeof(line), "  st=%s drv=%s",
+		 of_device_is_available(np) ? "ok" : "disabled",
+		 alioth_drv_name(np));
+	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+	snprintf(line, sizeof(line), "  compat=%s", compat ? compat : "-");
+	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
+
+	alioth_dt_supplies(np, row);
+}
+
+static void alioth_dt_walk(struct device_node *parent, unsigned int *row)
+{
+	struct device_node *child;
+
+	for_each_child_of_node(parent, child) {
+		const char *path;
+
+		if (*row >= ALIOTH_ROWS)
+			break;
+
+		path = of_node_full_name(child);
+		if (path && alioth_line_matches(path, strlen(path)))
+			alioth_dt_node(child, row);
+		alioth_dt_walk(child, row);
+	}
+}
+
+static void alioth_screen_dt(void)
+{
+	char header[ALIOTH_COLS + 1];
+	unsigned int row = 1;
+
+	alioth_grep_init();
+	snprintf(header, sizeof(header), "dt %.20s",
+		 alioth_grep_active ? alioth_grep_keys : "(all)");
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
+	alioth_dt_walk(of_root, &row);
+	alioth_screen_flush();
+}
+
 /* 0 unknown, 1 /init+busybox, 2 /init only, 3 no /init at all. */
 static int alioth_rootfs_state;
 
@@ -570,7 +680,8 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	/* In screen mode the log is already on the panel; repaint the tail so
 	 * the panic message itself is the last thing shown. */
 	if (alioth_screen_mode) {
-		alioth_screen_show(ALIOTH_SCREEN_LAST);
+		if (alioth_probe_level != ALIOTH_SCREEN_DT)
+			alioth_screen_show(ALIOTH_SCREEN_LAST);
 		return;
 	}
 
@@ -740,7 +851,13 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
-	/* Gates 90..99 show the log on the panel instead of trying the disk. */
+	/* Gates 88 and 90..99 show something on the panel instead of trying the
+	 * disk. */
+	if (alioth_probe_level == ALIOTH_SCREEN_DT) {
+		alioth_screen_mode = true;
+		alioth_screen_dt();
+		return 0;
+	}
 	if (alioth_probe_level >= ALIOTH_SCREEN_CARD) {
 		alioth_screen_mode = true;
 		alioth_screen_show(alioth_probe_level);
@@ -953,7 +1070,10 @@ static int alioth_bootlog_thread(void *unused)
 
 	/* Deferred probes have run by now, so this repaint has the full log. */
 	if (alioth_screen_mode) {
-		alioth_screen_show(alioth_probe_level);
+		if (alioth_probe_level == ALIOTH_SCREEN_DT)
+			alioth_screen_dt();
+		else
+			alioth_screen_show(alioth_probe_level);
 		return 0;
 	}
 
