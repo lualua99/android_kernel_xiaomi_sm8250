@@ -49,6 +49,7 @@
 #include <asm/page.h>
 #include <asm/sysreg.h>
 
+#include "../../base/base.h"	/* device_private: deferred_probe_reason */
 #include "alioth_font8x8.h"
 
 #define ALIOTH_BOOTLOG_TIMEOUT	40
@@ -770,10 +771,74 @@ static void alioth_screen_devs(void)
 	alioth_screen_flush();
 }
 
+static void alioth_text_wrapped(const char *s, unsigned int *row, u32 color)
+{
+	char line[ALIOTH_COLS + 1];
+
+	while (*s && *row < ALIOTH_ROWS) {
+		size_t n = strlen(s);
+
+		if (n > ALIOTH_COLS)
+			n = ALIOTH_COLS;
+		memcpy(line, s, n);
+		line[n] = '\0';
+		alioth_text(line, 0, (*row)++, color);
+		s += n;
+	}
+}
+
 /*
- * Gate 86: probe the pieces a driver asks for, one by one, and print the
- * error each returns.  A driver that defers says nothing about which
- * dependency is missing, so ask for them directly.
+ * The reason driver core recorded for the last deferral.  Every dev_err_probe()
+ * that returns -EPROBE_DEFER stores one, including the "wait for supplier"
+ * message device_links_check_suppliers() produces, so an empty field means the
+ * deferral came from a plain clk_get()/phy_get()/regulator_get().
+ */
+static void alioth_dep_reason(struct device *dev, unsigned int *row)
+{
+	char line[128];
+
+	if (!dev->p || !dev->p->deferred_probe_reason)
+		return;
+
+	snprintf(line, sizeof(line), " defer: %s", dev->p->deferred_probe_reason);
+	alioth_text_wrapped(line, row, ALIOTH_COLOR_FG);
+}
+
+/*
+ * Supplier links that are still fwnode links have never become device links,
+ * and device_links_check_suppliers() defers on them before any driver code
+ * runs.  A leftover link without FWLINK_FLAG_CYCLE/IGNORE is therefore a
+ * permanent -EPROBE_DEFER, which no amount of resource probing can explain.
+ */
+static void alioth_dep_fwnodes(struct device *dev, unsigned int *row)
+{
+	struct fwnode_link *link;
+	char line[ALIOTH_COLS + 1];
+
+	if (!dev->fwnode)
+		return;
+
+	list_for_each_entry(link, &dev->fwnode->suppliers, c_hook) {
+		struct fwnode_handle *sup = link->supplier;
+		struct device_node *np = to_of_node(sup);
+
+		if (*row >= ALIOTH_ROWS)
+			return;
+		snprintf(line, sizeof(line), " fwn %s fl=%u %s%s",
+			 np ? np->name : "?", link->flags,
+			 !sup->dev ? "nodev:" :
+			 (sup->dev->driver ? "bound:" : "nodrv:"),
+			 sup->dev && sup->dev->driver ?
+			 sup->dev->driver->name : "");
+		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+	}
+}
+
+/*
+ * Gate 86: why a driver did not bind.  Ask the driver core for the reason it
+ * recorded, for any supplier link that never became a device link, and for the
+ * error of each resource request.  Only failures are printed: a node whose
+ * dependencies are all fine shows nothing, which keeps the page readable.
  */
 static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
 {
@@ -783,12 +848,16 @@ static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
 	const char *name;
 	struct phy *phy;
 
+	alioth_dep_reason(dev, row);
+	alioth_dep_fwnodes(dev, row);
+
 	phy = phy_get(dev, "ufsphy");
-	snprintf(line, sizeof(line), "  phy err=%d",
-		 IS_ERR(phy) ? (int)PTR_ERR(phy) : 0);
-	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
-	if (!IS_ERR(phy))
+	if (IS_ERR(phy)) {
+		snprintf(line, sizeof(line), " phy err=%d", (int)PTR_ERR(phy));
+		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+	} else {
 		phy_put(dev, phy);
+	}
 
 	of_property_for_each_string(dev->of_node, "clock-names", prop, name) {
 		struct clk *clk;
@@ -796,11 +865,13 @@ static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
 		if (*row >= ALIOTH_ROWS)
 			return;
 		clk = clk_get(dev, name);
-		snprintf(line, sizeof(line), "  clk %s=%d", name,
-			 IS_ERR(clk) ? (int)PTR_ERR(clk) : 0);
-		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
-		if (!IS_ERR(clk))
+		if (IS_ERR(clk)) {
+			snprintf(line, sizeof(line), " clk %s=%d", name,
+				 (int)PTR_ERR(clk));
+			alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+		} else {
 			clk_put(clk);
+		}
 	}
 
 	prop = dev->of_node->properties;
@@ -816,11 +887,13 @@ static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
 		strscpy(supply, prop->name, sizeof(supply));
 		supply[len - 8] = '\0';
 		reg = regulator_get(dev, supply);
-		snprintf(line, sizeof(line), "  reg %s=%d", supply,
-			 IS_ERR(reg) ? (int)PTR_ERR(reg) : 0);
-		alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
-		if (!IS_ERR(reg))
+		if (IS_ERR(reg)) {
+			snprintf(line, sizeof(line), " reg %s=%d", supply,
+				 (int)PTR_ERR(reg));
+			alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+		} else {
 			regulator_put(reg);
+		}
 	}
 }
 
