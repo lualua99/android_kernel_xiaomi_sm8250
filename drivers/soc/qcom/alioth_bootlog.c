@@ -43,6 +43,8 @@
 #include <asm/page.h>
 #include <asm/sysreg.h>
 
+#include "alioth_font8x8.h"
+
 #define ALIOTH_BOOTLOG_TIMEOUT	40
 #define ALIOTH_WRITE_BUDGET	20
 #define ALIOTH_LOG_MAX		(2 * 1024 * 1024)
@@ -173,10 +175,247 @@ static void alioth_fill(u32 color, unsigned long off, unsigned long bytes)
 	dcache_clean_inval_poc(start, end);
 }
 
+/* Length of the log currently in alioth_logbuf. */
+static size_t alioth_log_len;
+
+/*
+ * Text on the splash buffer.
+ *
+ * The panel keeps scanning the bootloader's splash memory until a display
+ * driver takes over, and the solid-colour fills above proved that whatever is
+ * written there ends up on the panel.  Rendering the log as glyphs turns that
+ * same channel into a readable one, which is what the missing UART and the
+ * missing block device would otherwise have provided.
+ *
+ * The geometry is the panel's own: 1080x2400, 32 bpp ARGB, pitch == width * 4,
+ * starting at the base of cont_splash_region.  The ARGB order is not a guess -
+ * the solid fills were written that way and came out green, blue and red.
+ *
+ * Gates 90..99 select this mode instead of the colour probes, so one build can
+ * show any page just by patching the digit in the Image (no rebuild):
+ *
+ *	90	geometry test card
+ *	91..98	log page 0..7
+ *	99	tail of the log, which is where a panic ends up
+ *
+ * The page is repainted once at late_initcall (initcalls are over, so the
+ * driver probe results are in) and once from the 40 s thread (deferred probes
+ * have run by then).
+ */
+#define ALIOTH_SCREEN_CARD	90
+#define ALIOTH_SCREEN_LAST	99
+#define ALIOTH_SCREEN_W		1080
+#define ALIOTH_SCREEN_H		2400
+#define ALIOTH_SCREEN_MARGIN	16
+#define ALIOTH_GLYPH_W		8
+#define ALIOTH_GLYPH_H		8
+#define ALIOTH_GLYPH_SX		2
+#define ALIOTH_GLYPH_SY		2
+#define ALIOTH_CELL_W		(ALIOTH_GLYPH_W * ALIOTH_GLYPH_SX)
+#define ALIOTH_CELL_H		(ALIOTH_GLYPH_H * ALIOTH_GLYPH_SY)
+#define ALIOTH_COLS		((ALIOTH_SCREEN_W - 2 * ALIOTH_SCREEN_MARGIN) / ALIOTH_CELL_W)
+/* Row 0 is the header, hence the extra row. */
+#define ALIOTH_ROWS		((ALIOTH_SCREEN_H - 2 * ALIOTH_SCREEN_MARGIN) / ALIOTH_CELL_H - 1)
+
+#define ALIOTH_COLOR_BG		0xff000000U
+#define ALIOTH_COLOR_FG		0xffffffffU
+#define ALIOTH_COLOR_DIM	0xff808080U
+
+static bool alioth_screen_mode;
+
+static u32 *alioth_screen_base(void)
+{
+	return (u32 *)__va(ALIOTH_SPLASH_PHYS);
+}
+
+/* The panel reads DRAM, so the dirty lines have to leave the cache first. */
+static void alioth_screen_flush(void)
+{
+	unsigned long start = (unsigned long)alioth_screen_base();
+	unsigned long bytes = (unsigned long)ALIOTH_SCREEN_W * ALIOTH_SCREEN_H * 4;
+
+	dsb(sy);
+	dcache_clean_inval_poc(start, start + bytes);
+}
+
+static void alioth_screen_fill(u32 color)
+{
+	u32 *p = alioth_screen_base();
+	unsigned int n = ALIOTH_SCREEN_W * ALIOTH_SCREEN_H;
+
+	while (n--)
+		*p++ = color;
+}
+
+static void alioth_screen_rect(unsigned int x, unsigned int y,
+			       unsigned int w, unsigned int h, u32 color)
+{
+	unsigned int x0 = min(x, (unsigned int)ALIOTH_SCREEN_W);
+	unsigned int y0 = min(y, (unsigned int)ALIOTH_SCREEN_H);
+	unsigned int x1 = min(x + w, (unsigned int)ALIOTH_SCREEN_W);
+	unsigned int y1 = min(y + h, (unsigned int)ALIOTH_SCREEN_H);
+	unsigned int i, j;
+
+	for (j = y0; j < y1; j++) {
+		u32 *row = alioth_screen_base() + j * ALIOTH_SCREEN_W;
+
+		for (i = x0; i < x1; i++)
+			row[i] = color;
+	}
+}
+
+static void alioth_glyph(char ch, unsigned int col, unsigned int row, u32 color)
+{
+	const unsigned char *glyph;
+	unsigned int gx, gy;
+
+	if (ch < 32 || ch > 126)
+		ch = '?';
+	glyph = alioth_font8x8[(int)ch - 32];
+
+	for (gy = 0; gy < ALIOTH_GLYPH_H; gy++) {
+		unsigned char bits = glyph[gy];
+
+		for (gx = 0; gx < ALIOTH_GLYPH_W; gx++) {
+			if (!(bits & (0x80 >> gx)))
+				continue;
+			alioth_screen_rect(ALIOTH_SCREEN_MARGIN + col * ALIOTH_CELL_W +
+					   gx * ALIOTH_GLYPH_SX,
+					   ALIOTH_SCREEN_MARGIN + row * ALIOTH_CELL_H +
+					   gy * ALIOTH_GLYPH_SY,
+					   ALIOTH_GLYPH_SX, ALIOTH_GLYPH_SY, color);
+		}
+	}
+}
+
+static void alioth_text(const char *s, unsigned int col, unsigned int row, u32 color)
+{
+	while (*s && col < ALIOTH_COLS)
+		alioth_glyph(*s++, col++, row, color);
+}
+
+static void alioth_text_center(const char *s, unsigned int row, u32 color)
+{
+	unsigned int len = strlen(s);
+
+	alioth_text(s, len < ALIOTH_COLS ? (ALIOTH_COLS - len) / 2 : 0, row, color);
+}
+
+/* Number of screen lines the log takes once hard-wrapped to ALIOTH_COLS. */
+static unsigned int alioth_wrapped_lines(const char *buf, size_t len)
+{
+	unsigned int lines = 0;
+	size_t i = 0;
+
+	while (i < len) {
+		size_t j = i;
+
+		while (j < len && buf[j] != '\n')
+			j++;
+		lines += j > i ? DIV_ROUND_UP(j - i, ALIOTH_COLS) : 1;
+		i = j + 1;
+	}
+
+	return lines;
+}
+
+static unsigned int alioth_render_lines(const char *buf, size_t len,
+					unsigned int first, unsigned int want)
+{
+	char text[ALIOTH_COLS + 1];
+	unsigned int line = 0, drawn = 0;
+	size_t i = 0;
+
+	while (i < len && drawn < want) {
+		size_t j = i, off;
+
+		while (j < len && buf[j] != '\n')
+			j++;
+
+		for (off = i; ; off += ALIOTH_COLS) {
+			size_t chunk = min_t(size_t, ALIOTH_COLS, j - off);
+
+			if (line >= first) {
+				memcpy(text, buf + off, chunk);
+				text[chunk] = '\0';
+				alioth_text(text, 0, drawn + 1, ALIOTH_COLOR_FG);
+				drawn++;
+			}
+			line++;
+			if (off + chunk >= j || drawn >= want)
+				break;
+		}
+		i = j + 1;
+	}
+
+	return drawn;
+}
+
+/* Test card: if the geometry is right this is a clean frame with four corner
+ * squares and centred text; a wrong pitch or bpp shears it into diagonals.
+ */
+static void alioth_screen_card(void)
+{
+	unsigned int edge = 6;
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_screen_rect(0, 0, ALIOTH_SCREEN_W, edge, ALIOTH_COLOR_FG);
+	alioth_screen_rect(0, ALIOTH_SCREEN_H - edge, ALIOTH_SCREEN_W, edge, ALIOTH_COLOR_FG);
+	alioth_screen_rect(0, 0, edge, ALIOTH_SCREEN_H, ALIOTH_COLOR_FG);
+	alioth_screen_rect(ALIOTH_SCREEN_W - edge, 0, edge, ALIOTH_SCREEN_H, ALIOTH_COLOR_FG);
+
+	alioth_screen_rect(0, 0, 200, 200, 0xffff0000);			/* red */
+	alioth_screen_rect(ALIOTH_SCREEN_W - 200, 0, 200, 200, 0xff00ff00);	/* green */
+	alioth_screen_rect(0, ALIOTH_SCREEN_H - 200, 200, 200, 0xff0000ff);	/* blue */
+	alioth_screen_rect(ALIOTH_SCREEN_W - 200, ALIOTH_SCREEN_H - 200,
+			   200, 200, 0xffff00ff);			/* magenta */
+
+	alioth_screen_rect(ALIOTH_SCREEN_W / 2 - 3, 300, 6, ALIOTH_SCREEN_H - 600,
+			   0xff00ffff);					/* cyan */
+	alioth_screen_rect(300, ALIOTH_SCREEN_H / 2 - 3, ALIOTH_SCREEN_W - 600, 6,
+			   0xffffff00);					/* yellow */
+
+	alioth_text_center("alioth test card", 4, ALIOTH_COLOR_FG);
+	alioth_text_center("1080x2400 argb8888", 6, ALIOTH_COLOR_FG);
+	alioth_text_center("pitch 4320 row 8x8 x2", 8, ALIOTH_COLOR_FG);
+	alioth_screen_flush();
+}
+
+static void alioth_screen_show(int gate)
+{
+	char header[ALIOTH_COLS + 1];
+	size_t len;
+	unsigned int lines, first;
+
+	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	alioth_log_len = len;
+
+	if (gate < ALIOTH_SCREEN_CARD + 1) {
+		alioth_screen_card();
+		return;
+	}
+
+	lines = alioth_wrapped_lines(alioth_logbuf, len);
+	if (gate >= ALIOTH_SCREEN_LAST) {
+		first = lines > ALIOTH_ROWS ? lines - ALIOTH_ROWS : 0;
+	} else {
+		first = (unsigned int)(gate - ALIOTH_SCREEN_CARD - 1) * ALIOTH_ROWS;
+		if (first > lines)
+			first = lines;
+	}
+
+	snprintf(header, sizeof(header), "alioth gate=%d lines %u-%u of %u", gate,
+		 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines), lines);
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
+	alioth_render_lines(alioth_logbuf, len, first, ALIOTH_ROWS);
+	alioth_screen_flush();
+}
+
 /* 0 unknown, 1 /init+busybox, 2 /init only, 3 no /init at all. */
 static int alioth_rootfs_state;
-
-static size_t alioth_log_len;
 
 static bool alioth_log_contains(const char *needle)
 {
@@ -228,6 +467,13 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
 {
 	size_t len;
+
+	/* In screen mode the log is already on the panel; repaint the tail so
+	 * the panic message itself is the last thing shown. */
+	if (alioth_screen_mode) {
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+		return;
+	}
 
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
@@ -394,6 +640,13 @@ static int alioth_vfs_writer(void *unused)
 static int __init alioth_dump_now(void)
 {
 	size_t len;
+
+	/* Gates 90..99 show the log on the panel instead of trying the disk. */
+	if (alioth_probe_level >= ALIOTH_SCREEN_CARD) {
+		alioth_screen_mode = true;
+		alioth_screen_show(alioth_probe_level);
+		return 0;
+	}
 
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
@@ -601,6 +854,12 @@ static int alioth_bootlog_thread(void *unused)
 	struct task_struct *writer;
 
 	ssleep(ALIOTH_BOOTLOG_TIMEOUT);
+
+	/* Deferred probes have run by now, so this repaint has the full log. */
+	if (alioth_screen_mode) {
+		alioth_screen_show(alioth_probe_level);
+		return 0;
+	}
 
 	pr_emerg("alioth-bootlog: saving log (system_state=%d)\n", system_state);
 
