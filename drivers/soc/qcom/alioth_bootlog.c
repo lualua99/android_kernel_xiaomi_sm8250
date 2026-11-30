@@ -170,6 +170,7 @@ static void alioth_spin_ms(unsigned int ms);
 static unsigned int alioth_counter_sec(void);
 static int alioth_blink_loop(void *unused);
 static int alioth_late_loop(void *unused);
+static void alioth_clock_test(void);
 
 /*
  * Fill part of the bootloader's splash buffer.  The display pipeline keeps
