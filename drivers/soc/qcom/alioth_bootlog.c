@@ -575,9 +575,61 @@ static void alioth_dt_supplies(struct device_node *np, unsigned int *row)
 	}
 }
 
+/*
+ * The compatible list is NUL separated and snprintf stops at the first NUL,
+ * which hides the rest; render the separators instead.
+ */
+static void alioth_dt_compat(struct device_node *np, char *out, size_t outlen)
+{
+	int len = 0;
+	const char *raw = of_get_property(np, "compatible", &len);
+	size_t n = 0;
+	int i;
+
+	for (i = 0; raw && i < len && n + 1 < outlen; i++)
+		out[n++] = raw[i] ? raw[i] : '+';
+	out[n] = '\0';
+}
+
+struct alioth_drv_match {
+	struct device_node *np;
+	char *out;
+	size_t len;
+	size_t used;
+};
+
+static int alioth_match_one(struct device_driver *drv, void *data)
+{
+	struct alioth_drv_match *m = data;
+
+	if (!drv->of_match_table || !of_match_node(drv->of_match_table, m->np))
+		return 0;
+	if (m->used && m->used + 1 < m->len)
+		m->out[m->used++] = ',';
+	if (m->used + 1 < m->len)
+		m->used += snprintf(m->out + m->used, m->len - m->used, "%s",
+				    drv->name);
+	if (m->used >= m->len)
+		m->used = m->len - 1;
+
+	return 0;
+}
+
+/* Which registered platform drivers claim this node, if any. */
+static void alioth_dt_match_list(struct device_node *np, char *out, size_t len)
+{
+	struct alioth_drv_match m = { .np = np, .out = out, .len = len, .used = 0 };
+
+	out[0] = '\0';
+	bus_for_each_drv(&platform_bus_type, NULL, &m, alioth_match_one);
+	if (!out[0])
+		strscpy(out, "-", len);
+}
+
 static void alioth_dt_node(struct device_node *np, unsigned int *row)
 {
-	const char *compat = of_get_property(np, "compatible", NULL);
+	char compat[80];
+	char match[60];
 	struct platform_device *pdev;
 	const char *drv = "-";
 	char line[ALIOTH_COLS + 1];
@@ -597,7 +649,13 @@ static void alioth_dt_node(struct device_node *np, unsigned int *row)
 		 of_device_is_available(np) ? "ok" : "disabled",
 		 pdev ? "yes" : "no", drv);
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
-	snprintf(line, sizeof(line), "  compat=%s", compat ? compat : "-");
+
+	alioth_dt_compat(np, compat, sizeof(compat));
+	snprintf(line, sizeof(line), "  compat=%s", compat);
+	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
+
+	alioth_dt_match_list(np, match, sizeof(match));
+	snprintf(line, sizeof(line), "  match=%s", match);
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
 
 	alioth_dt_supplies(np, row);
