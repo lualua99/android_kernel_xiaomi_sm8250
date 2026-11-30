@@ -48,6 +48,7 @@
 #include <linux/file.h>
 #include <linux/syscalls.h>
 #include <asm/barrier.h>
+#include <asm/byteorder.h>
 #include <asm/cacheflush.h>
 #include <asm/page.h>
 #include <asm/sysreg.h>
@@ -118,25 +119,89 @@ static size_t alioth_collect_log(void)
 	return total;
 }
 
-static int alioth_write_oops_dev(dev_t dev, const char *buf, size_t len)
+/* Where the log ended up, for the screen. */
+static char alioth_oops_name[32];
+
+/*
+ * Find the oops partition in the GPT itself.
+ *
+ * With an initramfs neither sysfs nor devtmpfs is mounted, and this kernel
+ * allocates partition minors dynamically (Android's extended devt), so neither
+ * /dev/sda15 nor a computed minor can be trusted.  Read the partition table of
+ * every whole disk and take the entry whose name is exactly "oops".
+ */
+static int alioth_gpt_find(struct block_device *bdev, u64 *first_lba, u64 *bytes)
+{
+	struct buffer_head *bh;
+	const u8 *hdr, *ent;
+	u64 ent_lba;
+	u32 nent, esz, per_block, blk, i;
+	int ret = -ENOENT;
+
+	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+	bh = __bread(bdev, 1, ALIOTH_BLOCK_SIZE);
+	if (!bh)
+		return -EIO;
+
+	hdr = bh->b_data;
+	if (memcmp(hdr, "EFI PART", 8)) {
+		brelse(bh);
+		return -EINVAL;
+	}
+
+	ent_lba = le64_to_cpup((const __le64 *)(hdr + 72));
+	nent = le32_to_cpup((const __le32 *)(hdr + 80));
+	esz = le32_to_cpup((const __le32 *)(hdr + 84));
+	brelse(bh);
+
+	if (!esz || esz > ALIOTH_BLOCK_SIZE || nent > 512)
+		return -EINVAL;
+
+	per_block = ALIOTH_BLOCK_SIZE / esz;
+	for (blk = 0; blk * per_block < nent && ret == -ENOENT; blk++) {
+		bh = __bread(bdev, ent_lba + blk * (ALIOTH_BLOCK_SIZE >> 9),
+			     ALIOTH_BLOCK_SIZE);
+		if (!bh)
+			return -EIO;
+
+		for (i = 0; i < per_block && blk * per_block + i < nent; i++) {
+			char name[37];
+			u64 first, last;
+			int c;
+
+			ent = bh->b_data + i * esz;
+			/* UTF-16LE name at offset 56, 36 characters. */
+			for (c = 0; c < 36; c++)
+				name[c] = ent[56 + c * 2];
+			name[36] = '\0';
+
+			if (strcmp(name, "oops"))
+				continue;
+
+			first = le64_to_cpup((const __le64 *)(ent + 32));
+			last = le64_to_cpup((const __le64 *)(ent + 40));
+			*first_lba = first;
+			*bytes = (last - first + 1) * 512;
+			ret = 0;
+			break;
+		}
+		brelse(bh);
+	}
+
+	return ret;
+}
+
+/* Write the log at a sector offset of a whole disk. */
+static int alioth_write_at(dev_t dev, sector_t start, const char *buf, size_t len)
 {
 	struct block_device *bdev;
-	sector_t nblocks;
-	sector_t i;
+	sector_t nblocks, i;
 	int ret = 0;
 
 	bdev = blkdev_get_by_dev(dev, FMODE_WRITE | FMODE_READ, NULL);
 	if (IS_ERR(bdev))
 		return PTR_ERR(bdev);
 
-	/* Refuse to touch anything that is not the expected partition. */
-	if (bdev_nr_bytes(bdev) != ALIOTH_OOPS_BYTES) {
-		ret = -ENODEV;
-		goto out;
-	}
-
-	/* Without this the buffer heads come out at the default 512-byte block
-	 * size and __getblk() for 4 KiB blocks fails. */
 	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
 
 	nblocks = DIV_ROUND_UP(len, ALIOTH_BLOCK_SIZE);
@@ -144,7 +209,7 @@ static int alioth_write_oops_dev(dev_t dev, const char *buf, size_t len)
 		struct buffer_head *bh;
 		size_t off = i * ALIOTH_BLOCK_SIZE;
 		size_t n = min_t(size_t, ALIOTH_BLOCK_SIZE, len - off);
-		sector_t sector = i * (ALIOTH_BLOCK_SIZE >> 9);
+		sector_t sector = start + i * (ALIOTH_BLOCK_SIZE >> 9);
 
 		bh = __getblk(bdev, sector, ALIOTH_BLOCK_SIZE);
 		if (!bh) {
@@ -160,82 +225,39 @@ static int alioth_write_oops_dev(dev_t dev, const char *buf, size_t len)
 		brelse(bh);
 	}
 
-out:
 	blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
 	return ret;
-}
-
-/* Where the log ended up, for the screen. */
-static char alioth_oops_name[32];
-
-/*
- * Find the oops partition without any mount.
- *
- * With an initramfs present the kernel never calls prepare_namespace(), so
- * neither devtmpfs nor sysfs is mounted and both /dev/sdX and /sys/block are
- * missing.  Go through the block devices directly instead: accept a partition
- * only if it is exactly ALIOTH_OOPS_BYTES and its first block already holds a
- * kernel log dump, which is what the vendor kernel leaves there.  That rules
- * out a same-sized partition holding something else.
- */
-static bool alioth_has(const char *hay, size_t len, const char *needle)
-{
-	size_t nlen = strlen(needle);
-	size_t i;
-
-	if (!nlen || nlen > len)
-		return false;
-
-	for (i = 0; i + nlen <= len; i++)
-		if (!memcmp(hay + i, needle, nlen))
-			return true;
-
-	return false;
-}
-
-static bool alioth_is_oops(struct block_device *bdev)
-{
-	static const char *const marks[] = { "alioth bootlog", "Linux version" };
-	struct buffer_head *bh;
-	bool ok = false;
-	int i;
-
-	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
-	bh = __bread(bdev, 0, ALIOTH_BLOCK_SIZE);
-	if (!bh)
-		return false;
-
-	for (i = 0; i < ARRAY_SIZE(marks) && !ok; i++)
-		ok = alioth_has(bh->b_data, ALIOTH_BLOCK_SIZE, marks[i]);
-
-	brelse(bh);
-	return ok;
 }
 
 static int alioth_write_oops(const char *buf, size_t len)
 {
 	struct block_device *bdev;
 	dev_t dev;
-	int i, p, ret = -ENOENT;
+	u64 lba = 0, bytes = 0;
+	int minor, ret = -ENOENT;
 
-	for (i = 0; i < 8; i++) {
-		for (p = 1; p < 21; p++) {
-			dev = MKDEV(8, i * 16 + p);
-			bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
-			if (IS_ERR(bdev))
-				continue;
-			if (bdev_nr_bytes(bdev) != ALIOTH_OOPS_BYTES ||
-			    !alioth_is_oops(bdev)) {
-				blkdev_put(bdev, FMODE_READ);
-				continue;
-			}
+	for (minor = 0; minor < 256; minor++) {
+		dev = MKDEV(8, minor);
+		bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
+		if (IS_ERR(bdev))
+			continue;
+		if (bdev_is_partition(bdev)) {
 			blkdev_put(bdev, FMODE_READ);
-
-			snprintf(alioth_oops_name, sizeof(alioth_oops_name),
-				 "%u:%u", MAJOR(dev), MINOR(dev));
-			ret = alioth_write_oops_dev(dev, buf, len);
-			return ret;
+			continue;
 		}
+
+		ret = alioth_gpt_find(bdev, &lba, &bytes);
+		blkdev_put(bdev, FMODE_READ);
+		if (ret)
+			continue;
+		if (bytes != ALIOTH_OOPS_BYTES) {
+			ret = -ENODEV;
+			continue;
+		}
+
+		snprintf(alioth_oops_name, sizeof(alioth_oops_name),
+			 "8:%d@%llu", minor, (unsigned long long)lba);
+		return alioth_write_at(dev, (sector_t)lba, buf, len);
 	}
 
 	return ret;
