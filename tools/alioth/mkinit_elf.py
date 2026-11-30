@@ -22,10 +22,10 @@ def movz(rd, imm, sh=0):
 
 
 def movk(rd, imm, sh=0):
-    return 0xF2A00000 | (sh << 21) | (imm << 5) | rd
+    return 0xF2800000 | ((sh // 16) << 21) | (imm << 5) | rd
 
 
-def build_elf(spin=False, sleep=0):
+def build_elf(spin=False, sleep=0, mount_mode=False):
     base, ehsize, phentsize = 0x400000, 64, 56
     entry = base + ehsize + phentsize
 
@@ -39,6 +39,35 @@ def build_elf(spin=False, sleep=0):
         # __NR_pause = 34, which does not exist on arm64 (34 is mkdirat), so the
         # "spin" image was a tight syscall loop that never slept at all.
         words, data = [movz(8, 73), 0xD4000001, 0x17FFFFFF], b''
+    elif mount_mode:
+        # Mount devtmpfs on /dev and sysfs on /sys, which the kernel does not do
+        # for an initramfs boot, then sleep three seconds and reboot.  A reboot
+        # about three seconds in proves the syscalls went through.
+        #
+        # __NR_mount = 40 (dev, dir, type, flags, data), __NR_nanosleep = 101.
+        # Layout: 26 words of mount calls, 5 for the sleep, then reboot.
+        n_mount, n_sleep = 26, 5
+        data_off = entry + 4 * (n_mount + n_sleep + len(reboot))
+        dev_str, fs_str = data_off, data_off + 5
+        sys_str, sysfs_str = data_off + 14, data_off + 19
+        ts = data_off + 32
+
+        def addr(rd, va):
+            return [movz(rd, va & 0xffff),
+                    movk(rd, (va >> 16) & 0xffff, 1 << 4),
+                    movk(rd, (va >> 32) & 0xffff, 2 << 4)]
+
+        words = []
+        words += addr(0, dev_str) + addr(1, dev_str) + addr(2, fs_str)
+        words += [movz(3, 0), movz(4, 0), movz(8, 40), 0xD4000001]
+        words += addr(0, sys_str) + addr(1, sys_str) + addr(2, sysfs_str)
+        words += [movz(3, 0), movz(4, 0), movz(8, 40), 0xD4000001]
+        words += addr(0, ts) + [movz(8, 101), 0xD4000001]
+        words += reboot
+        data = bytearray(b'/dev\x00devtmpfs\x00/sys\x00sysfs\x00')
+        data += b'\x00' * (32 - len(data))
+        data += struct.pack('<qq', 3, 0)
+        data = bytes(data)
     elif sleep:
         # __NR_nanosleep = 101 with a struct timespec after the code, then
         # reboot(2).  The device resetting after `sleep' seconds proves the
@@ -76,9 +105,11 @@ def main():
     spec.loader.exec_module(mk)
 
     elf = build_elf(spin=mode == 'spin',
-                    sleep=int(mode) if mode.isdigit() else 0)
+                    sleep=int(mode) if mode.isdigit() else 0,
+                    mount_mode=mode == 'mnt')
     cpio = mk.newc_entry('dev', 0o040755, b'', 2)
     cpio += mk.newc_entry('proc', 0o040755, b'', 2)
+    cpio += mk.newc_entry('sys', 0o040755, b'', 2)
     cpio += mk.newc_entry('init', 0o100755, elf)
     cpio += mk.newc_entry('TRAILER!!!', 0, b'')
     gz = gzip.compress(cpio, 9)
