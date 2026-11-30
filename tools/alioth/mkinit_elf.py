@@ -25,22 +25,37 @@ def movk(rd, imm, sh=0):
     return 0xF2A00000 | (sh << 21) | (imm << 5) | rd
 
 
-def build_elf(spin=False):
+def build_elf(spin=False, sleep=0):
+    base, ehsize, phentsize = 0x400000, 64, 56
+    entry = base + ehsize + phentsize
+
+    reboot = [movz(0, 0xdead), movk(0, 0xfee1, 1 << 4),
+              movz(1, 0x1969), movk(1, 0x2812, 1 << 4),
+              movz(2, 0x4567), movk(2, 0x0123, 1 << 4),
+              movz(8, 142), 0xD4000001, 0x14000000]
+
     if spin:
         # __NR_ppoll = 73 with a NULL timeout blocks forever.  This used to be
         # __NR_pause = 34, which does not exist on arm64 (34 is mkdirat), so the
         # "spin" image was a tight syscall loop that never slept at all.
-        words = [movz(8, 73), 0xD4000001, 0x17FFFFFF]
+        words, data = [movz(8, 73), 0xD4000001, 0x17FFFFFF], b''
+    elif sleep:
+        # __NR_nanosleep = 101 with a struct timespec after the code, then
+        # reboot(2).  The device resetting after `sleep' seconds proves the
+        # machine is still running then, without needing the panel at all.
+        n_sleep = 6
+        ts = entry + 4 * (n_sleep + len(reboot))
+        words = [movz(0, ts & 0xffff),
+                 movk(0, (ts >> 16) & 0xffff, 1 << 4),
+                 movk(0, (ts >> 32) & 0xffff, 2 << 4),
+                 movz(8, 101), 0xD4000001, 0xD503201F]
+        words += reboot
+        data = struct.pack('<qq', sleep, 0)
     else:
         # __NR_reboot = 142, reboot(0xfee1dead, 0x28121969, RESTART, NULL)
-        words = [movz(0, 0xdead), movk(0, 0xfee1, 1 << 4),
-                 movz(1, 0x1969), movk(1, 0x2812, 1 << 4),
-                 movz(2, 0x4567), movk(2, 0x0123, 1 << 4),
-                 movz(8, 142), 0xD4000001, 0x14000000]
-    text = b''.join(struct.pack('<I', w) for w in words)
+        words, data = reboot, b''
 
-    base, ehsize, phentsize = 0x400000, 64, 56
-    entry = base + ehsize + phentsize
+    text = b''.join(struct.pack('<I', w) for w in words) + data
     total = ehsize + phentsize + len(text)
 
     ehdr = b'\x7fELF' + bytes([2, 1, 1, 0]) + b'\x00' * 8
@@ -53,14 +68,15 @@ def build_elf(spin=False):
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else '/tmp/initrd_elf.cpio.gz'
-    spin = len(sys.argv) > 2 and sys.argv[2] == 'spin'
+    mode = sys.argv[2] if len(sys.argv) > 2 else ''
     here = os.path.dirname(os.path.abspath(__file__))
     spec = importlib.util.spec_from_file_location(
         'mkinitrd', os.path.join(here, 'mkinitrd.py'))
     mk = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mk)
 
-    elf = build_elf(spin)
+    elf = build_elf(spin=mode == 'spin',
+                    sleep=int(mode) if mode.isdigit() else 0)
     cpio = mk.newc_entry('dev', 0o040755, b'', 2)
     cpio += mk.newc_entry('proc', 0o040755, b'', 2)
     cpio += mk.newc_entry('init', 0o100755, elf)

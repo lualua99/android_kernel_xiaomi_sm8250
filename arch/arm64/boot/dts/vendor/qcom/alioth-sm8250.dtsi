@@ -709,6 +709,20 @@ this file is for attribution only of alioth
 	status = "disabled";
 };
 
+/* A/B test: the USB and SD controllers are the only remaining devices whose
+ * drivers touch hardware during probe, and this port uses neither yet. */
+&usb0 {
+	status = "disabled";
+};
+
+&usb1 {
+	status = "disabled";
+};
+
+&sdhc_2 {
+	status = "disabled";
+};
+
 &maxim_ds28e16 {
 	compatible = "maxim,ds28e16";
 	label = "max_ds28e16";

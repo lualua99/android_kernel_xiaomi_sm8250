@@ -534,6 +534,7 @@ static void alioth_screen_card(void)
 #define ALIOTH_STAGE_GATE	56
 #define ALIOTH_BLINK_GATE	55
 #define ALIOTH_LATE_GATE	54
+#define ALIOTH_CLOCK_GATE	53
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -725,9 +726,9 @@ static void alioth_screen_show(int gate)
 		return;
 	}
 
-	/* Gates 54/55/56 paint on their own; leave the panel alone. */
+	/* Gates 53/54/55/56 paint on their own; leave the panel alone. */
 	if (gate == ALIOTH_STAGE_GATE || gate == ALIOTH_BLINK_GATE ||
-	    gate == ALIOTH_LATE_GATE)
+	    gate == ALIOTH_LATE_GATE || gate == ALIOTH_CLOCK_GATE)
 		return;
 
 	/* Gates 58/59 show the live tail, so the 40 s refresh thread passes their
@@ -1593,6 +1594,13 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gate 53 measures the tick against CNTVCT, no threads involved. */
+	if (alioth_probe_level == ALIOTH_CLOCK_GATE) {
+		alioth_screen_mode = true;
+		alioth_clock_test();
+		return 0;
+	}
+
 	/* Gate 54 stays silent for 8 s, then paints, to test the panel itself. */
 	if (alioth_probe_level == ALIOTH_LATE_GATE) {
 		struct task_struct *t;
@@ -1820,6 +1828,47 @@ void alioth_probe_paint_reset(void)
 	alioth_paint(0xff00ff00);	/* green */
 	alioth_spin_ms(2000);
 	alioth_raw_reset();
+}
+
+/*
+ * Gate 53: is the tick running at all?
+ *
+ * Every symptom fits a kernel whose jiffies never advance: ktime_get_seconds()
+ * stays 0, ssleep() never returns, and a preempted thread is never scheduled
+ * again.  Busy-wait three seconds on CNTVCT (which clearly runs, the busy paint
+ * loops use it) and show both clocks before and after, so one screen says
+ * whether the tick advances while the counter does.
+ */
+static void alioth_clock_test(void)
+{
+	unsigned long j0 = jiffies, j1;
+	u64 c0 = read_sysreg(cntvct_el0), c1;
+	u64 f = read_sysreg(cntfrq_el0);
+	char line[ALIOTH_COLS + 1];
+
+	alioth_spin_ms(3000);
+	j1 = jiffies;
+	c1 = read_sysreg(cntvct_el0);
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_text("clock test", 0, 1, ALIOTH_COLOR_FG);
+
+	snprintf(line, sizeof(line), "jiffies %lu -> %lu hz=%d delta=%lu",
+		 j0, j1, HZ, j1 - j0);
+	alioth_text(line, 0, 3, ALIOTH_COLOR_FG);
+
+	snprintf(line, sizeof(line), "cnt %llu -> %llu",
+		 (unsigned long long)c0, (unsigned long long)c1);
+	alioth_text(line, 0, 5, ALIOTH_COLOR_FG);
+
+	snprintf(line, sizeof(line), "cnt delta %llu ms",
+		 f ? (unsigned long long)div_u64((c1 - c0) * 1000, f) : 0ULL);
+	alioth_text(line, 0, 7, ALIOTH_COLOR_FG);
+
+	alioth_text(j1 != j0 ? "tick ALIVE" : "tick DEAD", 0, 9,
+		    j1 != j0 ? ALIOTH_COLOR_FG : 0xffff0000);
+
+	alioth_screen_flush();
 }
 
 /*
