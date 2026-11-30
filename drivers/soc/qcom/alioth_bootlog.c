@@ -169,6 +169,7 @@ static void alioth_paint(u32 color);
 static void alioth_spin_ms(unsigned int ms);
 static unsigned int alioth_counter_sec(void);
 static int alioth_blink_loop(void *unused);
+static int alioth_late_loop(void *unused);
 
 /*
  * Fill part of the bootloader's splash buffer.  The display pipeline keeps
@@ -532,6 +533,7 @@ static void alioth_screen_card(void)
 #define ALIOTH_BUSY_GATE	57
 #define ALIOTH_STAGE_GATE	56
 #define ALIOTH_BLINK_GATE	55
+#define ALIOTH_LATE_GATE	54
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -723,8 +725,9 @@ static void alioth_screen_show(int gate)
 		return;
 	}
 
-	/* Gates 55/56 paint on their own; leave the panel alone. */
-	if (gate == ALIOTH_STAGE_GATE || gate == ALIOTH_BLINK_GATE)
+	/* Gates 54/55/56 paint on their own; leave the panel alone. */
+	if (gate == ALIOTH_STAGE_GATE || gate == ALIOTH_BLINK_GATE ||
+	    gate == ALIOTH_LATE_GATE)
 		return;
 
 	/* Gates 58/59 show the live tail, so the 40 s refresh thread passes their
@@ -1590,6 +1593,17 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gate 54 stays silent for 8 s, then paints, to test the panel itself. */
+	if (alioth_probe_level == ALIOTH_LATE_GATE) {
+		struct task_struct *t;
+
+		alioth_screen_mode = true;
+		t = kthread_run(alioth_late_loop, NULL, "alioth-late");
+		if (IS_ERR(t))
+			pr_emerg("alioth-bootlog: no late thread\n");
+		return 0;
+	}
+
 	/* Gate 55 blinks the panel to show the CPU still runs. */
 	if (alioth_probe_level == ALIOTH_BLINK_GATE) {
 		struct task_struct *t;
@@ -1806,6 +1820,30 @@ void alioth_probe_paint_reset(void)
 	alioth_paint(0xff00ff00);	/* green */
 	alioth_spin_ms(2000);
 	alioth_raw_reset();
+}
+
+/*
+ * Gate 54: does the panel still show the splash after the first second?
+ *
+ * Everything painted later than about a second into the boot has never been
+ * seen, which is either a machine that stops there or a panel that stops
+ * scanning the splash buffer.  Stay silent for eight seconds and only then
+ * paint red; if the screen changes, both the CPU and the panel are still alive
+ * and the earlier silence was the software's fault.
+ */
+static int alioth_late_loop(void *unused)
+{
+	alioth_spin_ms(8000);
+	alioth_paint(0xffff0000);	/* red: we got here after 8 s */
+
+	for (;;) {
+		alioth_spin_ms(1000);
+		alioth_paint(0xff00ff00);	/* green */
+		alioth_spin_ms(1000);
+		alioth_paint(0xff00ffff);	/* cyan */
+	}
+
+	return 0;
 }
 
 /*
