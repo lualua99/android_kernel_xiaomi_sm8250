@@ -121,6 +121,10 @@ static size_t alioth_collect_log(void)
 
 /* Where the log ended up, for the screen. */
 static char alioth_oops_name[32];
+/* What the GPT walk saw, painted when the partition is not found. */
+static unsigned int alioth_gpt_disks;
+static unsigned int alioth_gpt_seen;
+static char alioth_gpt_list[10][17];
 
 /*
  * Find the oops partition in the GPT itself.
@@ -129,17 +133,22 @@ static char alioth_oops_name[32];
  * allocates partition minors dynamically (Android's extended devt), so neither
  * /dev/sda15 nor a computed minor can be trusted.  Read the partition table of
  * every whole disk and take the entry whose name is exactly "oops".
+ *
+ * Everything is read in 512-byte blocks: LBA 1 is not 8-sector aligned, so a
+ * 4 KiB __bread() there returns a block that does not start at the header.
  */
+#define ALIOTH_SECTOR		512
+
 static int alioth_gpt_find(struct block_device *bdev, u64 *first_lba, u64 *bytes)
 {
 	struct buffer_head *bh;
 	const u8 *hdr, *ent;
 	u64 ent_lba;
-	u32 nent, esz, per_block, blk, i;
+	u32 nent, esz, i;
 	int ret = -ENOENT;
 
-	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
-	bh = __bread(bdev, 1, ALIOTH_BLOCK_SIZE);
+	set_blocksize(bdev, ALIOTH_SECTOR);
+	bh = __bread(bdev, 1, ALIOTH_SECTOR);
 	if (!bh)
 		return -EIO;
 
@@ -154,37 +163,45 @@ static int alioth_gpt_find(struct block_device *bdev, u64 *first_lba, u64 *bytes
 	esz = le32_to_cpup((const __le32 *)(hdr + 84));
 	brelse(bh);
 
-	if (!esz || esz > ALIOTH_BLOCK_SIZE || nent > 512)
+	alioth_gpt_disks++;
+
+	if (esz != 128 || !nent || nent > 256)
 		return -EINVAL;
 
-	per_block = ALIOTH_BLOCK_SIZE / esz;
-	for (blk = 0; blk * per_block < nent && ret == -ENOENT; blk++) {
-		bh = __bread(bdev, ent_lba + blk * (ALIOTH_BLOCK_SIZE >> 9),
-			     ALIOTH_BLOCK_SIZE);
+	for (i = 0; i < nent; i++) {
+		u64 sector = ent_lba + (u64)(i * esz) / ALIOTH_SECTOR;
+		u32 off = (i * esz) % ALIOTH_SECTOR;
+		char name[37];
+		u64 first, last;
+		int c;
+
+		bh = __bread(bdev, sector, ALIOTH_SECTOR);
 		if (!bh)
-			return -EIO;
+			break;
 
-		for (i = 0; i < per_block && blk * per_block + i < nent; i++) {
-			char name[37];
-			u64 first, last;
-			int c;
+		ent = bh->b_data + off;
+		/* UTF-16LE name at offset 56, 36 characters. */
+		for (c = 0; c < 36; c++)
+			name[c] = ent[56 + c * 2];
+		name[36] = '\0';
 
-			ent = bh->b_data + i * esz;
-			/* UTF-16LE name at offset 56, 36 characters. */
-			for (c = 0; c < 36; c++)
-				name[c] = ent[56 + c * 2];
-			name[36] = '\0';
+		if (name[0]) {
+			if (alioth_gpt_seen < ARRAY_SIZE(alioth_gpt_list))
+				strscpy(alioth_gpt_list[alioth_gpt_seen], name,
+					sizeof(alioth_gpt_list[0]));
+			alioth_gpt_seen++;
+		}
 
-			if (strcmp(name, "oops"))
-				continue;
-
+		if (!strcmp(name, "oops")) {
 			first = le64_to_cpup((const __le64 *)(ent + 32));
 			last = le64_to_cpup((const __le64 *)(ent + 40));
 			*first_lba = first;
-			*bytes = (last - first + 1) * 512;
+			*bytes = (last - first + 1) * ALIOTH_SECTOR;
 			ret = 0;
+			brelse(bh);
 			break;
 		}
+
 		brelse(bh);
 	}
 
@@ -2053,6 +2070,18 @@ static void alioth_dump_after_wait(void)
 		 alioth_oops_name[0] ? alioth_oops_name : "(no oops)",
 		 (unsigned int)len, ret);
 	alioth_text(line, 0, 1, ret ? 0xffffffff : 0xff000000);
+
+	if (ret) {
+		snprintf(line, sizeof(line), "gpt disks=%u parts=%u",
+			 alioth_gpt_disks, alioth_gpt_seen);
+		alioth_text(line, 0, 3, 0xffffffff);
+		for (i = 0; i < ARRAY_SIZE(alioth_gpt_list); i++) {
+			if (!alioth_gpt_list[i][0])
+				continue;
+			alioth_text(alioth_gpt_list[i], 0, 5 + i, 0xffffffff);
+		}
+	}
+
 	alioth_screen_flush();
 }
 
