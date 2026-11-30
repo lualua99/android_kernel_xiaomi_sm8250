@@ -1882,7 +1882,7 @@ static void alioth_dump_after_wait(void)
  * work without any thread: busy-wait a second, paint the tail, repeat, so the
  * last frame shows the newest log the kernel managed to produce.
  */
-#define ALIOTH_INLINE_SECS	20
+#define ALIOTH_INLINE_SECS	60
 
 static void alioth_live_inline(void)
 {
