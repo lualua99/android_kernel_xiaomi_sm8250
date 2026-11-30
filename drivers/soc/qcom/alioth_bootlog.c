@@ -117,14 +117,14 @@ static size_t alioth_collect_log(void)
 	return total;
 }
 
-static int alioth_write_oops(const char *buf, size_t len)
+static int alioth_write_oops_dev(dev_t dev, const char *buf, size_t len)
 {
 	struct block_device *bdev;
 	sector_t nblocks;
 	sector_t i;
 	int ret = 0;
 
-	bdev = blkdev_get_by_dev(ALIOTH_OOPS_DEV, FMODE_WRITE | FMODE_READ, NULL);
+	bdev = blkdev_get_by_dev(dev, FMODE_WRITE | FMODE_READ, NULL);
 	if (IS_ERR(bdev))
 		return PTR_ERR(bdev);
 
@@ -161,6 +161,33 @@ static int alioth_write_oops(const char *buf, size_t len)
 
 out:
 	blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
+	return ret;
+}
+
+/* Set by the locator below so the screen can say where the log went. */
+static u32 alioth_oops_minor;
+
+/*
+ * The disk letter is not stable: UFS exposes several LUNs and whichever is
+ * probed first takes sda, so the oops partition has to be found by size.  Only
+ * a partition of exactly ALIOTH_OOPS_BYTES is ever opened for writing.
+ */
+static int alioth_write_oops(const char *buf, size_t len)
+{
+	dev_t dev;
+	int i, p, ret = -ENODEV;
+
+	for (i = 0; i < 16; i++) {
+		for (p = 1; p < 16; p++) {
+			dev = MKDEV(8, i * 16 + p);
+			ret = alioth_write_oops_dev(dev, buf, len);
+			if (ret == -ENODEV || ret == -ENXIO)
+				continue;
+			alioth_oops_minor = MINOR(dev);
+			return ret;
+		}
+	}
+
 	return ret;
 }
 
@@ -1864,14 +1891,28 @@ void alioth_probe_paint_reset(void)
 
 static void alioth_dump_after_wait(void)
 {
+	char line[ALIOTH_COLS + 1];
 	unsigned int i;
+	size_t len;
+	int ret;
 
 	for (i = 1; i <= ALIOTH_DUMP_SECS; i++) {
 		alioth_spin_ms(1000);
 		alioth_screen_show(ALIOTH_SCREEN_LAST);
 	}
 
-	alioth_vfs_writer(NULL);
+	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	alioth_log_len = len;
+
+	ret = alioth_write_oops(alioth_logbuf, len);
+
+	alioth_screen_fill(ret ? 0xffff0000 : 0xffffffff);
+	snprintf(line, sizeof(line), "%s minor=%u len=%u ret=%d",
+		 ret ? "write FAILED" : "log on disk", ret ? 0 : alioth_oops_minor,
+		 (unsigned int)len, ret);
+	alioth_text(line, 0, 1, ret ? 0xffffffff : 0xff000000);
+	alioth_screen_flush();
 }
 
 /*
