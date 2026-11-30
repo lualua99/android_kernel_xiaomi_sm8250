@@ -27,8 +27,10 @@ def movk(rd, imm, sh=0):
 
 def build_elf(spin=False):
     if spin:
-        # __NR_pause = 34, and loop in case a stray signal wakes it up.
-        words = [movz(8, 34), 0xD4000001, 0x17FFFFFF]
+        # __NR_ppoll = 73 with a NULL timeout blocks forever.  This used to be
+        # __NR_pause = 34, which does not exist on arm64 (34 is mkdirat), so the
+        # "spin" image was a tight syscall loop that never slept at all.
+        words = [movz(8, 73), 0xD4000001, 0x17FFFFFF]
     else:
         # __NR_reboot = 142, reboot(0xfee1dead, 0x28121969, RESTART, NULL)
         words = [movz(0, 0xdead), movk(0, 0xfee1, 1 << 4),

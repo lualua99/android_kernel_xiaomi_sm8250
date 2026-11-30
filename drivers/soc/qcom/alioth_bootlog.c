@@ -167,6 +167,7 @@ out:
 /* Forward declaration: the paint helper is defined further down. */
 static void alioth_paint(u32 color);
 static void alioth_spin_ms(unsigned int ms);
+static unsigned int alioth_counter_sec(void);
 
 /*
  * Fill part of the bootloader's splash buffer.  The display pipeline keeps
@@ -527,6 +528,7 @@ static void alioth_screen_card(void)
  */
 #define ALIOTH_LIVE_GATE	58
 #define ALIOTH_LIVE_FAST	15
+#define ALIOTH_BUSY_GATE	57
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -539,6 +541,8 @@ static char alioth_bb_snap[ALIOTH_BB_BYTES];
 static size_t alioth_bb_snap_len;
 static u32 alioth_bb_snap_seq;
 static u32 alioth_bb_snap_stamp;
+/* CNTVCT at core_initcall, so the header can show counter-based uptime. */
+static u64 alioth_counter_base;
 /* How many times the diagnostic page has been painted in this boot: 1 means
  * only late_initcall ran, 2 means the 40 s refresh got there too. */
 static unsigned int alioth_paint_count;
@@ -742,13 +746,15 @@ static void alioth_screen_show(int gate)
 	}
 
 	if (alioth_grep_active)
-		snprintf(header, sizeof(header), "g%d %u-%u/%u %.14s @%us", gate,
+		snprintf(header, sizeof(header), "g%d %u-%u/%u %.10s @%us c=%us", gate,
 			 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines),
-			 lines, alioth_grep_keys, (unsigned int)ktime_get_seconds());
+			 lines, alioth_grep_keys, (unsigned int)ktime_get_seconds(),
+			 alioth_counter_sec());
 	else
-		snprintf(header, sizeof(header), "g%d %u-%u/%u @%us", gate,
+		snprintf(header, sizeof(header), "g%d %u-%u/%u @%us c=%us", gate,
 			 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines),
-			 lines, (unsigned int)ktime_get_seconds());
+			 lines, (unsigned int)ktime_get_seconds(),
+			 alioth_counter_sec());
 
 	alioth_screen_fill(ALIOTH_COLOR_BG);
 	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
@@ -779,6 +785,37 @@ static int alioth_live_loop(void *unused)
 	}
 
 	return 0;
+}
+
+/*
+ * Gate 57: repaint without ever sleeping.
+ *
+ * Gate 58 showed that neither the 1 s thread nor the 40 s thread gets to run,
+ * so something stops scheduling or the tick shortly after late_initcall.  This
+ * one busy-waits on CNTVCT instead of yielding, and prints that counter next to
+ * the ktime seconds, so a frame that appears proves the CPU still runs while
+ * the clock kept the old value.
+ */
+static int alioth_busy_loop(void *unused)
+{
+	for (;;) {
+		alioth_spin_ms(1000);
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+	}
+
+	return 0;
+}
+
+/* Seconds since this boot started, straight from the architected counter. */
+static unsigned int alioth_counter_sec(void)
+{
+	u64 freq = read_sysreg(cntfrq_el0);
+
+	if (!freq)
+		return 0;
+
+	return (unsigned int)div_u64(read_sysreg(cntvct_el0) - alioth_counter_base,
+				     freq);
 }
 
 /*
@@ -1546,6 +1583,18 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gate 57 repaints without ever sleeping, in case the tick is gone. */
+	if (alioth_probe_level == ALIOTH_BUSY_GATE) {
+		struct task_struct *t;
+
+		alioth_screen_mode = true;
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+		t = kthread_run(alioth_busy_loop, NULL, "alioth-busy");
+		if (IS_ERR(t))
+			pr_emerg("alioth-bootlog: no busy thread\n");
+		return 0;
+	}
+
 	/* Gate 58 keeps repainting the live tail so a hang leaves the last frame. */
 	if (alioth_probe_level == ALIOTH_LIVE_GATE) {
 		struct task_struct *t;
@@ -1869,6 +1918,8 @@ static int __init alioth_bootlog_init(void)
 		return -ENOMEM;
 
 	init_completion(&alioth_write_done);
+
+	alioth_counter_base = read_sysreg(cntvct_el0);
 
 	kmsg_dump_register(&alioth_dumper);
 
