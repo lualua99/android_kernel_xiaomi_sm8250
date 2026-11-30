@@ -120,6 +120,10 @@ static int alioth_write_oops(const char *buf, size_t len)
 		goto out;
 	}
 
+	/* Without this the buffer heads come out at the default 512-byte block
+	 * size and __getblk() for 4 KiB blocks fails. */
+	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+
 	nblocks = DIV_ROUND_UP(len, ALIOTH_BLOCK_SIZE);
 	for (i = 0; i < nblocks; i++) {
 		struct buffer_head *bh;
@@ -312,11 +316,15 @@ static int __init alioth_dump_now(void)
 	alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
 
 	if (!alioth_write_ret)
-		alioth_paint(0xffffffff);	/* white */
+		alioth_paint(0xffffffff);	/* white: log on disk */
 	else if (alioth_write_ret == -ENODEV)
-		alioth_paint(0xffff00ff);	/* magenta */
+		alioth_paint(0xffff00ff);	/* magenta: no such block device */
+	else if (alioth_write_ret == -ENOMEM)
+		alioth_paint(0xff0000ff);	/* blue: buffer head allocation */
+	else if (alioth_write_ret == -EIO)
+		alioth_paint(0xffffff00);	/* yellow: I/O error */
 	else
-		alioth_paint(0xffffff00);	/* yellow */
+		alioth_paint(0xffff0000);	/* red: something else */
 
 	return 0;
 }
