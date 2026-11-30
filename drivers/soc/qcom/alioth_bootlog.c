@@ -60,7 +60,7 @@
  */
 #define ALIOTH_SPLASH_PHYS	0x9c000000UL
 #define ALIOTH_SPLASH_BYTES	0x02300000UL	/* cont_splash_region */
-#define ALIOTH_SIGNAL_COLOR	0xffffffffU	/* white */
+#define ALIOTH_SIGNAL_COLOR	0xffff8000U	/* orange, must not read as white */
 
 /*
  * Reachability probes.  DDR does not survive the reset path on this device
