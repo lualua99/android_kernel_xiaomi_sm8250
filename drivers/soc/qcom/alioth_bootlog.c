@@ -518,6 +518,15 @@ static void alioth_screen_card(void)
 #define ALIOTH_BB_DIAG		60	/* instead of page 0 */
 #define ALIOTH_BB_LOOP		59	/* tail page, then reset to loop */
 #define ALIOTH_BB_LOOP_DELAY	60
+/*
+ * The panel keeps scanning the splash buffer, so whatever was painted last
+ * stays visible after the CPU stops.  Gate 58 repaints the live tail once a
+ * second for the first 15 s and then every 5 s: a boot that dies at 1.5 s
+ * leaves the 1 s frame on screen, which is the last second of its log instead
+ * of whatever late_initcall had seen.
+ */
+#define ALIOTH_LIVE_GATE	58
+#define ALIOTH_LIVE_FAST	15
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -707,6 +716,11 @@ static void alioth_screen_show(int gate)
 		return;
 	}
 
+	/* Gates 58/59 show the live tail, so the 40 s refresh thread passes their
+	 * number here; anything below the card gate means "tail page". */
+	if (gate < ALIOTH_SCREEN_CARD)
+		gate = ALIOTH_SCREEN_LAST;
+
 	alioth_grep_init();
 
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
@@ -728,18 +742,43 @@ static void alioth_screen_show(int gate)
 	}
 
 	if (alioth_grep_active)
-		snprintf(header, sizeof(header), "gate=%d %u-%u/%u %.20s", gate,
+		snprintf(header, sizeof(header), "g%d %u-%u/%u %.14s @%us", gate,
 			 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines),
-			 lines, alioth_grep_keys);
+			 lines, alioth_grep_keys, (unsigned int)ktime_get_seconds());
 	else
-		snprintf(header, sizeof(header), "gate=%d lines %u-%u of %u", gate,
+		snprintf(header, sizeof(header), "g%d %u-%u/%u @%us", gate,
 			 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines),
-			 lines);
+			 lines, (unsigned int)ktime_get_seconds());
 
 	alioth_screen_fill(ALIOTH_COLOR_BG);
 	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
 	alioth_render_lines(alioth_logbuf, len, first, ALIOTH_ROWS);
 	alioth_screen_flush();
+}
+
+/*
+ * Gate 58: keep the live tail on the panel.
+ *
+ * Every earlier attempt assumed the 45 s repaint would run, and a boot that
+ * stops right after late_initcall silently left the 0 s frame on screen
+ * instead.  Repaint often enough early on that the frame left behind is the
+ * last moment the kernel was alive, whatever second it died in.
+ */
+static int alioth_live_loop(void *unused)
+{
+	unsigned int i;
+
+	for (i = 0; i < ALIOTH_LIVE_FAST; i++) {
+		ssleep(1);
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+	}
+
+	for (;;) {
+		ssleep(5);
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+	}
+
+	return 0;
 }
 
 /*
@@ -1506,6 +1545,18 @@ static int alioth_vfs_writer(void *unused)
 static int __init alioth_dump_now(void)
 {
 	size_t len;
+
+	/* Gate 58 keeps repainting the live tail so a hang leaves the last frame. */
+	if (alioth_probe_level == ALIOTH_LIVE_GATE) {
+		struct task_struct *t;
+
+		alioth_screen_mode = true;
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+		t = kthread_run(alioth_live_loop, NULL, "alioth-live");
+		if (IS_ERR(t))
+			pr_emerg("alioth-bootlog: no live thread\n");
+		return 0;
+	}
 
 	/* Gate 59 replays the tail and then resets, so each boot shows the log of
 	 * the one before it without a key press. */
