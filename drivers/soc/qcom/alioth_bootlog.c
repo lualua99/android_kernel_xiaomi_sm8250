@@ -208,6 +208,7 @@ static size_t alioth_log_len;
 #define ALIOTH_SCREEN_CARD	90
 #define ALIOTH_SCREEN_DT	88
 #define ALIOTH_SCREEN_DEVS	89
+#define ALIOTH_SCREEN_RETRY	87
 #define ALIOTH_SCREEN_LAST	99
 #define ALIOTH_SCREEN_W		1080
 #define ALIOTH_SCREEN_H		2400
@@ -765,6 +766,63 @@ static void alioth_screen_devs(void)
 	alioth_screen_flush();
 }
 
+/*
+ * Gate 87: force a retry of the driver probe for the matching nodes.
+ * Everything the device needs is ready by now, so this either binds and
+ * brings UFS up, or prints the error the automatic path swallowed.
+ */
+static int alioth_retry_one(struct device_node *np, unsigned int *row)
+{
+	struct platform_device *pdev;
+	char line[ALIOTH_COLS + 1];
+	int ret;
+
+	pdev = of_find_device_by_node(np);
+	if (!pdev)
+		return 0;
+
+	ret = device_attach(&pdev->dev);
+
+	snprintf(line, sizeof(line), "attach %s ret=%d drv=%s", dev_name(&pdev->dev),
+		 ret, pdev->dev.driver ? pdev->dev.driver->name : "-");
+	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
+
+	platform_device_put(pdev);
+
+	return 0;
+}
+
+static void alioth_dt_retry_walk(struct device_node *parent, unsigned int *row)
+{
+	struct device_node *child;
+
+	for_each_child_of_node(parent, child) {
+		const char *path;
+
+		if (*row >= ALIOTH_ROWS)
+			break;
+		path = of_node_full_name(child);
+		if (path && alioth_line_matches(path, strlen(path)))
+			alioth_retry_one(child, row);
+		alioth_dt_retry_walk(child, row);
+	}
+}
+
+static void alioth_screen_retry(void)
+{
+	char header[ALIOTH_COLS + 1];
+	unsigned int row = 1;
+
+	alioth_grep_init();
+	snprintf(header, sizeof(header), "retry %.20s",
+		 alioth_grep_active ? alioth_grep_keys : "(all)");
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
+	alioth_dt_retry_walk(of_root, &row);
+	alioth_screen_flush();
+}
+
 /* 0 unknown, 1 /init+busybox, 2 /init only, 3 no /init at all. */
 static int alioth_rootfs_state;
 
@@ -823,7 +881,8 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	 * the panic message itself is the last thing shown. */
 	if (alioth_screen_mode) {
 		if (alioth_probe_level != ALIOTH_SCREEN_DT &&
-		    alioth_probe_level != ALIOTH_SCREEN_DEVS)
+		    alioth_probe_level != ALIOTH_SCREEN_DEVS &&
+		    alioth_probe_level != ALIOTH_SCREEN_RETRY)
 			alioth_screen_show(ALIOTH_SCREEN_LAST);
 		return;
 	}
@@ -1004,6 +1063,11 @@ static int __init alioth_dump_now(void)
 	if (alioth_probe_level == ALIOTH_SCREEN_DEVS) {
 		alioth_screen_mode = true;
 		alioth_screen_devs();
+		return 0;
+	}
+	if (alioth_probe_level == ALIOTH_SCREEN_RETRY) {
+		alioth_screen_mode = true;
+		alioth_screen_retry();
 		return 0;
 	}
 	if (alioth_probe_level >= ALIOTH_SCREEN_CARD) {
@@ -1222,6 +1286,8 @@ static int alioth_bootlog_thread(void *unused)
 			alioth_screen_dt();
 		else if (alioth_probe_level == ALIOTH_SCREEN_DEVS)
 			alioth_screen_devs();
+		else if (alioth_probe_level == ALIOTH_SCREEN_RETRY)
+			alioth_screen_retry();
 		else
 			alioth_screen_show(alioth_probe_level);
 		return 0;
