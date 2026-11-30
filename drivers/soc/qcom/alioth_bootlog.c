@@ -221,6 +221,22 @@ static size_t alioth_log_len;
 #define ALIOTH_COLOR_FG		0xffffffffU
 #define ALIOTH_COLOR_DIM	0xff808080U
 
+/*
+ * Optional keyword filter, patched into the Image by the packaging script.
+ * The field is fixed width so patching only rewrites bytes:
+ *
+ *	alioth.grep=KEY[,KEY...]	padded with spaces to ALIOTH_GREP_LEN
+ *
+ * Empty means "show everything".  Matching is case-insensitive and only
+ * decides which lines reach the panel; a comma separates keywords.
+ */
+#define ALIOTH_GREP_LEN		48
+static const char alioth_grep[] = "alioth.grep="
+	"                                                ";
+
+static char alioth_grep_keys[ALIOTH_GREP_LEN + 1];
+static bool alioth_grep_active;
+
 static bool alioth_screen_mode;
 
 /* Gate value read from the in-image string by alioth_probe_start() in
@@ -307,6 +323,66 @@ static void alioth_text_center(const char *s, unsigned int row, u32 color)
 	alioth_text(s, len < ALIOTH_COLS ? (ALIOTH_COLS - len) / 2 : 0, row, color);
 }
 
+/* Copy the filter field out and trim the space padding. */
+static void alioth_grep_init(void)
+{
+	const volatile char *p = alioth_grep + sizeof("alioth.grep=") - 1;
+	size_t i;
+
+	for (i = 0; i < ALIOTH_GREP_LEN; i++)
+		alioth_grep_keys[i] = p[i];
+	alioth_grep_keys[ALIOTH_GREP_LEN] = '\0';
+
+	while (i && alioth_grep_keys[i - 1] == ' ')
+		alioth_grep_keys[--i] = '\0';
+
+	alioth_grep_active = i > 0;
+}
+
+static char alioth_lower(char c)
+{
+	return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+static bool alioth_contains(const char *line, size_t len,
+			    const char *key, size_t klen)
+{
+	size_t i, j;
+
+	if (klen > len)
+		return false;
+
+	for (i = 0; i + klen <= len; i++) {
+		for (j = 0; j < klen; j++) {
+			if (alioth_lower(line[i + j]) != alioth_lower(key[j]))
+				break;
+		}
+		if (j == klen)
+			return true;
+	}
+
+	return false;
+}
+
+static bool alioth_line_matches(const char *line, size_t len)
+{
+	char *key = alioth_grep_keys;
+
+	if (!alioth_grep_active)
+		return true;
+
+	while (*key) {
+		char *comma = strchrnul(key, ',');
+		size_t klen = comma - key;
+
+		if (klen && alioth_contains(line, len, key, klen))
+			return true;
+		key = *comma ? comma + 1 : comma;
+	}
+
+	return false;
+}
+
 /* Number of screen lines the log takes once hard-wrapped to ALIOTH_COLS. */
 static unsigned int alioth_wrapped_lines(const char *buf, size_t len)
 {
@@ -318,6 +394,10 @@ static unsigned int alioth_wrapped_lines(const char *buf, size_t len)
 
 		while (j < len && buf[j] != '\n')
 			j++;
+		if (!alioth_line_matches(buf + i, j - i)) {
+			i = j + 1;
+			continue;
+		}
 		lines += j > i ? DIV_ROUND_UP(j - i, ALIOTH_COLS) : 1;
 		i = j + 1;
 	}
@@ -337,6 +417,11 @@ static unsigned int alioth_render_lines(const char *buf, size_t len,
 
 		while (j < len && buf[j] != '\n')
 			j++;
+
+		if (!alioth_line_matches(buf + i, j - i)) {
+			i = j + 1;
+			continue;
+		}
 
 		for (off = i; ; off += ALIOTH_COLS) {
 			size_t chunk = min_t(size_t, ALIOTH_COLS, j - off);
@@ -393,6 +478,8 @@ static void alioth_screen_show(int gate)
 	size_t len;
 	unsigned int lines, first;
 
+	alioth_grep_init();
+
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 	alioth_log_len = len;
@@ -411,8 +498,14 @@ static void alioth_screen_show(int gate)
 			first = lines;
 	}
 
-	snprintf(header, sizeof(header), "alioth gate=%d lines %u-%u of %u", gate,
-		 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines), lines);
+	if (alioth_grep_active)
+		snprintf(header, sizeof(header), "gate=%d %u-%u/%u %.20s", gate,
+			 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines),
+			 lines, alioth_grep_keys);
+	else
+		snprintf(header, sizeof(header), "gate=%d lines %u-%u of %u", gate,
+			 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines),
+			 lines);
 
 	alioth_screen_fill(ALIOTH_COLOR_BG);
 	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);

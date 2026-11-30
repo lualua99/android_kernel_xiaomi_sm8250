@@ -3,6 +3,10 @@
 replacement ramdisk.
 
 usage: pack2.py <template_boot.img> <Image> <ramdisk.gz|none> <site> <out.img>
+                 [grep]
+
+grep is an optional comma separated keyword list for the on-screen log mode;
+it is written into the fixed width alioth.grep field, so no rebuild is needed.
 """
 import struct
 import sys
@@ -10,6 +14,8 @@ import sys
 PAGE = 4096
 PAD = 0x180000
 TOKEN = b"alioth.probe="
+GREP = b"alioth.grep="
+GREP_LEN = 48
 
 
 def align(x, p=PAGE):
@@ -17,10 +23,11 @@ def align(x, p=PAGE):
 
 
 def main():
-    if len(sys.argv) != 6:
+    if len(sys.argv) < 6:
         print(__doc__.strip())
         return 1
     tpl, src, rdisk, site, out = sys.argv[1:6]
+    grep = sys.argv[6] if len(sys.argv) > 6 else ''
     site = int(site, 0)
     img = bytearray(open(src, 'rb').read())
     if img[56:60] != b'ARMd':
@@ -34,6 +41,17 @@ def main():
     pos = hits[0] + len(TOKEN)
     old = bytes(img[pos:pos + 2]).decode(errors='replace')
     img[pos:pos + 2] = b'%02d' % site
+
+    if len(grep.encode()) > GREP_LEN:
+        print(f"grep pattern is longer than {GREP_LEN} bytes")
+        return 1
+    hits = [i for i in range(len(img)) if img.startswith(GREP, i)]
+    if len(hits) != 1:
+        print(f"expected exactly one grep field, found {len(hits)}")
+        return 1
+    gpos = hits[0] + len(GREP)
+    old_grep = bytes(img[gpos:gpos + GREP_LEN]).decode(errors='replace').rstrip()
+    img[gpos:gpos + GREP_LEN] = grep.encode().ljust(GREP_LEN, b' ')
 
     _, ksize, _ = struct.unpack_from('<QQQ', img, 8)
     hdr = bytearray(img[:64])
@@ -59,7 +77,8 @@ def main():
     body += ramdisk.ljust(align(len(ramdisk)), b'\0')
 
     open(out, 'wb').write(body)
-    print(f"gate {old} -> {site}, kernel {len(kernel)}, ramdisk {len(ramdisk)}, "
+    print(f"gate {old} -> {site}, grep '{old_grep}' -> '{grep}', "
+          f"kernel {len(kernel)}, ramdisk {len(ramdisk)}, "
           f"total {len(body)} -> {out}")
     return 0
 
