@@ -152,6 +152,7 @@ out:
 
 /* Forward declaration: the paint helper is defined further down. */
 static void alioth_paint(u32 color);
+static void alioth_spin_ms(unsigned int ms);
 
 /*
  * Fill part of the bootloader's splash buffer.  The display pipeline keeps
