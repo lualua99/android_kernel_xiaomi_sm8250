@@ -178,6 +178,21 @@ static char alioth_oops_name[32];
  * kernel log dump, which is what the vendor kernel leaves there.  That rules
  * out a same-sized partition holding something else.
  */
+static bool alioth_has(const char *hay, size_t len, const char *needle)
+{
+	size_t nlen = strlen(needle);
+	size_t i;
+
+	if (!nlen || nlen > len)
+		return false;
+
+	for (i = 0; i + nlen <= len; i++)
+		if (!memcmp(hay + i, needle, nlen))
+			return true;
+
+	return false;
+}
+
 static bool alioth_is_oops(struct block_device *bdev)
 {
 	static const char *const marks[] = { "alioth bootlog", "Linux version" };
@@ -191,8 +206,7 @@ static bool alioth_is_oops(struct block_device *bdev)
 		return false;
 
 	for (i = 0; i < ARRAY_SIZE(marks) && !ok; i++)
-		ok = memmem(bh->b_data, ALIOTH_BLOCK_SIZE, marks[i],
-			    strlen(marks[i])) != NULL;
+		ok = alioth_has(bh->b_data, ALIOTH_BLOCK_SIZE, marks[i]);
 
 	brelse(bh);
 	return ok;
