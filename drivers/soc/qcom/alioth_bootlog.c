@@ -2044,7 +2044,18 @@ void alioth_probe_paint_reset(void)
  * over to the VFS writer, which only writes when /dev/sda15 is actually there.
  * A white screen means the whole log is on disk and can be read from recovery.
  */
-#define ALIOTH_DUMP_SECS	60
+/*
+ * Gate 51: put the log on the oops partition.
+ *
+ * The whole boot log is over in well under a second (the last line appears at
+ * about 0.7 s), so there is nothing to gain from watching for a minute: wait
+ * two seconds for the scan to settle and write, retrying every two seconds in
+ * case a device is still coming up.  A white screen means the whole log is on
+ * disk and can be read from recovery.
+ */
+#define ALIOTH_DUMP_SETTLE_MS	2000
+#define ALIOTH_DUMP_RETRY_MS	2000
+#define ALIOTH_DUMP_TRIES	10
 
 static void alioth_dump_after_wait(void)
 {
@@ -2053,22 +2064,25 @@ static void alioth_dump_after_wait(void)
 	size_t len;
 	int ret;
 
-	for (i = 1; i <= ALIOTH_DUMP_SECS; i++) {
-		alioth_spin_ms(1000);
-		alioth_screen_show(ALIOTH_SCREEN_LAST);
-	}
+	alioth_spin_ms(ALIOTH_DUMP_SETTLE_MS);
 
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 	alioth_log_len = len;
 
-	ret = alioth_write_oops(alioth_logbuf, len);
+	ret = -ENOENT;
+	for (i = 0; i < ALIOTH_DUMP_TRIES; i++) {
+		ret = alioth_write_oops(alioth_logbuf, len);
+		if (!ret)
+			break;
+		alioth_spin_ms(ALIOTH_DUMP_RETRY_MS);
+	}
 
 	alioth_screen_fill(ret ? 0xffff0000 : 0xffffffff);
-	snprintf(line, sizeof(line), "%s %s len=%u ret=%d",
+	snprintf(line, sizeof(line), "%s %s len=%u ret=%d try=%u",
 		 ret ? "write FAILED" : "log on disk",
 		 alioth_oops_name[0] ? alioth_oops_name : "(no oops)",
-		 (unsigned int)len, ret);
+		 (unsigned int)len, ret, i);
 	alioth_text(line, 0, 1, ret ? 0xffffffff : 0xff000000);
 
 	if (ret) {
