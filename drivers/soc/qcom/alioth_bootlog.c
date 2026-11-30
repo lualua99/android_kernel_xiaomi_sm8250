@@ -315,16 +315,21 @@ static int __init alioth_dump_now(void)
 
 	alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
 
-	if (!alioth_write_ret)
-		alioth_paint(0xffffffff);	/* white: log on disk */
-	else if (alioth_write_ret == -ENODEV)
-		alioth_paint(0xffff00ff);	/* magenta: no such block device */
-	else if (alioth_write_ret == -ENOMEM)
-		alioth_paint(0xff0000ff);	/* blue: buffer head allocation */
-	else if (alioth_write_ret == -EIO)
-		alioth_paint(0xffffff00);	/* yellow: I/O error */
-	else
-		alioth_paint(0xffff0000);	/* red: something else */
+	if (!alioth_write_ret) {
+		alioth_paint(0xffffffff);	/* white: log is on disk */
+	} else {
+		/*
+		 * Encode the errno in time because the panel can only show
+		 * colours: white stays up for half a second per errno, then the
+		 * screen goes red.  Reading "-ret" = 16 therefore means a 8s
+		 * white screen before the red.
+		 */
+		unsigned int err = -alioth_write_ret;
+
+		alioth_paint(0xffffffff);
+		alioth_spin_ms(err > 0 && err < 60 ? err * 500 : 100);
+		alioth_paint(0xffff0000);
+	}
 
 	return 0;
 }
