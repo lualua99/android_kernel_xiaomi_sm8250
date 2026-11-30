@@ -304,18 +304,30 @@ late_initcall(alioth_paint_rootfs);
  */
 static int alioth_write_vfs(const char *buf, size_t len)
 {
+	static const char *const nodes[] = {
+		"/dev/sda15",		/* what devtmpfs actually creates */
+		"/dev/block/sda15",	/* what Android's ueventd creates */
+	};
 	struct file *f;
 	loff_t pos = 0;
 	ssize_t n;
+	int ret = -ENOENT;
+	int i;
 
-	f = filp_open("/dev/block/sda15", O_WRONLY | O_LARGEFILE, 0);
-	if (IS_ERR(f))
-		return PTR_ERR(f);
+	for (i = 0; i < ARRAY_SIZE(nodes); i++) {
+		f = filp_open(nodes[i], O_WRONLY | O_LARGEFILE, 0);
+		if (IS_ERR(f)) {
+			ret = PTR_ERR(f);
+			continue;
+		}
 
-	n = kernel_write(f, buf, len, &pos);
-	filp_close(f, NULL);
+		n = kernel_write(f, buf, len, &pos);
+		filp_close(f, NULL);
 
-	return n < 0 ? (int)n : 0;
+		return n < 0 ? (int)n : 0;
+	}
+
+	return ret;
 }
 
 /*
