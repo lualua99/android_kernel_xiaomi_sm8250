@@ -25,6 +25,7 @@
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/kmsg_dump.h>
 #include <linux/kthread.h>
@@ -483,11 +484,141 @@ static void alioth_screen_card(void)
 	alioth_screen_flush();
 }
 
+/*
+ * DDR black box.
+ *
+ * Every writable block device on this board sits behind UFS, which is the very
+ * driver that does not work yet, and nothing outside the kernel can read
+ * physical memory on this device (recovery has no /dev/mem and no /proc/kcore,
+ * the bootloader's fastboot oem is disabled, and the emergency download path
+ * reinitialises DDR).  So the only medium left is DDR itself: the probe ladder
+ * proved that memory survives a warm reset, and the vendor 4.19 kernel relied
+ * on the same thing for ramoops at 0xB0000000.
+ *
+ * The writer below keeps the tail of dmesg in that reserved page, once a
+ * second, so whatever the kernel managed to log before hanging is still there
+ * when the device reboots.  The next boot copies it to RAM before the writer
+ * starts (otherwise the writer would overwrite it with its own log) and gates
+ * 60..69 replay it on the splash:
+ *
+ *	60..68	saved log page 0..8
+ *	69	tail of the saved log
+ *
+ * The same alioth.grep filter applies, so a page holds only the lines wanted.
+ */
+#define ALIOTH_BB_PHYS		0xb0000000UL
+#define ALIOTH_BB_BYTES		(512 * 1024)
+#define ALIOTH_BB_HDR		32
+#define ALIOTH_BB_TEXT		(ALIOTH_BB_BYTES - ALIOTH_BB_HDR)
+#define ALIOTH_BB_MAGIC		0x42424741U	/* "AGBB" */
+#define ALIOTH_BB_PAGE		60
+#define ALIOTH_BB_LAST		69
+
+struct alioth_bb_hdr {
+	u32 magic;
+	u32 len;
+	u32 seq;
+	u32 stamp;		/* seconds since boot, for cross-checking */
+};
+
+static char alioth_bb_snap[ALIOTH_BB_BYTES];
+static size_t alioth_bb_snap_len;
+static u32 alioth_bb_snap_seq;
+static u32 alioth_bb_snap_stamp;
+
+/* Copy the previous boot's log out of DDR, before the writer touches it. */
+static void alioth_bb_take(void)
+{
+	unsigned long start = (unsigned long)__va(ALIOTH_BB_PHYS);
+	struct alioth_bb_hdr *h = (struct alioth_bb_hdr *)start;
+
+	dcache_inval_poc(start, start + ALIOTH_BB_BYTES);
+
+	if (h->magic != ALIOTH_BB_MAGIC || h->len > ALIOTH_BB_TEXT)
+		return;
+
+	memcpy(alioth_bb_snap, h, sizeof(*h));
+	memcpy(alioth_bb_snap + ALIOTH_BB_HDR, (void *)start + ALIOTH_BB_HDR,
+	       h->len);
+	alioth_bb_snap_len = h->len;
+	alioth_bb_snap_seq = h->seq;
+	alioth_bb_snap_stamp = h->stamp;
+}
+
+static int alioth_bb_thread(void *unused)
+{
+	unsigned long start = (unsigned long)__va(ALIOTH_BB_PHYS);
+	struct alioth_bb_hdr *h = (struct alioth_bb_hdr *)start;
+	char *text = (char *)start + ALIOTH_BB_HDR;
+	struct kmsg_dump_iter iter;
+	size_t len;
+	u32 seq = 0;
+
+	for (;;) {
+		kmsg_dump_rewind(&iter);
+		len = 0;
+		/* Fills the buffer with the youngest records that fit. */
+		kmsg_dump_get_buffer(&iter, true, text, ALIOTH_BB_TEXT, &len);
+
+		h->len = len;
+		h->seq = ++seq;
+		h->stamp = (u32)(jiffies / HZ);
+		dsb(sy);
+		h->magic = ALIOTH_BB_MAGIC;
+		dsb(sy);
+
+		dcache_clean_inval_poc(start, start + ALIOTH_BB_HDR + len);
+		ssleep(1);
+	}
+
+	return 0;
+}
+
+static void alioth_bb_show(int gate)
+{
+	const char *text = alioth_bb_snap + ALIOTH_BB_HDR;
+	char header[ALIOTH_COLS + 1];
+	unsigned int lines, first;
+
+	alioth_grep_init();
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+
+	if (!alioth_bb_snap_len) {
+		alioth_text("black box empty", 0, 1, ALIOTH_COLOR_FG);
+		alioth_text("no valid saved log in DDR", 0, 3, ALIOTH_COLOR_DIM);
+		alioth_screen_flush();
+		return;
+	}
+
+	lines = alioth_wrapped_lines(text, alioth_bb_snap_len);
+	if (gate >= ALIOTH_BB_LAST) {
+		first = lines > ALIOTH_ROWS ? lines - ALIOTH_ROWS : 0;
+	} else {
+		first = (unsigned int)(gate - ALIOTH_BB_PAGE) * ALIOTH_ROWS;
+		if (first > lines)
+			first = lines;
+	}
+
+	snprintf(header, sizeof(header), "bb%d %u-%u/%u seq=%u t=%us %s", gate,
+		 first + 1, min(first + (unsigned int)ALIOTH_ROWS, lines), lines,
+		 alioth_bb_snap_seq, alioth_bb_snap_stamp,
+		 alioth_grep_active ? alioth_grep_keys : "(all)");
+
+	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
+	alioth_render_lines(text, alioth_bb_snap_len, first, ALIOTH_ROWS);
+	alioth_screen_flush();
+}
+
 static void alioth_screen_show(int gate)
 {
 	char header[ALIOTH_COLS + 1];
 	size_t len;
 	unsigned int lines, first;
+
+	if (gate >= ALIOTH_BB_PAGE && gate <= ALIOTH_BB_LAST) {
+		alioth_bb_show(gate);
+		return;
+	}
 
 	alioth_grep_init();
 
@@ -1289,6 +1420,14 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gates 60..69 replay the log the previous boot left in DDR. */
+	if (alioth_probe_level >= ALIOTH_BB_PAGE &&
+	    alioth_probe_level <= ALIOTH_BB_LAST) {
+		alioth_screen_mode = true;
+		alioth_screen_show(alioth_probe_level);
+		return 0;
+	}
+
 	/* Gates 88 and 90..99 show something on the panel instead of trying the
 	 * disk. */
 	if (alioth_probe_level == ALIOTH_SCREEN_DT) {
@@ -1581,6 +1720,13 @@ static int __init alioth_bootlog_init(void)
 	init_completion(&alioth_write_done);
 
 	kmsg_dump_register(&alioth_dumper);
+
+	/* Read the previous boot's log first: the writer below starts replacing
+	 * it with this boot's log immediately. */
+	alioth_bb_take();
+	task = kthread_run(alioth_bb_thread, NULL, "alioth-bb");
+	if (IS_ERR(task))
+		pr_emerg("alioth-bootlog: no black box thread\n");
 
 	task = kthread_run(alioth_bootlog_thread, NULL, "alioth-bootlog");
 	if (IS_ERR(task)) {

@@ -377,8 +377,17 @@
 		 * makes the kernel drop that range from the linear mapping, and
 		 * it is not part of the bootloader's reserved layout.  The 6.1
 		 * port implements the same early_param instead - see
-		 * fs/pstore/ram.c.  Do not add a node back.
+		 * fs/pstore/ram.c.  Do not add a ramoops node back.
 		 */
+
+		/* DDR black box for the 6.1 port: drivers/soc/qcom/alioth_bootlog.c
+		 * writes the tail of the kernel log here once a second, and the
+		 * next boot replays it on the splash buffer.  Deliberately not
+		 * no-map - the writer reaches it through the linear mapping.
+		 */
+		alioth_blackbox: alioth_blackbox@b0000000 {
+			reg = <0x0 0xb0000000 0x0 0x80000>;
+		};
 
 		hyp_mem: hyp_region@80000000 {
 			no-map;
