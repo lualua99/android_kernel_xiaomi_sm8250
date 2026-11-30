@@ -171,6 +171,7 @@ static unsigned int alioth_counter_sec(void);
 static int alioth_blink_loop(void *unused);
 static int alioth_late_loop(void *unused);
 static void alioth_clock_test(void);
+static void alioth_live_inline(void);
 
 /*
  * Fill part of the bootloader's splash buffer.  The display pipeline keeps
@@ -536,6 +537,7 @@ static void alioth_screen_card(void)
 #define ALIOTH_BLINK_GATE	55
 #define ALIOTH_LATE_GATE	54
 #define ALIOTH_CLOCK_GATE	53
+#define ALIOTH_INLINE_GATE	52
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -1595,6 +1597,14 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gate 52 repaints the tail from here, without any thread. */
+	if (alioth_probe_level == ALIOTH_INLINE_GATE) {
+		alioth_screen_mode = true;
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+		alioth_live_inline();
+		return 0;
+	}
+
 	/* Gate 53 measures the tick against CNTVCT, no threads involved. */
 	if (alioth_probe_level == ALIOTH_CLOCK_GATE) {
 		alioth_screen_mode = true;
@@ -1829,6 +1839,26 @@ void alioth_probe_paint_reset(void)
 	alioth_paint(0xff00ff00);	/* green */
 	alioth_spin_ms(2000);
 	alioth_raw_reset();
+}
+
+/*
+ * Gate 52: repaint the live tail from inside late_initcall.
+ *
+ * The tick turns out to be fine and the panel still updates seconds into the
+ * boot, yet no thread that should repaint ever does.  This loop does the same
+ * work without any thread: busy-wait a second, paint the tail, repeat, so the
+ * last frame shows the newest log the kernel managed to produce.
+ */
+#define ALIOTH_INLINE_SECS	20
+
+static void alioth_live_inline(void)
+{
+	unsigned int i;
+
+	for (i = 1; i <= ALIOTH_INLINE_SECS; i++) {
+		alioth_spin_ms(1000);
+		alioth_screen_show(ALIOTH_SCREEN_LAST);
+	}
 }
 
 /*
