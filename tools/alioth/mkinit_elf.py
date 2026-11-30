@@ -25,7 +25,19 @@ def movk(rd, imm, sh=0):
     return 0xF2800000 | ((sh // 16) << 21) | (imm << 5) | rd
 
 
-def build_elf(spin=False, sleep=0, mount_mode=False):
+def add_imm(rd, rn, imm):
+    return 0x91000000 | (imm << 10) | (rn << 5) | rd
+
+
+def str_x(rt, rn):
+    return 0xF9000000 | (rn << 5) | rt
+
+
+def mov_reg(rd, rm):
+    return 0xAA0003E0 | (rm << 16) | rd
+
+
+def build_elf(spin=False, sleep=0, mount_mode=False, chk_mode=False):
     base, ehsize, phentsize = 0x400000, 64, 56
     entry = base + ehsize + phentsize
 
@@ -39,33 +51,49 @@ def build_elf(spin=False, sleep=0, mount_mode=False):
         # __NR_pause = 34, which does not exist on arm64 (34 is mkdirat), so the
         # "spin" image was a tight syscall loop that never slept at all.
         words, data = [movz(8, 73), 0xD4000001, 0x17FFFFFF], b''
-    elif mount_mode:
+    elif mount_mode or chk_mode:
         # Mount devtmpfs on /dev and sysfs on /sys, which the kernel does not do
-        # for an initramfs boot, then sleep three seconds and reboot.  A reboot
-        # about three seconds in proves the syscalls went through.
+        # for an initramfs boot, then sleep and reboot.  A reboot a few seconds
+        # in proves the syscalls went through.
         #
-        # __NR_mount = 40 (dev, dir, type, flags, data), __NR_nanosleep = 101.
-        # Layout: 26 words of mount calls, 5 for the sleep, then reboot.
-        n_mount, n_sleep = 26, 5
-        data_off = entry + 4 * (n_mount + n_sleep + len(reboot))
-        dev_str, fs_str = data_off, data_off + 5
-        sys_str, sysfs_str = data_off + 14, data_off + 19
-        ts = data_off + 32
+        # With chk_mode it also opens /dev/sde15 and stuffs the result into
+        # timespec.tv_sec as fd+5: a working node reboots after five plus the fd
+        # seconds, a failed one gets a negative tv_sec, nanosleep returns EINVAL
+        # and the reboot is immediate.  No branches, so nothing to mis-encode.
+        #
+        # __NR_mount = 40, __NR_openat = 56, __NR_nanosleep = 101.
 
         def addr(rd, va):
             return [movz(rd, va & 0xffff),
                     movk(rd, (va >> 16) & 0xffff, 1 << 4),
                     movk(rd, (va >> 32) & 0xffff, 2 << 4)]
 
+        mount_words = 26
+        chk_words = 16 if chk_mode else 5
+        data_off = entry + 4 * (mount_words + chk_words + len(reboot))
+        dev_str, fs_str = data_off, data_off + 5
+        sys_str, sysfs_str = data_off + 14, data_off + 19
+        node_str, ts = data_off + 25, data_off + 48
+
         words = []
         words += addr(0, dev_str) + addr(1, dev_str) + addr(2, fs_str)
         words += [movz(3, 0), movz(4, 0), movz(8, 40), 0xD4000001]
         words += addr(0, sys_str) + addr(1, sys_str) + addr(2, sysfs_str)
         words += [movz(3, 0), movz(4, 0), movz(8, 40), 0xD4000001]
-        words += addr(0, ts) + [movz(8, 101), 0xD4000001]
+
+        if chk_mode:
+            words += addr(5, ts)
+            words += [0xD10193E0]                   # sub x0, xzr, #100 (AT_FDCWD)
+            words += addr(1, node_str)
+            words += [movz(2, 0), movz(3, 0), movz(8, 56), 0xD4000001]
+            words += [add_imm(6, 0, 5), str_x(6, 5), mov_reg(0, 5)]
+            words += [movz(8, 101), 0xD4000001]
+        else:
+            words += addr(0, ts) + [movz(8, 101), 0xD4000001]
+
         words += reboot
-        data = bytearray(b'/dev\x00devtmpfs\x00/sys\x00sysfs\x00')
-        data += b'\x00' * (32 - len(data))
+        data = bytearray(b'/dev\x00devtmpfs\x00/sys\x00sysfs\x00/dev/sde15\x00')
+        data += b'\x00' * (48 - len(data))
         data += struct.pack('<qq', 3, 0)
         data = bytes(data)
     elif sleep:
@@ -106,7 +134,8 @@ def main():
 
     elf = build_elf(spin=mode == 'spin',
                     sleep=int(mode) if mode.isdigit() else 0,
-                    mount_mode=mode == 'mnt')
+                    mount_mode=mode == 'mnt',
+                    chk_mode=mode == 'chk')
     cpio = mk.newc_entry('dev', 0o040755, b'', 2)
     cpio += mk.newc_entry('proc', 0o040755, b'', 2)
     cpio += mk.newc_entry('sys', 0o040755, b'', 2)
