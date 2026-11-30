@@ -290,6 +290,38 @@ static int __init alioth_paint_rootfs(void)
 }
 late_initcall(alioth_paint_rootfs);
 
+/*
+ * Dump the log as soon as the initcalls are done, instead of waiting for a
+ * panic or for the 40s thread: the oops partition needs a block device, and
+ * whether UFS even probes is one of the open questions.  The colour says
+ * which of the three happened, and a white screen means the log is on disk
+ * and can be read back from recovery.
+ *
+ *	white		log written to the oops partition
+ *	magenta		no such block device (UFS did not probe)
+ *	yellow		block device present, write failed
+ */
+static int __init alioth_dump_now(void)
+{
+	size_t len;
+
+	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	alioth_log_len = len;
+
+	alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
+
+	if (!alioth_write_ret)
+		alioth_paint(0xffffffff);	/* white */
+	else if (alioth_write_ret == -ENODEV)
+		alioth_paint(0xffff00ff);	/* magenta */
+	else
+		alioth_paint(0xffffff00);	/* yellow */
+
+	return 0;
+}
+late_initcall(alioth_dump_now);
+
 static struct kmsg_dumper alioth_dumper = {
 	.dump = alioth_bootlog_kmsg_dump,
 	.max_reason = KMSG_DUMP_PANIC,
