@@ -529,6 +529,7 @@ static void alioth_screen_card(void)
 #define ALIOTH_LIVE_GATE	58
 #define ALIOTH_LIVE_FAST	15
 #define ALIOTH_BUSY_GATE	57
+#define ALIOTH_STAGE_GATE	56
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -719,6 +720,10 @@ static void alioth_screen_show(int gate)
 		alioth_bb_show(gate);
 		return;
 	}
+
+	/* Gate 56 paints stage colours from init/main.c; leave the panel alone. */
+	if (gate == ALIOTH_STAGE_GATE)
+		return;
 
 	/* Gates 58/59 show the live tail, so the 40 s refresh thread passes their
 	 * number here; anything below the card gate means "tail page". */
@@ -1583,6 +1588,12 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gate 56 wants nothing but the stage colours coming from init/main.c. */
+	if (alioth_probe_level == ALIOTH_STAGE_GATE) {
+		alioth_screen_mode = true;
+		return 0;
+	}
+
 	/* Gate 57 repaints without ever sleeping, in case the tick is gone. */
 	if (alioth_probe_level == ALIOTH_BUSY_GATE) {
 		struct task_struct *t;
@@ -1782,6 +1793,43 @@ void alioth_probe_paint_reset(void)
 	alioth_paint(0xff00ff00);	/* green */
 	alioth_spin_ms(2000);
 	alioth_raw_reset();
+}
+
+/*
+ * Gate 56: stage colours for the tail of kernel_init().
+ *
+ * Nothing after late_initcall seems to run at all, and a wedged machine cannot
+ * print, so each stage fills the whole panel with one colour; the colour left
+ * on screen is the last point the boot reached.  The stage list matches the
+ * ALIOTH_STAGE() calls in init/main.c:
+ *
+ *	1 red		after kernel_init_freeable()
+ *	2 orange	after async_synchronize_full()
+ *	3 yellow	after free_initmem()
+ *	4 green		after mark_readonly()
+ *	5 cyan		after pti_finalize()
+ *	6 blue		after do_sysctl_args()
+ *	7 magenta	run_init_process() returned
+ */
+static const u32 alioth_stage_colors[] = {
+	0x00000000,
+	0xffff0000,
+	0xffff8000,
+	0xffffff00,
+	0xff00ff00,
+	0xff00ffff,
+	0xff0000ff,
+	0xffff00ff,
+};
+
+void alioth_stage(int stage)
+{
+	if (alioth_probe_level != ALIOTH_STAGE_GATE)
+		return;
+	if (stage <= 0 || stage >= (int)ARRAY_SIZE(alioth_stage_colors))
+		return;
+
+	alioth_paint(alioth_stage_colors[stage]);
 }
 
 /*

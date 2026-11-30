@@ -1654,8 +1654,10 @@ static int __ref kernel_init(void *unused)
 
 	kernel_init_freeable();
 	ALIOTH_PROBE(25);
+	ALIOTH_STAGE(1);
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
+	ALIOTH_STAGE(2);
 
 	system_state = SYSTEM_FREEING_INITMEM;
 	kprobe_free_init_mem();
@@ -1663,13 +1665,16 @@ static int __ref kernel_init(void *unused)
 	kgdb_free_init_mem();
 	exit_boot_config();
 	free_initmem();
+	ALIOTH_STAGE(3);
 	mark_readonly();
+	ALIOTH_STAGE(4);
 
 	/*
 	 * Kernel mappings are now finalized - update the userspace page-table
 	 * to finalize PTI.
 	 */
 	pti_finalize();
+	ALIOTH_STAGE(5);
 
 	system_state = SYSTEM_RUNNING;
 	numa_default_policy();
@@ -1677,11 +1682,13 @@ static int __ref kernel_init(void *unused)
 	rcu_end_inkernel_boot();
 
 	do_sysctl_args();
+	ALIOTH_STAGE(6);
 
 	ALIOTH_PROBE(36);
 
 	if (ramdisk_execute_command) {
 		ret = run_init_process(ramdisk_execute_command);
+		ALIOTH_STAGE(7);
 		if (!ret)
 			return 0;
 		pr_err("Failed to execute %s (error %d)\n",
