@@ -223,6 +223,12 @@ static size_t alioth_log_len;
 
 static bool alioth_screen_mode;
 
+/* Gate value read from the in-image string by alioth_probe_start() in
+ * setup_arch(); it selects both the reset site and, for 90..99, the screen
+ * mode.  Declared here because the screen code comes before the probe section.
+ */
+static int alioth_probe_level = -1;
+
 static u32 *alioth_screen_base(void)
 {
 	return (u32 *)__va(ALIOTH_SPLASH_PHYS);
@@ -784,9 +790,6 @@ void alioth_probe_paint_reset(void)
  * gated site was not reached", and that is a readable answer for every value.
  */
 static const char alioth_probe_gate[] = "alioth.probe=00";
-/* Not __initdata: sites also exist in kernel_init(), which outlives the
- * init sections. */
-static int alioth_probe_level = -1;
 
 /*
  * Read the digit back through a volatile pointer: the compiler can see the
