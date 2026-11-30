@@ -563,12 +563,12 @@ static int call_driver_probe(struct device *dev, struct device_driver *drv)
 		break;
 	case -EPROBE_DEFER:
 		/* Driver requested deferred probing */
-		dev_dbg(dev, "Driver %s requests probe deferral\n", drv->name);
+		dev_info(dev, "Driver %s requests probe deferral\n", drv->name);
 		break;
 	case -ENODEV:
 	case -ENXIO:
-		pr_debug("%s: probe of %s rejects match %d\n",
-			 drv->name, dev_name(dev), ret);
+		pr_info("%s: probe of %s rejects match %d\n",
+			drv->name, dev_name(dev), ret);
 		break;
 	default:
 		/* driver matched but the probe failed */
