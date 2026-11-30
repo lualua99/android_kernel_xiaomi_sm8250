@@ -60,8 +60,9 @@
 #define ALIOTH_LOG_MAX		(2 * 1024 * 1024)
 #define ALIOTH_BLOCK_SIZE	4096
 #define ALIOTH_OOPS_BYTES	(16 * 1024 * 1024)
-/* sda15 == /dev/block/by-name/oops */
-#define ALIOTH_OOPS_DEV		MKDEV(8, 15)
+/* sda15 == /dev/block/by-name/oops on the vendor kernel; the 6.1 port looks
+ * the partition up by PARTNAME instead, because the disk letter is not stable.
+ */
 
 /*
  * The panel keeps showing the bootloader's logo until a display driver takes
@@ -117,14 +118,14 @@ static size_t alioth_collect_log(void)
 	return total;
 }
 
-static int alioth_write_oops_dev(dev_t dev, const char *buf, size_t len)
+static int alioth_write_oops_path(const char *path, const char *buf, size_t len)
 {
 	struct block_device *bdev;
 	sector_t nblocks;
 	sector_t i;
 	int ret = 0;
 
-	bdev = blkdev_get_by_dev(dev, FMODE_WRITE | FMODE_READ, NULL);
+	bdev = blkdev_get_by_path(path, FMODE_WRITE | FMODE_READ, NULL);
 	if (IS_ERR(bdev))
 		return PTR_ERR(bdev);
 
@@ -165,30 +166,72 @@ out:
 }
 
 /* Set by the locator below so the screen can say where the log went. */
-static u32 alioth_oops_minor;
+static char alioth_oops_name[32];
+
+static int alioth_read_text(const char *path, char *buf, size_t size)
+{
+	struct file *f;
+	ssize_t n;
+
+	f = filp_open(path, O_RDONLY, 0);
+	if (IS_ERR(f))
+		return PTR_ERR(f);
+
+	n = kernel_read(f, buf, size - 1, &f->f_pos);
+	filp_close(f, NULL);
+	if (n < 0)
+		return n;
+
+	buf[n] = '\0';
+	return 0;
+}
 
 /*
- * The disk letter is not stable: UFS exposes several LUNs and whichever is
- * probed first takes sda, so the oops partition has to be found by size.  Only
- * a partition of exactly ALIOTH_OOPS_BYTES is ever opened for writing.
+ * Find the oops partition by its partition name.
+ *
+ * The disk letter is not stable (UFS exposes several LUNs and whichever probes
+ * first takes sda), and matching on the 16 MiB size alone could hit another
+ * partition, so read the PARTNAME out of sysfs and only accept "oops".
  */
-static int alioth_write_oops(const char *buf, size_t len)
+static int alioth_find_oops(void)
 {
-	dev_t dev;
-	int i, p, ret = -ENODEV;
+	char path[96], buf[512], *p;
+	int i, n;
 
-	for (i = 0; i < 16; i++) {
-		for (p = 1; p < 16; p++) {
-			dev = MKDEV(8, i * 16 + p);
-			ret = alioth_write_oops_dev(dev, buf, len);
-			if (ret == -ENODEV || ret == -ENXIO)
+	for (i = 0; i < 8; i++) {
+		for (n = 1; n <= 20; n++) {
+			snprintf(path, sizeof(path),
+				 "/sys/block/sd%c/sd%c%d/uevent", 'a' + i, 'a' + i, n);
+			if (alioth_read_text(path, buf, sizeof(buf)))
 				continue;
-			alioth_oops_minor = MINOR(dev);
-			return ret;
+			if (!strstr(buf, "PARTNAME=oops"))
+				continue;
+
+			p = strstr(buf, "DEVNAME=");
+			if (!p)
+				continue;
+			p += strlen("DEVNAME=");
+			strscpy(alioth_oops_name, p, sizeof(alioth_oops_name));
+			strim(alioth_oops_name);
+			return 0;
 		}
 	}
 
-	return ret;
+	return -ENOENT;
+}
+
+static int alioth_write_oops(const char *buf, size_t len)
+{
+	char path[64];
+	int ret;
+
+	ret = alioth_find_oops();
+	if (ret)
+		return ret;
+
+	snprintf(path, sizeof(path), "/dev/%s", alioth_oops_name);
+
+	return alioth_write_oops_path(path, buf, len);
 }
 
 /* Forward declaration: the paint helper is defined further down. */
@@ -1908,8 +1951,9 @@ static void alioth_dump_after_wait(void)
 	ret = alioth_write_oops(alioth_logbuf, len);
 
 	alioth_screen_fill(ret ? 0xffff0000 : 0xffffffff);
-	snprintf(line, sizeof(line), "%s minor=%u len=%u ret=%d",
-		 ret ? "write FAILED" : "log on disk", ret ? 0 : alioth_oops_minor,
+	snprintf(line, sizeof(line), "%s %s len=%u ret=%d",
+		 ret ? "write FAILED" : "log on disk",
+		 alioth_oops_name[0] ? alioth_oops_name : "(no oops)",
 		 (unsigned int)len, ret);
 	alioth_text(line, 0, 1, ret ? 0xffffffff : 0xff000000);
 	alioth_screen_flush();
