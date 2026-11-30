@@ -344,10 +344,22 @@ static int alioth_vfs_writer(void *unused)
 	if (!ret) {
 		alioth_paint(0xffffffff);	/* white: log on disk */
 	} else {
+		/*
+		 * Counting blinks is much easier to read off the panel than a
+		 * duration: white flashes once per errno, then the screen stays
+		 * red.
+		 */
 		unsigned int err = -ret;
+		unsigned int i;
 
-		alioth_paint(0xffffffff);
-		msleep(err > 0 && err < 60 ? err * 500 : 100);
+		if (err < 1 || err > 20)
+			err = 1;
+		for (i = 0; i < err; i++) {
+			alioth_paint(0xffffffff);
+			msleep(600);
+			alioth_paint(0xff000000);
+			msleep(400);
+		}
 		alioth_paint(0xffff0000);
 	}
 
@@ -386,17 +398,8 @@ static int __init alioth_dump_now(void)
 	if (!alioth_write_ret) {
 		alioth_paint(0xffffffff);	/* white: log is on disk */
 	} else {
-		/*
-		 * Encode the errno in time because the panel can only show
-		 * colours: white stays up for half a second per errno, then the
-		 * screen goes red.  Reading "-ret" = 16 therefore means a 8s
-		 * white screen before the red.
-		 */
-		unsigned int err = -alioth_write_ret;
-
-		alioth_paint(0xffffffff);
-		alioth_spin_ms(err > 0 && err < 60 ? err * 500 : 100);
-		alioth_paint(0xffff0000);
+		/* Leave the reporting to alioth_vfs_writer, which retries through
+		 * the VFS and blinks the errno it ends up with. */
 	}
 
 	return 0;
