@@ -299,32 +299,59 @@ late_initcall(alioth_paint_rootfs);
 
 /*
  * Second attempt: write through the VFS instead of buffer heads.  devtmpfs is
- * built in and auto-mounted, but that happens slightly after this initcall, so
- * mount it here first and tolerate "already mounted".
+ * mounted by kernel_init_freeable() slightly after the initcalls, so this must
+ * run from a thread that waits for /dev/block/sda15 to appear.
  */
 static int alioth_write_vfs(const char *buf, size_t len)
 {
 	struct file *f;
 	loff_t pos = 0;
 	ssize_t n;
-	int ret;
-
-	ret = ksys_mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
-	if (ret && ret != -EBUSY) {
-		pr_emerg("alioth-bootlog: devtmpfs mount failed: %d\n", ret);
-		return ret;
-	}
 
 	f = filp_open("/dev/block/sda15", O_WRONLY | O_LARGEFILE, 0);
-	if (IS_ERR(f)) {
-		pr_emerg("alioth-bootlog: open sda15 failed: %ld\n", PTR_ERR(f));
+	if (IS_ERR(f))
 		return PTR_ERR(f);
-	}
 
 	n = kernel_write(f, buf, len, &pos);
 	filp_close(f, NULL);
 
 	return n < 0 ? (int)n : 0;
+}
+
+/*
+ * Retry thread for the VFS path: devtmpfs is mounted after the initcalls, so
+ * wait a moment and then poll for the node.
+ */
+static int alioth_vfs_writer(void *unused)
+{
+	size_t len;
+	int ret = -ENOENT;
+	int i;
+
+	msleep(1500);
+
+	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	alioth_log_len = len;
+
+	for (i = 0; i < 20; i++) {
+		ret = alioth_write_vfs(alioth_logbuf, len);
+		if (!ret || ret != -ENOENT)
+			break;
+		msleep(250);
+	}
+
+	if (!ret) {
+		alioth_paint(0xffffffff);	/* white: log on disk */
+	} else {
+		unsigned int err = -ret;
+
+		alioth_paint(0xffffffff);
+		msleep(err > 0 && err < 60 ? err * 500 : 100);
+		alioth_paint(0xffff0000);
+	}
+
+	return 0;
 }
 
 /*
@@ -348,9 +375,12 @@ static int __init alioth_dump_now(void)
 
 	alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
 	if (alioth_write_ret) {
-		alioth_write_ret = alioth_write_vfs(alioth_logbuf, len);
-		if (!alioth_write_ret)
-			pr_emerg("alioth-bootlog: VFS path wrote the log\n");
+		/* Try again through the VFS once devtmpfs is up. */
+		struct task_struct *t = kthread_run(alioth_vfs_writer, NULL,
+						   "alioth-vfsw");
+
+		if (IS_ERR(t))
+			pr_emerg("alioth-bootlog: no vfs thread\n");
 	}
 
 	if (!alioth_write_ret) {
