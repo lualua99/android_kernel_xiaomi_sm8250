@@ -525,6 +525,27 @@ static void alioth_screen_show(int gate)
 }
 
 /*
+ * The page above is a snapshot taken from late_initcall.  UFS does its HCI
+ * reset, link startup and LUN scan from async_schedule(), i.e. after that
+ * point, so a page painted then shows "scsi host0: ufshcd" and nothing else.
+ * Repaint once that work has had time to run, so the page shows its outcome.
+ */
+#define ALIOTH_SCREEN_DELAY	45
+
+static int alioth_log_refresh(void *data)
+{
+	long gate = (long)data;
+	unsigned int i;
+
+	for (i = 0; i < ALIOTH_SCREEN_DELAY; i++)
+		msleep(1000);
+
+	alioth_screen_show((int)gate);
+
+	return 0;
+}
+
+/*
  * Gate 88: device-tree inspector.
  *
  * Neither a successful probe nor a deferred one prints anything (dev_err_probe
@@ -840,14 +861,20 @@ static void alioth_dep_fwnodes(struct device *dev, unsigned int *row)
  * error of each resource request.  Only failures are printed: a node whose
  * dependencies are all fine shows nothing, which keeps the page readable.
  */
-static bool alioth_sda15(void)
+static unsigned int alioth_path(const char *name)
 {
 	struct path path;
-	bool ok = !kern_path("/dev/sda15", 0, &path);
+	int ret = kern_path(name, 0, &path);
 
-	if (ok)
-		path_put(&path);
-	return ok;
+	if (ret)
+		return 0;
+	path_put(&path);
+	return 1;
+}
+
+static bool alioth_sda15(void)
+{
+	return alioth_path("/dev/sda15") || alioth_path("/dev/block/sda15");
 }
 
 static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
@@ -858,9 +885,10 @@ static void alioth_try_deps(struct platform_device *pdev, unsigned int *row)
 	const char *name;
 	struct phy *phy;
 
-	snprintf(line, sizeof(line), " drv=%s st=%d sda15=%s",
+	snprintf(line, sizeof(line), " drv=%s st=%d sda15=%s sysblk=%s",
 		 dev->driver ? dev->driver->name : "-",
-		 (int)dev->links.status, alioth_sda15() ? "yes" : "no");
+		 (int)dev->links.status, alioth_sda15() ? "yes" : "no",
+		 alioth_path("/sys/block/sda") ? "yes" : "no");
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
 
 	alioth_dep_reason(dev, row);
@@ -1289,8 +1317,18 @@ static int __init alioth_dump_now(void)
 		return 0;
 	}
 	if (alioth_probe_level >= ALIOTH_SCREEN_CARD) {
+		struct task_struct *t;
+
 		alioth_screen_mode = true;
 		alioth_screen_show(alioth_probe_level);
+
+		if (alioth_probe_level > ALIOTH_SCREEN_CARD) {
+			t = kthread_run(alioth_log_refresh,
+					(void *)(long)alioth_probe_level,
+					"alioth-log");
+			if (IS_ERR(t))
+				pr_emerg("alioth-bootlog: no log thread\n");
+		}
 		return 0;
 	}
 
