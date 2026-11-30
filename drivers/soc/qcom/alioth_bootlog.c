@@ -207,6 +207,7 @@ static size_t alioth_log_len;
  */
 #define ALIOTH_SCREEN_CARD	90
 #define ALIOTH_SCREEN_DT	88
+#define ALIOTH_SCREEN_DEVS	89
 #define ALIOTH_SCREEN_LAST	99
 #define ALIOTH_SCREEN_W		1080
 #define ALIOTH_SCREEN_H		2400
@@ -577,13 +578,24 @@ static void alioth_dt_supplies(struct device_node *np, unsigned int *row)
 static void alioth_dt_node(struct device_node *np, unsigned int *row)
 {
 	const char *compat = of_get_property(np, "compatible", NULL);
+	struct platform_device *pdev;
+	const char *drv = "-";
 	char line[ALIOTH_COLS + 1];
+
+	/* A node with a matching compatible can still have no platform device
+	 * (not populated) or no driver (not matched); say which. */
+	pdev = of_find_device_by_node(np);
+	if (pdev) {
+		if (pdev->dev.driver)
+			drv = pdev->dev.driver->name;
+		platform_device_put(pdev);
+	}
 
 	snprintf(line, sizeof(line), "%s", of_node_full_name(np));
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
-	snprintf(line, sizeof(line), "  st=%s drv=%s",
+	snprintf(line, sizeof(line), "  st=%s dev=%s drv=%s",
 		 of_device_is_available(np) ? "ok" : "disabled",
-		 alioth_drv_name(np));
+		 pdev ? "yes" : "no", drv);
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_FG);
 	snprintf(line, sizeof(line), "  compat=%s", compat ? compat : "-");
 	alioth_text(line, 0, (*row)++, ALIOTH_COLOR_DIM);
@@ -620,6 +632,52 @@ static void alioth_screen_dt(void)
 	alioth_screen_fill(ALIOTH_COLOR_BG);
 	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
 	alioth_dt_walk(of_root, &row);
+	alioth_screen_flush();
+}
+
+/*
+ * Gate 89: platform bus inventory.  Walks the bus instead of the tree, so
+ * "no such node", "node but no device" and "device but no driver" can be
+ * told apart.
+ */
+struct alioth_dev_scan {
+	unsigned int *row;
+};
+
+static int alioth_dev_show(struct device *dev, void *data)
+{
+	struct alioth_dev_scan *scan = data;
+	char line[ALIOTH_COLS + 1];
+	const char *name = dev_name(dev);
+
+	if (*scan->row >= ALIOTH_ROWS)
+		return 1;
+	if (!alioth_line_matches(name, strlen(name)))
+		return 0;
+
+	snprintf(line, sizeof(line), "%s", name);
+	alioth_text(line, 0, (*scan->row)++, ALIOTH_COLOR_FG);
+	snprintf(line, sizeof(line), "  drv=%s",
+		 dev->driver ? dev->driver->name : "-");
+	alioth_text(line, 0, (*scan->row)++, ALIOTH_COLOR_DIM);
+
+	return 0;
+}
+
+static void alioth_screen_devs(void)
+{
+	char header[ALIOTH_COLS + 1];
+	struct alioth_dev_scan scan;
+	unsigned int row = 1;
+
+	alioth_grep_init();
+	snprintf(header, sizeof(header), "devs %.20s",
+		 alioth_grep_active ? alioth_grep_keys : "(all)");
+
+	alioth_screen_fill(ALIOTH_COLOR_BG);
+	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
+	scan.row = &row;
+	bus_for_each_dev(&platform_bus_type, NULL, &scan, alioth_dev_show);
 	alioth_screen_flush();
 }
 
@@ -680,7 +738,8 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	/* In screen mode the log is already on the panel; repaint the tail so
 	 * the panic message itself is the last thing shown. */
 	if (alioth_screen_mode) {
-		if (alioth_probe_level != ALIOTH_SCREEN_DT)
+		if (alioth_probe_level != ALIOTH_SCREEN_DT &&
+		    alioth_probe_level != ALIOTH_SCREEN_DEVS)
 			alioth_screen_show(ALIOTH_SCREEN_LAST);
 		return;
 	}
@@ -856,6 +915,11 @@ static int __init alioth_dump_now(void)
 	if (alioth_probe_level == ALIOTH_SCREEN_DT) {
 		alioth_screen_mode = true;
 		alioth_screen_dt();
+		return 0;
+	}
+	if (alioth_probe_level == ALIOTH_SCREEN_DEVS) {
+		alioth_screen_mode = true;
+		alioth_screen_devs();
 		return 0;
 	}
 	if (alioth_probe_level >= ALIOTH_SCREEN_CARD) {
@@ -1072,6 +1136,8 @@ static int alioth_bootlog_thread(void *unused)
 	if (alioth_screen_mode) {
 		if (alioth_probe_level == ALIOTH_SCREEN_DT)
 			alioth_screen_dt();
+		else if (alioth_probe_level == ALIOTH_SCREEN_DEVS)
+			alioth_screen_devs();
 		else
 			alioth_screen_show(alioth_probe_level);
 		return 0;
