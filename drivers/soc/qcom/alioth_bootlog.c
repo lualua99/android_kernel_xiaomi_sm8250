@@ -29,6 +29,7 @@
 #include <linux/kernel.h>
 #include <linux/kmsg_dump.h>
 #include <linux/kthread.h>
+#include <linux/ktime.h>
 #include <linux/math64.h>
 #include <linux/memblock.h>
 #include <linux/processor.h>
@@ -529,6 +530,9 @@ static char alioth_bb_snap[ALIOTH_BB_BYTES];
 static size_t alioth_bb_snap_len;
 static u32 alioth_bb_snap_seq;
 static u32 alioth_bb_snap_stamp;
+/* How many times the diagnostic page has been painted in this boot: 1 means
+ * only late_initcall ran, 2 means the 40 s refresh got there too. */
+static unsigned int alioth_paint_count;
 
 /* Copy the previous boot's log out of DDR, before the writer touches it. */
 static void alioth_bb_take(void)
@@ -566,13 +570,16 @@ static int alioth_bb_thread(void *unused)
 
 		h->len = len;
 		h->seq = ++seq;
-		h->stamp = (u32)(jiffies / HZ);
+		/* Seconds since boot.  jiffies starts at INITIAL_JIFFIES (negative),
+		 * which printed as a huge number, so use the monotonic clock. */
+		h->stamp = (u32)ktime_get_seconds();
 		dsb(sy);
 		h->magic = ALIOTH_BB_MAGIC;
 		dsb(sy);
 
 		dcache_clean_inval_poc(start, start + ALIOTH_BB_HDR + len);
-		ssleep(1);
+		/* Fast enough to catch a boot that dies a couple of seconds in. */
+		msleep(200);
 	}
 
 	return 0;
@@ -609,6 +616,10 @@ static void alioth_bb_diag(void)
 
 	snprintf(line, sizeof(line), "live magic=%08x len=%u seq=%u t=%us",
 		 live->magic, live->len, live->seq, live->stamp);
+	alioth_text(line, 0, row++, ALIOTH_COLOR_FG);
+
+	snprintf(line, sizeof(line), "now=%us paint=%u", (unsigned int)ktime_get_seconds(),
+		 ++alioth_paint_count);
 	alioth_text(line, 0, row++, ALIOTH_COLOR_FG);
 
 	snprintf(line, sizeof(line), "reserved=%d snap_len=%u",
