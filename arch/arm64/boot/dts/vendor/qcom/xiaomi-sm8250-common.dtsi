@@ -81,8 +81,33 @@
 	};
 };
 
+/*
+ * The vendor gcc header numbers these clocks differently from the upstream
+ * gcc-sm8250 driver that now binds the node: vendor GCC_UFS_PHY_AXI_CLK is
+ * 167 and GCC_UFS_PHY_UNIPRO_CORE_CLK is 179, which upstream define as
+ * GCC_UFS_PHY_PHY_AUX_CLK_SRC and GCC_USB30_SEC_MASTER_CLK.  UFS was
+ * therefore enabling the second USB controller's master clock, whose branch
+ * never halts without that controller powered, and probe failed with
+ * -EBUSY.  Spell the upstream numbers out for the two UFS nodes.
+ */
+#define ALIOTH_GCC_UFS_PHY_AHB_CLK		161
+#define ALIOTH_GCC_UFS_PHY_AXI_CLK		162
+#define ALIOTH_GCC_UFS_PHY_ICE_CORE_CLK		164
+#define ALIOTH_GCC_UFS_PHY_PHY_AUX_CLK		166
+#define ALIOTH_GCC_UFS_PHY_RX_SYMBOL_0_CLK	168
+#define ALIOTH_GCC_UFS_PHY_RX_SYMBOL_1_CLK	169
+#define ALIOTH_GCC_UFS_PHY_TX_SYMBOL_0_CLK	170
+#define ALIOTH_GCC_UFS_PHY_UNIPRO_CORE_CLK	171
+
+/* UFS_PHY_GDSC, index into the gcc-sm8250 gdsc table */
+#define ALIOTH_GCC_UFS_PHY_GDSC			4
+
 &ufsphy_mem {
 	compatible = "qcom,sm8250-qmp-ufs-phy", "qcom,ufs-phy-qmp-v4";
+
+	clocks = <&clock_rpmh RPMH_CXO_CLK>,
+		 <&clock_gcc ALIOTH_GCC_UFS_PHY_PHY_AUX_CLK>;
+	power-domains = <&clock_gcc ALIOTH_GCC_UFS_PHY_GDSC>;
 
 	vdda-phy-supply = <&alioth_ufs_vdda_phy>;
 	vdda-phy-always-on;
@@ -94,6 +119,17 @@
 };
 
 &ufshc_mem {
+	clocks = <&clock_gcc ALIOTH_GCC_UFS_PHY_AXI_CLK>,
+		 <&clock_gcc GCC_AGGRE_UFS_PHY_AXI_CLK>,
+		 <&clock_gcc ALIOTH_GCC_UFS_PHY_AHB_CLK>,
+		 <&clock_gcc ALIOTH_GCC_UFS_PHY_UNIPRO_CORE_CLK>,
+		 <&clock_gcc ALIOTH_GCC_UFS_PHY_ICE_CORE_CLK>,
+		 <&clock_rpmh RPMH_CXO_CLK>,
+		 <&clock_gcc ALIOTH_GCC_UFS_PHY_TX_SYMBOL_0_CLK>,
+		 <&clock_gcc ALIOTH_GCC_UFS_PHY_RX_SYMBOL_0_CLK>,
+		 <&clock_gcc ALIOTH_GCC_UFS_PHY_RX_SYMBOL_1_CLK>;
+	power-domains = <&clock_gcc ALIOTH_GCC_UFS_PHY_GDSC>;
+
 	vdd-hba-supply = <&alioth_ufs_vccq>;
 	vdd-hba-fixed-regulator;
 	vcc-supply = <&alioth_ufs_vcc>;
