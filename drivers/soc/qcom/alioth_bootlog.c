@@ -2554,12 +2554,17 @@ static int alioth_loop_dump_thread(void *unused)
 	for (i = 0; i < ALIOTH_LOOP_DUMP_TIMES; i++) {
 		size_t len;
 
-		msleep(ALIOTH_LOOP_DUMP_SECS * 1000);
+		/* Busy-wait on CNTVCT rather than msleep(): on this port a thread
+		 * that sleeps never comes back (that is also why every thread-based
+		 * probe so far produced nothing), while the counter clearly runs. */
+		if (i)
+			alioth_spin_ms(ALIOTH_LOOP_DUMP_SECS * 1000);
 
 		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 		len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 		alioth_log_len = len;
 		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
+		pr_info("alioth: loop dump %d ret=%d\n", i, alioth_write_ret);
 	}
 
 	return 0;
