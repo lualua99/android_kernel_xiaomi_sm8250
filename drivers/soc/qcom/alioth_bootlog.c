@@ -771,6 +771,31 @@ static int alioth_bb_thread(void *unused)
 }
 
 /*
+ * Store one buffer (header + newest log) into the reserved DDR page.  Safe to
+ * call from the panic path: it only memcpy()s and cleans the cache, no
+ * kmsg_dump re-entrancy.  The next boot's alioth_bb_take() picks it up and
+ * gate 69 replays it on a (display-less) screen.
+ */
+static void alioth_bb_store(const char *buf, size_t len)
+{
+	unsigned long start = (unsigned long)__va(ALIOTH_BB_PHYS);
+	struct alioth_bb_hdr *h = (struct alioth_bb_hdr *)start;
+	char *text = (char *)start + ALIOTH_BB_HDR;
+
+	if (len > ALIOTH_BB_TEXT)
+		len = ALIOTH_BB_TEXT;
+
+	h->len = len;
+	h->seq++;
+	h->stamp = (u32)ktime_get_seconds();
+	memcpy(text, buf, len);
+	dsb(sy);
+	h->magic = ALIOTH_BB_MAGIC;
+	dsb(sy);
+	dcache_clean_inval_poc(start, start + ALIOTH_BB_HDR + len);
+}
+
+/*
  * Gate 60: what is actually in the reserved page.
  *
  * A replay that finds nothing cannot tell "the writer never ran" from "DDR did
@@ -1582,6 +1607,13 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
 {
 	size_t len;
+
+	/* Stash the panic in the DDR black box first: block storage is usually
+	 * not ready this early, but DDR survives a warm reboot and gate 69
+	 * replays it on the next (display-less) boot. */
+	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	alioth_bb_store(alioth_logbuf, len);
 
 	/* In screen mode the log is already on the panel; repaint the tail so
 	 * the panic message itself is the last thing shown. */
