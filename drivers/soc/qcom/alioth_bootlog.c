@@ -36,6 +36,7 @@
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/utsname.h>
 #include <linux/vmalloc.h>
 #include <linux/clk.h>
 #include <linux/namei.h>
@@ -334,6 +335,7 @@ static int alioth_late_loop(void *unused);
 static void alioth_clock_test(void);
 static void alioth_live_inline(void);
 static void alioth_dump_after_wait(void);
+static void alioth_arm_dump(void);
 
 /*
  * Fill part of the bootloader's splash buffer.  The display pipeline keeps
@@ -1863,6 +1865,7 @@ static int __init alioth_dump_now(void)
 	/* Gate 51 watches for a minute and then writes the log to sda15. */
 	if (alioth_probe_level == ALIOTH_DUMP_GATE) {
 		alioth_screen_mode = true;
+		alioth_arm_dump();
 		alioth_screen_show(ALIOTH_SCREEN_LAST);
 		alioth_dump_after_wait();
 		return 0;
@@ -2216,6 +2219,30 @@ static void alioth_dump_after_wait(void)
 	}
 
 	alioth_screen_flush();
+}
+
+/*
+ * Mark the dump partition before the long wait, so the three possible
+ * outcomes can be told apart offline:
+ *
+ *   the previous run's log is still there - this kernel never got to the gate;
+ *   only "dump armed ..." plus zeros      - the gate ran, then the kernel died
+ *                                           before the 60 s wait was over;
+ *   a full log                            - the dump itself worked.
+ *
+ * The arming write wipes the same 1 MiB window alioth_write_at() uses, so
+ * nothing from the previous run survives to be mistaken for this one.
+ */
+static void alioth_arm_dump(void)
+{
+	char msg[96];
+	int minor = alioth_find_partition("minidump");
+
+	if (minor < 0)
+		return;
+
+	snprintf(msg, sizeof(msg), "alioth: dump armed %s\n", utsname()->release);
+	alioth_write_at(MKDEV(8, minor), 0, msg, strlen(msg));
 }
 
 /*
