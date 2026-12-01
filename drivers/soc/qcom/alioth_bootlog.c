@@ -69,9 +69,11 @@
  * stale vendor (4.19 Android) content survives inside the readable window.
  */
 #define ALIOTH_OOPS_CLEAR	(1024 * 1024)
-/* The bootloader's cmdline hands the kernel block2mtd/mtdoops on sda15 and
- * mtdoops owns the first 2 MiB (record_size=2097152), clobbering offset 0
- * after us.  Put our dump past that so a clean, attributable log survives.
+/* The bootloader's cmdline hands the kernel block2mtd/mtdoops on sda15, and
+ * mtdoops fills all eight of its 2 MiB records, i.e. the whole 16 MiB
+ * partition.  There is no free corner there, so this offset only keeps the
+ * last-resort dump from landing on top of the record mtdoops is writing; the
+ * real target is the minidump partition.
  */
 #define ALIOTH_OOPS_OFFSET	(2 * 1024 * 1024)
 /* sda15 == /dev/block/by-name/oops on the vendor kernel; the 6.1 port looks
@@ -139,10 +141,9 @@ static unsigned int alioth_parts_seen;
 /*
  * Is this partition the log dump?
  *
- * The GPT route is a dead end here: UFS reports 4096-byte logical blocks, so a
- * 512-byte set_blocksize() fails and LBA 1 cannot be read as a header.  Use the
- * two facts we do have instead - the partition is 16 MiB, and it holds a text
- * kernel log - by counting printable bytes in its first 256 KiB.
+ * Used only as the last fallback for the old "oops" partition, whose size and
+ * contents are all we can go on: it holds a text kernel log, so count
+ * printable bytes over its first 256 KiB.
  */
 #define ALIOTH_SCAN_BYTES	(256 * 1024)
 #define ALIOTH_SCAN_TEXT_MIN	8192
@@ -158,7 +159,7 @@ static bool alioth_looks_like_log(struct block_device *bdev)
 		struct buffer_head *bh;
 		int c;
 
-		bh = __bread(bdev, i * (ALIOTH_BLOCK_SIZE >> 9), ALIOTH_BLOCK_SIZE);
+		bh = __bread(bdev, i, ALIOTH_BLOCK_SIZE);
 		if (!bh)
 			break;
 
@@ -178,8 +179,16 @@ static bool alioth_looks_like_log(struct block_device *bdev)
 	return false;
 }
 
-/* Write the log at a sector offset of a block device. */
-static int alioth_write_at(dev_t dev, sector_t start, const char *buf, size_t len)
+/*
+ * Write the log at a byte offset of a block device.
+ *
+ * The offset is in bytes on purpose: __getblk()/__bread() take a *block* number
+ * in units of the current blocksize (4096 here), not a 512-byte sector number.
+ * Passing a sector number put the 2 MiB "past mtdoops" write at byte 16 MiB -
+ * the very end of the 16 MiB partition - so the write errored out while the
+ * offset-0 writes of earlier builds worked.
+ */
+static int alioth_write_at(dev_t dev, loff_t start, const char *buf, size_t len)
 {
 	struct block_device *bdev;
 	sector_t nblocks, i;
@@ -202,9 +211,9 @@ static int alioth_write_at(dev_t dev, sector_t start, const char *buf, size_t le
 		size_t off = i * ALIOTH_BLOCK_SIZE;
 		size_t n = (off < len) ? min_t(size_t, ALIOTH_BLOCK_SIZE,
 					       len - off) : 0;
-		sector_t sector = start + i * (ALIOTH_BLOCK_SIZE >> 9);
+		sector_t block = (start + off) / ALIOTH_BLOCK_SIZE;
 
-		bh = __getblk(bdev, sector, ALIOTH_BLOCK_SIZE);
+		bh = __getblk(bdev, block, ALIOTH_BLOCK_SIZE);
 		if (!bh) {
 			ret = -ENOMEM;
 			break;
@@ -310,7 +319,7 @@ static int alioth_write_oops(const char *buf, size_t len)
 	if (by_oops) {
 		snprintf(alioth_oops_name, sizeof(alioth_oops_name), "%s",
 			 by_oops_name);
-		return alioth_write_at(by_oops, ALIOTH_OOPS_OFFSET >> 9, buf, len);
+		return alioth_write_at(by_oops, ALIOTH_OOPS_OFFSET, buf, len);
 	}
 
 	return -ENOENT;
