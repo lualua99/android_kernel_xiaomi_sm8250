@@ -179,6 +179,16 @@ build_target() {
     make "${opts[@]}" "${DEFCONFIG}"
     echo "[time] defconfig: $((SECONDS - t0))s"
 
+    # Kconfig drops a symbol whose dependencies cannot be met, without failing
+    # the build.  A kernel without DRM_MSM boots fine and looks like a driver
+    # bug instead ("mdss never probes"), so check the resolved config here.
+    grep -E "^CONFIG_(ARCH_QCOM|QCOM_OCMEM|QCOM_LLCC|DRM_MSM|DRM_MSM_DPU|DRM_MSM_DSI|DRM_MSM_DSI_7NM_PHY|DRM_PANEL_XIAOMI_K11A)=" \
+        "${out_dir}/.config" || true
+    if ! grep -q "^CONFIG_DRM_MSM=y" "${out_dir}/.config"; then
+        echo "[-] ${os_type}: CONFIG_DRM_MSM=y was dropped by Kconfig"
+        exit 1
+    fi
+
     t0=$SECONDS
     make "${opts[@]}" Image 2>&1 | tee "${out_dir}/build.log"
     echo "[time] Image: $((SECONDS - t0))s"
