@@ -260,7 +260,6 @@ static const struct drm_display_mode k11a_panel_mode = {
 static int k11a_panel_get_modes(struct drm_panel *panel,
 				struct drm_connector *connector)
 {
-	struct k11a_panel *ctx = to_k11a_panel(panel);
 	struct drm_display_mode *mode;
 
 	mode = drm_mode_duplicate(connector->dev, &k11a_panel_mode);
