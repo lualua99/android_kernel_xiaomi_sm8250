@@ -1,7 +1,7 @@
 #include <dt-bindings/clock/qcom,aop-qmp.h>
 #include <dt-bindings/clock/qcom,camcc-kona.h>
 #include <dt-bindings/clock/qcom,cpucc-kona.h>
-#include <dt-bindings/clock/qcom,dispcc-kona.h>
+#include <dt-bindings/clock/qcom,dispcc-sm8250.h>
 #include <dt-bindings/clock/qcom,gcc-kona.h>
 #include <dt-bindings/clock/qcom,gpucc-kona.h>
 #include <dt-bindings/clock/qcom,npucc-kona.h>
@@ -2536,14 +2536,23 @@
 	};
 
 	clock_dispcc: qcom,dispcc@af00000 {
-		compatible = "qcom,dispcc-sm8250", "qcom,kona-dispcc", "syscon";
-		reg = <0xaf00000 0x20000>;
+		compatible = "qcom,sm8250-dispcc";
+		reg = <0xaf00000 0x10000>;
 		reg-names = "cc_base";
-		vdd_mm-supply = <&VDD_MMCX_LEVEL>;
-		clock-names = "cfg_ahb_clk";
-		clocks = <&clock_gcc GCC_DISP_AHB_CLK>;
+		/* the upstream dispcc-sm8250 driver's hard requirements */
+		clocks = <&clock_rpmh RPMH_CXO_CLK>,
+			<&dsi0_phy 0>,
+			<&dsi0_phy 1>,
+			<&dsi1_phy 0>,
+			<&dsi1_phy 1>;
+		clock-names = "bi_tcxo",
+			"dsi0_phy_pll_out_byteclk",
+			"dsi0_phy_pll_out_dsiclk",
+			"dsi1_phy_pll_out_byteclk",
+			"dsi1_phy_pll_out_dsiclk";
 		#clock-cells = <1>;
 		#reset-cells = <1>;
+		#power-domain-cells = <1>;
 	};
 
 	clock_gpucc: qcom,gpucc@3d90000 {
@@ -5246,6 +5255,7 @@
 #include "kona-coresight.dtsi"
 #include "kona-sde.dtsi"
 #include "kona-sde-pll.dtsi"
+#include "kona-display.dtsi"
 #include "msm-rdbg.dtsi"
 
 #include "kona-pm.dtsi"

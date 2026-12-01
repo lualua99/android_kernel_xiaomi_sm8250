@@ -1,0 +1,274 @@
+/*
+ * SM8250 (kona) display: upstream msm/dpu1 bindings ported onto the vendor DT.
+ *
+ * The vendor tree ships its downstream SDE stack (qcom,sde-kms, kona-sde*.dtsi)
+ * which has no driver in this 6.1 tree. This file instead describes mdss/dpu/
+ * dsi/dsi-phy using the upstream bindings understood by drivers/gpu/drm/msm.
+ *
+ * Adaptations versus arch/arm64/boot/dts/qcom/sm8250.dtsi:
+ *   - &soc is 1-cell addressed here, so every reg/address is folded to 1 cell.
+ *   - interconnects are dropped (no upstream ICC provider in this DT).
+ *   - rpmhpd power-domains and their required-opps are dropped (no rpmhpd node).
+ *   - clocks use the upstream dispcc IDs (qcom,dispcc-sm8250.h, included by
+ *     kona.dtsi) and the upstream gcc display IDs (literals: the vendor
+ *     gcc-kona.h is off by one in this range).
+ */
+
+&soc {
+	mdss: mdss@ae00000 {
+		compatible = "qcom,sm8250-mdss";
+		reg = <0x0ae00000 0x1000>;
+		reg-names = "mdss";
+
+		power-domains = <&clock_dispcc MDSS_GDSC>;
+
+		clocks = <&clock_dispcc DISP_CC_MDSS_AHB_CLK>,
+			 <&clock_gcc 24>,	/* GCC_DISP_HF_AXI_CLK */
+			 <&clock_gcc 25>,	/* GCC_DISP_SF_AXI_CLK */
+			 <&clock_dispcc DISP_CC_MDSS_MDP_CLK>;
+		clock-names = "iface", "bus", "nrt_bus", "core";
+
+		interrupts = <GIC_SPI 83 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		iommus = <&apps_smmu 0x820 0x402>;
+
+		status = "okay";
+
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		mdss_dpu: display-controller@ae01000 {
+			compatible = "qcom,sm8250-dpu";
+			reg = <0x0ae01000 0x8f000>,
+			      <0x0aeb0000 0x2008>;
+			reg-names = "mdp", "vbif";
+
+			clocks = <&clock_dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&clock_gcc 24>,	/* GCC_DISP_HF_AXI_CLK */
+				 <&clock_dispcc DISP_CC_MDSS_MDP_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_VSYNC_CLK>;
+			clock-names = "iface", "bus", "core", "vsync";
+
+			assigned-clocks = <&clock_dispcc DISP_CC_MDSS_VSYNC_CLK>;
+			assigned-clock-rates = <19200000>;
+
+			interrupt-parent = <&mdss>;
+			interrupts = <0>;
+
+			operating-points-v2 = <&mdp_opp_table>;
+
+			status = "okay";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					dpu_intf1_out: endpoint {
+						remote-endpoint = <&dsi0_in>;
+					};
+				};
+			};
+
+			mdp_opp_table: opp-table {
+				compatible = "operating-points-v2";
+
+				opp-200000000 {
+					opp-hz = /bits/ 64 <200000000>;
+				};
+
+				opp-300000000 {
+					opp-hz = /bits/ 64 <300000000>;
+				};
+
+				opp-345000000 {
+					opp-hz = /bits/ 64 <345000000>;
+				};
+
+				opp-460000000 {
+					opp-hz = /bits/ 64 <460000000>;
+				};
+			};
+		};
+
+		dsi0: dsi@ae94000 {
+			compatible = "qcom,mdss-dsi-ctrl";
+			reg = <0x0ae94000 0x400>;
+			reg-names = "dsi_ctrl";
+
+			/* alioth MIPI 1.2 V rail (as used by the vendor SDE nodes) */
+			vdda-supply = <&pm8150_l9>;
+
+			interrupt-parent = <&mdss>;
+			interrupts = <4>;
+
+			clocks = <&clock_dispcc DISP_CC_MDSS_BYTE0_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_PCLK0_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_ESC0_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&clock_gcc 24>;	/* GCC_DISP_HF_AXI_CLK */
+			clock-names = "byte", "byte_intf", "pixel", "core",
+				      "iface", "bus";
+
+			assigned-clocks = <&clock_dispcc DISP_CC_MDSS_BYTE0_CLK_SRC>,
+					  <&clock_dispcc DISP_CC_MDSS_PCLK0_CLK_SRC>;
+			assigned-clock-parents = <&dsi0_phy 0>, <&dsi0_phy 1>;
+
+			operating-points-v2 = <&dsi_opp_table>;
+
+			phys = <&dsi0_phy>;
+			phy-names = "dsi";
+
+			status = "okay";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					dsi0_in: endpoint {
+						remote-endpoint = <&dpu_intf1_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					dsi0_out: endpoint {
+					};
+				};
+			};
+
+			dsi_opp_table: opp-table {
+				compatible = "operating-points-v2";
+
+				opp-187500000 {
+					opp-hz = /bits/ 64 <187500000>;
+				};
+
+				opp-300000000 {
+					opp-hz = /bits/ 64 <300000000>;
+				};
+
+				opp-358000000 {
+					opp-hz = /bits/ 64 <358000000>;
+				};
+			};
+		};
+
+		dsi0_phy: dsi-phy@ae94400 {
+			compatible = "qcom,dsi-phy-7nm";
+			reg = <0x0ae94400 0x200>,
+			      <0x0ae94600 0x280>,
+			      <0x0ae94900 0x260>;
+			reg-names = "dsi_phy", "dsi_phy_lane", "dsi_pll";
+
+			/* alioth MIPI 0.88 V rail (as used by the vendor SDE nodes) */
+			vdds-supply = <&pm8150_l5>;
+
+			#clock-cells = <1>;
+			#phy-cells = <0>;
+
+			clocks = <&clock_dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&clock_rpmh RPMH_CXO_CLK>;
+			clock-names = "iface", "ref";
+
+			status = "okay";
+		};
+
+		dsi1: dsi@ae96000 {
+			compatible = "qcom,mdss-dsi-ctrl";
+			reg = <0x0ae96000 0x400>;
+			reg-names = "dsi_ctrl";
+
+			interrupt-parent = <&mdss>;
+			interrupts = <5>;
+
+			clocks = <&clock_dispcc DISP_CC_MDSS_BYTE1_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_BYTE1_INTF_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_PCLK1_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_ESC1_CLK>,
+				 <&clock_dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&clock_gcc 24>;	/* GCC_DISP_HF_AXI_CLK */
+			clock-names = "byte", "byte_intf", "pixel", "core",
+				      "iface", "bus";
+
+			assigned-clocks = <&clock_dispcc DISP_CC_MDSS_BYTE1_CLK_SRC>,
+					  <&clock_dispcc DISP_CC_MDSS_PCLK1_CLK_SRC>;
+			assigned-clock-parents = <&dsi1_phy 0>, <&dsi1_phy 1>;
+
+			operating-points-v2 = <&dsi_opp_table>;
+
+			phys = <&dsi1_phy>;
+			phy-names = "dsi";
+
+			status = "disabled";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					dsi1_in: endpoint {
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					dsi1_out: endpoint {
+					};
+				};
+			};
+		};
+
+		dsi1_phy: dsi-phy@ae96400 {
+			compatible = "qcom,dsi-phy-7nm";
+			reg = <0x0ae96400 0x200>,
+			      <0x0ae96600 0x280>,
+			      <0x0ae96900 0x260>;
+			reg-names = "dsi_phy", "dsi_phy_lane", "dsi_pll";
+
+			#clock-cells = <1>;
+			#phy-cells = <0>;
+
+			clocks = <&clock_dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&clock_rpmh RPMH_CXO_CLK>;
+			clock-names = "iface", "ref";
+
+			status = "disabled";
+		};
+	};
+};
+
+/* The downstream SDE nodes are dead weight now; keep them out of the picture. */
+&mdss_mdp {
+	status = "disabled";
+};
+
+&mdss_dsi0 {
+	status = "disabled";
+};
+
+&mdss_dsi1 {
+	status = "disabled";
+};
+
+&mdss_dsi_phy0 {
+	status = "disabled";
+};
+
+&mdss_dsi_phy1 {
+	status = "disabled";
+};
