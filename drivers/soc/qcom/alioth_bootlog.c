@@ -2132,6 +2132,57 @@ void alioth_probe_paint_reset(void)
  */
 #define ALIOTH_DUMP_SECS	60
 
+/*
+ * Whether the display stack ever got as far as binding is not visible in the
+ * log: a driver that probes successfully prints nothing, and the deferred ones
+ * only print on their *first* attempt, long before the retries that
+ * deferred_probe_initcall() runs.  So ask the driver core directly and put the
+ * answer in the dump.
+ *
+ * dev->links.status is the driver core's own verdict:
+ *   0 no driver, 1 probing, 2 driver bound, 3 unbinding.
+ */
+static const char *const alioth_probe_paths[] = {
+	"/firmware/scm",
+	"/soc/apps-smmu@15000000",
+	"/soc/qcom,dispcc@af00000",
+	"/soc/mdss@ae00000",
+	"/soc/mdss@ae00000/display-controller@ae01000",
+	"/soc/mdss@ae00000/dsi@ae94000",
+	"/soc/mdss@ae00000/dsi-phy@ae94400",
+	"/soc/mdss@ae00000/dsi@ae94000/panel@0",
+};
+
+static void alioth_probe_state(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(alioth_probe_paths); i++) {
+		const char *path = alioth_probe_paths[i];
+		struct platform_device *pdev;
+		struct device_node *np;
+		struct device *dev;
+
+		np = of_find_node_by_path(path);
+		if (!np) {
+			pr_info("alioth-probe: %s: no node\n", path);
+			continue;
+		}
+
+		pdev = of_find_device_by_node(np);
+		of_node_put(np);
+		if (!pdev) {
+			pr_info("alioth-probe: %s: no device\n", path);
+			continue;
+		}
+
+		dev = &pdev->dev;
+		pr_info("alioth-probe: %s: %s status=%d\n", path,
+			dev->driver ? dev->driver->name : "(unbound)",
+			dev->links.status);
+	}
+}
+
 static void alioth_dump_after_wait(void)
 {
 	char line[ALIOTH_COLS + 1];
@@ -2143,6 +2194,8 @@ static void alioth_dump_after_wait(void)
 		alioth_spin_ms(1000);
 		alioth_screen_show(ALIOTH_SCREEN_LAST);
 	}
+
+	alioth_probe_state();
 
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
