@@ -61,6 +61,10 @@
 #define ALIOTH_LOG_MAX		(2 * 1024 * 1024)
 #define ALIOTH_BLOCK_SIZE	4096
 #define ALIOTH_OOPS_BYTES	(16 * 1024 * 1024)
+/* by-name "minidump": mtdoops/block2mtd own sda15 and clobber our dump, but
+ * nothing writes minidump, so a panic log survives there for offline read.
+ */
+#define ALIOTH_DUMP_BYTES	(96 * 1024 * 1024)
 /* Zero at least this much of the partition before writing a fresh dump, so no
  * stale vendor (4.19 Android) content survives inside the readable window.
  */
@@ -230,7 +234,17 @@ static int alioth_write_oops(const char *buf, size_t len)
 		bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
 		if (IS_ERR(bdev))
 			continue;
-		/* Only partitions, and only one of exactly 16 MiB. */
+		/* Prefer the 96 MiB minidump partition: nothing (least of all
+		 * mtdoops/block2mtd, which own sda15) writes it, so the dump
+		 * survives a panic/reboot and can be read back offline. */
+		if (bdev_is_partition(bdev) &&
+		    bdev_nr_bytes(bdev) == ALIOTH_DUMP_BYTES) {
+			blkdev_put(bdev, FMODE_READ);
+			snprintf(alioth_oops_name, sizeof(alioth_oops_name),
+				 "8:%d", minor);
+			return alioth_write_at(dev, 0, buf, len);
+		}
+		/* Fallback: the old 16 MiB oops partition. */
 		if (!bdev_is_partition(bdev) ||
 		    bdev_nr_bytes(bdev) != ALIOTH_OOPS_BYTES) {
 			blkdev_put(bdev, FMODE_READ);
