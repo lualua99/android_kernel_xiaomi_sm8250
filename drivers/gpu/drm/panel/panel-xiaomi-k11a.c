@@ -52,6 +52,9 @@ static inline struct k11a_panel *to_k11a_panel(struct drm_panel *panel)
 static void k11a_panel_reset(struct k11a_panel *ctx)
 {
 	/* vendor qcom,mdss-dsi-reset-sequence = <0 12>, <1 10> */
+	if (!ctx->reset_gpio)
+		return;
+
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(12000, 13000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -216,7 +219,8 @@ static int k11a_panel_prepare(struct drm_panel *panel)
 	ret = k11a_panel_on(ctx);
 	if (ret < 0) {
 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
-		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+		if (ctx->reset_gpio)
+			gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 		return ret;
 	}
@@ -335,9 +339,21 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio)) {
 		ret = PTR_ERR(ctx->reset_gpio);
-		if (ret == -EPROBE_DEFER)
-			pr_info("k11a: reset gpio deferred\n");
-		return dev_err_probe(dev, ret, "Failed to get reset-gpios\n");
+
+		/*
+		 * The TLMM never probes on this board (pinctrl-sm8250 wants three
+		 * named tiles the vendor DTB does not describe), so the reset line
+		 * cannot be claimed.  The panel is already initialised and showing
+		 * the bootloader splash, so carry on without reset control instead
+		 * of blocking the whole display chain on the pinctrl driver.
+		 */
+		if (ret == -EPROBE_DEFER || ret == -ENOENT) {
+			pr_info("k11a: no reset gpio (%d), continuing without it\n",
+				ret);
+			ctx->reset_gpio = NULL;
+		} else {
+			return dev_err_probe(dev, ret, "Failed to get reset-gpios\n");
+		}
 	}
 
 	pr_info("k11a: supplies and reset gpio ok\n");

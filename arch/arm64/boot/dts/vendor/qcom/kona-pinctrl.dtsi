@@ -1,19 +1,16 @@
 &soc {
-	tlmm: pinctrl@f100000 {
+	tlmm: pinctrl@f000000 {
 		compatible = "qcom,sm8250-pinctrl", "qcom,kona-pinctrl";
 		/*
-		 * The 6.1 pinctrl-sm8250 driver takes three named tiles, not the
-		 * single 16 MiB region the vendor DTB declares; with one unnamed
-		 * region platform_get_resource_byname("west") returns NULL and the
-		 * probe dies with "invalid resource" (-EINVAL), which left every
-		 * consumer of a GPIO - the panel's reset line included - waiting
-		 * forever.  Same layout as upstream sm8250.dtsi, folded to the
-		 * 1-cell addressing this /soc uses.
+		 * Left as the vendor DTB declares it: one 16 MiB region.  The 6.1
+		 * pinctrl-sm8250 wants three named tiles ("west"/"south"/"north"),
+		 * so its probe fails with "invalid resource" and no GPIO consumer
+		 * can get a line - but switching the node to the upstream tile
+		 * layout made the kernel vanish at ~0.7 s on this board (no dump,
+		 * no panic), so the panel driver is instead built to work without
+		 * its reset GPIO for now.  Revisit together with the SPMI/PDC work.
 		 */
-		reg = <0x0f100000 0x300000>,
-		      <0x0f500000 0x300000>,
-		      <0x0f900000 0x300000>;
-		reg-names = "west", "south", "north";
+		reg = <0x0F000000 0x1000000>;
 		interrupts = <GIC_SPI 208 IRQ_TYPE_LEVEL_HIGH>;
 		gpio-controller;
 		#gpio-cells = <2>;
