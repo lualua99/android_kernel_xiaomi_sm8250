@@ -208,7 +208,15 @@
 
 				vddio-supply = <&panel_vddio>;
 				vci-supply = <&panel_vci>;
-				reset-gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+				/*
+				 * No reset-gpios: the reference alone makes fw_devlink
+				 * order the whole panel device after the pinctrl device,
+				 * and TLMM never probes here, so the panel would defer
+				 * before its probe is ever called (the driver cannot opt
+				 * out of that).  The bootloader has already reset and
+				 * initialised the panel, which is why it is showing the
+				 * splash, so bring-up continues without driving reset.
+				 */
 
 				port {
 					panel_in: endpoint {
