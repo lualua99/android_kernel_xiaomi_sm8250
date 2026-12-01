@@ -65,6 +65,11 @@
  * stale vendor (4.19 Android) content survives inside the readable window.
  */
 #define ALIOTH_OOPS_CLEAR	(1024 * 1024)
+/* The bootloader's cmdline hands the kernel block2mtd/mtdoops on sda15 and
+ * mtdoops owns the first 2 MiB (record_size=2097152), clobbering offset 0
+ * after us.  Put our dump past that so a clean, attributable log survives.
+ */
+#define ALIOTH_OOPS_OFFSET	(2 * 1024 * 1024)
 /* sda15 == /dev/block/by-name/oops on the vendor kernel; the 6.1 port looks
  * the partition up by PARTNAME instead, because the disk letter is not stable.
  */
@@ -240,7 +245,7 @@ static int alioth_write_oops(const char *buf, size_t len)
 		blkdev_put(bdev, FMODE_READ);
 
 		snprintf(alioth_oops_name, sizeof(alioth_oops_name), "8:%d", minor);
-		return alioth_write_at(dev, 0, buf, len);
+		return alioth_write_at(dev, ALIOTH_OOPS_OFFSET >> 9, buf, len);
 	}
 
 	return ret;
