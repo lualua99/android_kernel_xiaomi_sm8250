@@ -61,6 +61,10 @@
 #define ALIOTH_LOG_MAX		(2 * 1024 * 1024)
 #define ALIOTH_BLOCK_SIZE	4096
 #define ALIOTH_OOPS_BYTES	(16 * 1024 * 1024)
+/* Zero at least this much of the partition before writing a fresh dump, so no
+ * stale vendor (4.19 Android) content survives inside the readable window.
+ */
+#define ALIOTH_OOPS_CLEAR	(1024 * 1024)
 /* sda15 == /dev/block/by-name/oops on the vendor kernel; the 6.1 port looks
  * the partition up by PARTNAME instead, because the disk letter is not stable.
  */
@@ -170,6 +174,7 @@ static int alioth_write_at(dev_t dev, sector_t start, const char *buf, size_t le
 {
 	struct block_device *bdev;
 	sector_t nblocks, i;
+	size_t total;
 	int ret = 0;
 
 	bdev = blkdev_get_by_dev(dev, FMODE_WRITE | FMODE_READ, NULL);
@@ -178,11 +183,16 @@ static int alioth_write_at(dev_t dev, sector_t start, const char *buf, size_t le
 
 	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
 
-	nblocks = DIV_ROUND_UP(len, ALIOTH_BLOCK_SIZE);
+	/* Clear first, then write: wipe at least ALIOTH_OOPS_CLEAR bytes so the
+	 * blocks past the log are zeroed and no stale vendor (4.19 Android)
+	 * content remains inside the readable window. */
+	total = len > ALIOTH_OOPS_CLEAR ? len : ALIOTH_OOPS_CLEAR;
+	nblocks = DIV_ROUND_UP(total, ALIOTH_BLOCK_SIZE);
 	for (i = 0; i < nblocks; i++) {
 		struct buffer_head *bh;
 		size_t off = i * ALIOTH_BLOCK_SIZE;
-		size_t n = min_t(size_t, ALIOTH_BLOCK_SIZE, len - off);
+		size_t n = (off < len) ? min_t(size_t, ALIOTH_BLOCK_SIZE,
+					       len - off) : 0;
 		sector_t sector = start + i * (ALIOTH_BLOCK_SIZE >> 9);
 
 		bh = __getblk(bdev, sector, ALIOTH_BLOCK_SIZE);
@@ -191,7 +201,8 @@ static int alioth_write_at(dev_t dev, sector_t start, const char *buf, size_t le
 			break;
 		}
 		memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
-		memcpy(bh->b_data, buf + off, n);
+		if (n)
+			memcpy(bh->b_data, buf + off, n);
 		mark_buffer_dirty(bh);
 		sync_dirty_buffer(bh);
 		if (buffer_write_io_error(bh))
