@@ -41,6 +41,7 @@
 #include <linux/clk.h>
 #include <linux/namei.h>
 #include <linux/of.h>
+#include <linux/of_fdt.h>
 #include <linux/of_platform.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
@@ -765,8 +766,8 @@ static void alioth_block_map(void)
  * seconds leaves the last log before the hang on disk instead.
  */
 #define ALIOTH_LOOP_DUMP_GATE	49
-#define ALIOTH_LOOP_DUMP_SECS	3
-#define ALIOTH_LOOP_DUMP_TIMES	20
+#define ALIOTH_LOOP_DUMP_SECS	1
+#define ALIOTH_LOOP_DUMP_TIMES	30
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -2588,6 +2589,29 @@ static int alioth_bootlog_thread(void *unused)
 	return 0;
 }
 
+/*
+ * Which DT did this boot actually use?
+ *
+ * DT-only iterations do not change the kernel version string, and a dump left
+ * over from the previous run has already been mistaken for a fresh one twice.
+ * Stamp every dump with a checksum of the FDT the kernel booted with, so a
+ * dump can be tied to the exact DT that produced it.
+ */
+static u32 alioth_dtb_stamp(void)
+{
+	const u8 *p = (const u8 *)initial_boot_params;
+	u32 total, sum = 0, i;
+
+	if (!p || be32_to_cpup((const __be32 *)p) != 0xd00dfeed)
+		return 0;
+
+	total = be32_to_cpup((const __be32 *)(p + 4));
+	for (i = 0; i < total; i++)
+		sum = sum * 31 + p[i];
+
+	return sum;
+}
+
 static int alioth_loop_dump_thread(void *unused)
 {
 	int i;
@@ -2602,12 +2626,12 @@ static int alioth_loop_dump_thread(void *unused)
 			alioth_spin_ms(ALIOTH_LOOP_DUMP_SECS * 1000);
 
 		alioth_probe_state();
+		pr_info("alioth: dump %d dtb=%08x\n", i, alioth_dtb_stamp());
 
 		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 		len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 		alioth_log_len = len;
 		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
-		pr_info("alioth: loop dump %d ret=%d\n", i, alioth_write_ret);
 	}
 
 	return 0;
