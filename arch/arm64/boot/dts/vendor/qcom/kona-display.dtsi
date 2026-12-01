@@ -54,7 +54,15 @@
 		interrupt-controller;
 		#interrupt-cells = <1>;
 
-		iommus = <&apps_smmu 0x820 0x402>;
+		/*
+		 * No iommus here on purpose.  apps_smmu never probes on this board
+		 * (arm-smmu-qcom waits for a qcom_scm the vendor DTB cannot provide,
+		 * and enabling one resets the device), and fw_devlink turns that
+		 * into a permanent -EPROBE_DEFER for every consumer - mdss would
+		 * never probe, so neither would the DPU, the DSI host or the panel.
+		 * msm_kms_init_aspace() falls back to physical contiguous scanout
+		 * when no IOMMU is attached, which is what this port uses.
+		 */
 
 		status = "okay";
 

@@ -2195,6 +2195,12 @@ static void alioth_probe_state(void)
 		pr_info("alioth-probe: %s: %s status=%d\n", path,
 			dev->driver ? dev->driver->name : "(unbound)",
 			dev->links.status);
+
+		/* Why a device is still unbound is only recorded while it is on
+		 * the deferred list, so print the driver core's own reason. */
+		if (!dev->driver && dev->p && dev->p->deferred_probe_reason)
+			pr_info("alioth-probe: %s: deferred: %s\n", path,
+				dev->p->deferred_probe_reason);
 	}
 }
 
@@ -2559,6 +2565,8 @@ static int alioth_loop_dump_thread(void *unused)
 		 * probe so far produced nothing), while the counter clearly runs. */
 		if (i)
 			alioth_spin_ms(ALIOTH_LOOP_DUMP_SECS * 1000);
+
+		alioth_probe_state();
 
 		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 		len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
