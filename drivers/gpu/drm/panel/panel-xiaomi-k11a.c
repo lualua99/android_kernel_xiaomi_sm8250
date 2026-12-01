@@ -318,6 +318,8 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	if (!ctx)
 		return -ENOMEM;
 
+	pr_info("k11a: probe start\n");
+
 	ctx->supplies[0].supply = "vddio";
 	ctx->supplies[1].supply = "vci";
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies),
@@ -337,6 +339,8 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 			pr_info("k11a: reset gpio deferred\n");
 		return dev_err_probe(dev, ret, "Failed to get reset-gpios\n");
 	}
+
+	pr_info("k11a: supplies and reset gpio ok\n");
 
 	/* DSC high level config; msm fills the rate-control tables. */
 	ctx->dsc.dsc_version_major = 1;
@@ -372,6 +376,7 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	}
 
 	drm_panel_add(&ctx->panel);
+	pr_info("k11a: panel registered, attaching to dsi host\n");
 
 	ret = mipi_dsi_attach(dsi);
 	if (ret < 0) {
@@ -381,6 +386,8 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 		drm_panel_remove(&ctx->panel);
 		return ret;
 	}
+
+	pr_info("k11a: probe done\n");
 
 	return 0;
 }

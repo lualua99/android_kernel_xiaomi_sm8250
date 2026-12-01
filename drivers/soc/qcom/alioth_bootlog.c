@@ -2621,9 +2621,11 @@ static int alioth_loop_dump_thread(void *unused)
 
 		/* Busy-wait on CNTVCT rather than msleep(): on this port a thread
 		 * that sleeps never comes back (that is also why every thread-based
-		 * probe so far produced nothing), while the counter clearly runs. */
+		 * probe so far produced nothing), while the counter clearly runs.
+		 * The first rounds are 200 ms apart: the crash being chased lands
+		 * between UFS coming up (~0.7 s) and the first one-second tick. */
 		if (i)
-			alioth_spin_ms(ALIOTH_LOOP_DUMP_SECS * 1000);
+			alioth_spin_ms(i < 20 ? 200 : 1000);
 
 		alioth_probe_state();
 		pr_info("alioth: dump %d dtb=%08x\n", i, alioth_dtb_stamp());
