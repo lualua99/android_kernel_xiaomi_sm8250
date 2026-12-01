@@ -1741,6 +1741,14 @@ static int __init alioth_dump_now(void)
 {
 	size_t len;
 
+	/* Gate 0 (or a missing gate) keeps the probe completely out of the way:
+	 * no splash painting and no oops write, so the display driver owns the
+	 * panel and its framebuffer alone.  This is both the "clean boot" control
+	 * and the default for delivered images (the probe must opt in).
+	 */
+	if (alioth_probe_level <= 0)
+		return 0;
+
 	/* Gate 50 prints every block device that exists. */
 	if (alioth_probe_level == ALIOTH_BLOCK_GATE) {
 		alioth_screen_mode = true;
