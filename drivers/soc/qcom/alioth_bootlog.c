@@ -755,6 +755,18 @@ static void alioth_block_map(void)
 #define ALIOTH_INLINE_GATE	52
 #define ALIOTH_DUMP_GATE	51
 #define ALIOTH_BLOCK_GATE	50
+/*
+ * Gate 49: dump from a thread, over and over.
+ *
+ * Every other dump runs on the boot thread and therefore cannot record a boot
+ * that hangs inside a probe: with the SMMU finally bound, the kernel stopped
+ * reaching late_initcall at all and the partition kept an older build's log.
+ * A kthread on another CPU that keeps writing the current log every few
+ * seconds leaves the last log before the hang on disk instead.
+ */
+#define ALIOTH_LOOP_DUMP_GATE	49
+#define ALIOTH_LOOP_DUMP_SECS	3
+#define ALIOTH_LOOP_DUMP_TIMES	20
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -2535,6 +2547,24 @@ static int alioth_bootlog_thread(void *unused)
 	return 0;
 }
 
+static int alioth_loop_dump_thread(void *unused)
+{
+	int i;
+
+	for (i = 0; i < ALIOTH_LOOP_DUMP_TIMES; i++) {
+		size_t len;
+
+		msleep(ALIOTH_LOOP_DUMP_SECS * 1000);
+
+		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+		len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+		alioth_log_len = len;
+		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
+	}
+
+	return 0;
+}
+
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
@@ -2555,6 +2585,13 @@ static int __init alioth_bootlog_init(void)
 	task = kthread_run(alioth_bb_thread, NULL, "alioth-bb");
 	if (IS_ERR(task))
 		pr_emerg("alioth-bootlog: no black box thread\n");
+
+	if (alioth_probe_level == ALIOTH_LOOP_DUMP_GATE) {
+		task = kthread_run(alioth_loop_dump_thread, NULL, "alioth-logw");
+		if (IS_ERR(task))
+			pr_emerg("alioth-bootlog: no loop dump thread\n");
+		return 0;
+	}
 
 	task = kthread_run(alioth_bootlog_thread, NULL, "alioth-bootlog");
 	if (IS_ERR(task)) {
