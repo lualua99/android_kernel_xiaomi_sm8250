@@ -39,7 +39,6 @@
 #include <linux/utsname.h>
 #include <linux/vmalloc.h>
 #include <linux/clk.h>
-#include <drm/drm_mipi_dsi.h>
 #include <linux/namei.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -2169,6 +2168,17 @@ static const char *const alioth_probe_paths[] = {
 	"/soc/mdss@ae00000/dsi@ae94000/panel@0",
 };
 
+static int alioth_take_child(struct device *dev, void *data)
+{
+	struct device **out = data;
+
+	if (*out || !dev->of_node)
+		return 0;
+
+	*out = get_device(dev);
+	return 1;
+}
+
 static void alioth_probe_state(void)
 {
 	unsigned int i;
@@ -2177,8 +2187,8 @@ static void alioth_probe_state(void)
 		const char *path = alioth_probe_paths[i];
 		struct platform_device *pdev;
 		struct device_node *np;
-		struct device *dev;
-		bool on_mipi = false;
+		struct device *dev = NULL;
+		bool borrowed = false;
 
 		np = of_find_node_by_path(path);
 		if (!np) {
@@ -2190,11 +2200,22 @@ static void alioth_probe_state(void)
 		if (pdev) {
 			dev = &pdev->dev;
 		} else {
-			/* Panels are mipi-dsi bus devices, not platform devices,
-			 * so of_find_device_by_node() cannot see them. */
-			dev = bus_find_device(&mipi_dsi_bus_type, NULL, np,
-					      device_match_of_node);
-			on_mipi = true;
+			/* The panel is a mipi-dsi device, which
+			 * of_find_device_by_node() cannot see: it is not on the
+			 * platform bus.  It is however a child of the DSI host
+			 * device (drm_mipi_dsi.c sets dsi->dev.parent to it). */
+			struct device_node *host_np = of_get_parent(np);
+			struct platform_device *host = NULL;
+
+			if (host_np) {
+				host = of_find_device_by_node(host_np);
+				of_node_put(host_np);
+			}
+			if (host) {
+				device_for_each_child(&host->dev, &dev,
+						      alioth_take_child);
+				borrowed = dev != NULL;
+			}
 		}
 		of_node_put(np);
 
@@ -2213,7 +2234,7 @@ static void alioth_probe_state(void)
 			pr_info("alioth-probe: %s: deferred: %s\n", path,
 				dev->p->deferred_probe_reason);
 
-		if (on_mipi)
+		if (borrowed)
 			put_device(dev);
 	}
 }
