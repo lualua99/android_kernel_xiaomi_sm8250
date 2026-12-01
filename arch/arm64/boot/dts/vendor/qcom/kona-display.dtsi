@@ -34,6 +34,30 @@
 		regulator-max-microvolt = <3000000>;
 		regulator-always-on;
 	};
+
+	/*
+	 * The DSI host and PHY want pm8150_l9 (1.2 V) and pm8150_l5 (0.88 V).
+	 * Those RPMh LDOs never register on this port, so the DSI devices sat in
+	 * -EPROBE_DEFER forever ("wait for supplier regulator-pm8150-l9").  The
+	 * bootloader already turns both rails on for the splash, and the panel is
+	 * still scanning it, so a fixed always-on regulator reproduces exactly
+	 * that state and lets DSI probe.
+	 */
+	dsi_vdda: dsi-vdda {
+		compatible = "regulator-fixed";
+		regulator-name = "dsi_vdda";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		regulator-always-on;
+	};
+
+	dsi_vdds: dsi-vdds {
+		compatible = "regulator-fixed";
+		regulator-name = "dsi_vdds";
+		regulator-min-microvolt = <880000>;
+		regulator-max-microvolt = <880000>;
+		regulator-always-on;
+	};
 };
 
 &soc {
@@ -131,7 +155,7 @@
 			reg-names = "dsi_ctrl";
 
 			/* alioth MIPI 1.2 V rail (as used by the vendor SDE nodes) */
-			vdda-supply = <&pm8150_l9>;
+			vdda-supply = <&dsi_vdda>;
 
 			interrupt-parent = <&mdss>;
 			interrupts = <4>;
@@ -218,7 +242,7 @@
 			reg-names = "dsi_phy", "dsi_phy_lane", "dsi_pll";
 
 			/* alioth MIPI 0.88 V rail (as used by the vendor SDE nodes) */
-			vdds-supply = <&pm8150_l5>;
+			vdds-supply = <&dsi_vdds>;
 
 			#clock-cells = <1>;
 			#phy-cells = <0>;

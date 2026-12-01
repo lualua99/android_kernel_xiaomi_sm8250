@@ -322,13 +322,21 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	ctx->supplies[1].supply = "vci";
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies),
 				      ctx->supplies);
-	if (ret < 0)
+	if (ret < 0) {
+		/* dev_err_probe() is silent for -EPROBE_DEFER, and a panel that
+		 * defers forever is otherwise invisible in the log. */
+		if (ret == -EPROBE_DEFER)
+			pr_info("k11a: supplies deferred\n");
 		return dev_err_probe(dev, ret, "Failed to get supplies\n");
+	}
 
 	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
-	if (IS_ERR(ctx->reset_gpio))
-		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
-				     "Failed to get reset-gpios\n");
+	if (IS_ERR(ctx->reset_gpio)) {
+		ret = PTR_ERR(ctx->reset_gpio);
+		if (ret == -EPROBE_DEFER)
+			pr_info("k11a: reset gpio deferred\n");
+		return dev_err_probe(dev, ret, "Failed to get reset-gpios\n");
+	}
 
 	/* DSC high level config; msm fills the rate-control tables. */
 	ctx->dsc.dsc_version_major = 1;
@@ -356,14 +364,19 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 		       DRM_MODE_CONNECTOR_DSI);
 
 	ctx->panel.backlight = k11a_create_backlight(dsi);
-	if (IS_ERR(ctx->panel.backlight))
-		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
-				     "Failed to create backlight\n");
+	if (IS_ERR(ctx->panel.backlight)) {
+		ret = PTR_ERR(ctx->panel.backlight);
+		if (ret == -EPROBE_DEFER)
+			pr_info("k11a: backlight deferred\n");
+		return dev_err_probe(dev, ret, "Failed to create backlight\n");
+	}
 
 	drm_panel_add(&ctx->panel);
 
 	ret = mipi_dsi_attach(dsi);
 	if (ret < 0) {
+		if (ret == -EPROBE_DEFER)
+			pr_info("k11a: dsi attach deferred\n");
 		dev_err(dev, "Failed to attach to DSI host: %d\n", ret);
 		drm_panel_remove(&ctx->panel);
 		return ret;

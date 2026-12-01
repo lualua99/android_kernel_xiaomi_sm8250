@@ -39,6 +39,7 @@
 #include <linux/utsname.h>
 #include <linux/vmalloc.h>
 #include <linux/clk.h>
+#include <drm/drm_mipi_dsi.h>
 #include <linux/namei.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -2177,6 +2178,7 @@ static void alioth_probe_state(void)
 		struct platform_device *pdev;
 		struct device_node *np;
 		struct device *dev;
+		bool on_mipi = false;
 
 		np = of_find_node_by_path(path);
 		if (!np) {
@@ -2185,13 +2187,22 @@ static void alioth_probe_state(void)
 		}
 
 		pdev = of_find_device_by_node(np);
+		if (pdev) {
+			dev = &pdev->dev;
+		} else {
+			/* Panels are mipi-dsi bus devices, not platform devices,
+			 * so of_find_device_by_node() cannot see them. */
+			dev = bus_find_device(&mipi_dsi_bus_type, NULL, np,
+					      device_match_of_node);
+			on_mipi = true;
+		}
 		of_node_put(np);
-		if (!pdev) {
+
+		if (!dev) {
 			pr_info("alioth-probe: %s: no device\n", path);
 			continue;
 		}
 
-		dev = &pdev->dev;
 		pr_info("alioth-probe: %s: %s status=%d\n", path,
 			dev->driver ? dev->driver->name : "(unbound)",
 			dev->links.status);
@@ -2201,6 +2212,9 @@ static void alioth_probe_state(void)
 		if (!dev->driver && dev->p && dev->p->deferred_probe_reason)
 			pr_info("alioth-probe: %s: deferred: %s\n", path,
 				dev->p->deferred_probe_reason);
+
+		if (on_mipi)
+			put_device(dev);
 	}
 }
 
