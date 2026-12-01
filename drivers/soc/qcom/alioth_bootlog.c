@@ -2235,14 +2235,34 @@ static void alioth_dump_after_wait(void)
  */
 static void alioth_arm_dump(void)
 {
+	static const int majors[] = { 8, ALIOTH_EXT_MAJOR };
 	char msg[96];
-	int minor = alioth_find_partition("minidump");
+	int ma, minor;
 
-	if (minor < 0)
-		return;
+	for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
+		for (minor = 0; minor < 256; minor++) {
+			struct block_device *bdev;
+			const char *label;
 
-	snprintf(msg, sizeof(msg), "alioth: dump armed %s\n", utsname()->release);
-	alioth_write_at(MKDEV(8, minor), 0, msg, strlen(msg));
+			bdev = blkdev_get_by_dev(MKDEV(majors[ma], minor),
+						 FMODE_READ, NULL);
+			if (IS_ERR(bdev))
+				continue;
+
+			label = alioth_part_label(bdev);
+			if (!label || strcmp(label, "minidump")) {
+				blkdev_put(bdev, FMODE_READ);
+				continue;
+			}
+			blkdev_put(bdev, FMODE_READ);
+
+			snprintf(msg, sizeof(msg), "alioth: dump armed %s\n",
+				 utsname()->release);
+			alioth_write_at(MKDEV(majors[ma], minor), 0, msg,
+					strlen(msg));
+			return;
+		}
+	}
 }
 
 /*

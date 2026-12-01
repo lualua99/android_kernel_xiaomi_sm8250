@@ -7,6 +7,13 @@ this file is for attribution only of alioth
 #include "alioth-audio-overlay.dtsi"
 
 &firmware {
+	/*
+	 * Deliberately no "scm" node here.  Adding the upstream one made the
+	 * kernel reboot in a loop before it could log anything (no panic, and
+	 * CONFIG_PANIC_TIMEOUT is unset, so it is the secure monitor resetting
+	 * the device on the SCM calls that probe issues).  arm-smmu-qcom is
+	 * patched instead to not wait for qcom_scm.
+	 */
 	android {
 		compatible = "android,firmware";
 		vbmeta {

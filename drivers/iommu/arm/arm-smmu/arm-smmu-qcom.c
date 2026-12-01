@@ -438,10 +438,14 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
 {
 	struct qcom_smmu *qsmmu;
 
-	/* Check to make sure qcom_scm has finished probing */
-	if (!qcom_scm_is_available())
-		return ERR_PTR(-EPROBE_DEFER);
-
+	/*
+	 * The vendor DTB describes no secure monitor, and adding a qcom,scm
+	 * node makes the secure monitor reset this device in a loop (measured:
+	 * every SCM call issued during probe ends in a hard reset, with no
+	 * panic logged).  So run without qcom_scm instead of deferring forever:
+	 * the only thing it is needed for here is the SDM845 wait-for-safe
+	 * toggle, which no other path on this SoC uses.
+	 */
 	qsmmu = devm_krealloc(smmu->dev, smmu, sizeof(*qsmmu), GFP_KERNEL);
 	if (!qsmmu)
 		return ERR_PTR(-ENOMEM);
