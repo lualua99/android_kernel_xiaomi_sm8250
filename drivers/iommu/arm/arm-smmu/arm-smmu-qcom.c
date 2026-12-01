@@ -439,13 +439,18 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
 	struct qcom_smmu *qsmmu;
 
 	/*
-	 * The vendor DTB describes no secure monitor, and adding a qcom,scm
-	 * node makes the secure monitor reset this device in a loop (measured:
-	 * every SCM call issued during probe ends in a hard reset, with no
-	 * panic logged).  So run without qcom_scm instead of deferring forever:
-	 * the only thing it is needed for here is the SDM845 wait-for-safe
-	 * toggle, which no other path on this SoC uses.
+	 * Check to make sure qcom_scm has finished probing.
+	 *
+	 * On alioth this always fails: the vendor DTB describes no secure monitor,
+	 * and adding the upstream qcom,scm node makes the secure monitor reset the
+	 * device in a loop (measured, with no panic logged).  Letting the SMMU bind
+	 * anyway is worse - the kernel then hangs before late_initcall.  So the SMMU
+	 * stays deferred on this board and the display uses the phys-contiguous
+	 * fallback in msm_kms_init_aspace() instead.
 	 */
+	if (!qcom_scm_is_available())
+		return ERR_PTR(-EPROBE_DEFER);
+
 	qsmmu = devm_krealloc(smmu->dev, smmu, sizeof(*qsmmu), GFP_KERNEL);
 	if (!qsmmu)
 		return ERR_PTR(-ENOMEM);

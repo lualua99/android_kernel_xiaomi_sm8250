@@ -302,7 +302,16 @@ struct msm_gem_address_space *msm_kms_init_aspace(struct drm_device *dev)
 	mmu = msm_iommu_new(iommu_dev, domain);
 	if (IS_ERR(mmu)) {
 		iommu_domain_free(domain);
-		return ERR_CAST(mmu);
+		/*
+		 * A domain could be allocated but no SMMU instance backs this
+		 * device (alioth: the SMMU never probes, because arm-smmu-qcom
+		 * waits for a qcom_scm that this board cannot use).  Failing here
+		 * would take the whole DPU probe with it, while msm supports
+		 * physical contiguous scanout just fine - so take that path.
+		 */
+		drm_info(dev, "no usable IOMMU (%ld), fallback to phys contig buffers\n",
+			 PTR_ERR(mmu));
+		return NULL;
 	}
 
 	aspace = msm_gem_address_space_create(mmu, "mdp_kms",
