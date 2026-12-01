@@ -223,46 +223,97 @@ static int alioth_write_at(dev_t dev, sector_t start, const char *buf, size_t le
 	return ret;
 }
 
+/* GPT partition label, when the partition table carried one. */
+static const char *alioth_part_label(struct block_device *bdev)
+{
+	if (bdev->bd_meta_info && bdev->bd_meta_info->volname[0])
+		return bdev->bd_meta_info->volname;
+	return NULL;
+}
+
+/* sd registers only SD_MINORS (16) minors per disk, so every partition past
+ * sdX15 gets a dynamic minor under this major (BLOCK_EXT_MAJOR in the UAPI).
+ */
+#define ALIOTH_EXT_MAJOR	259
+
+/*
+ * Write the log to the dump partition.
+ *
+ * Scanning major 8 alone cannot work: sd registers only SD_MINORS (16) minors
+ * per disk, so in block/partitions/core.c every partition past sdX15 gets a
+ * dynamic minor on BLOCK_EXT_MAJOR (259).  "minidump" is partition 26, i.e.
+ * 259:x, which the old MKDEV(8, minor) loop never looked at - so the dump
+ * always fell through to the 16 MiB "oops" partition (sda15, minor < 16) and
+ * that write fails with -EBUSY because block2mtd/mtdoops hold it exclusively
+ * (measured: "write FAILED 8:15 ... ret=-16").
+ *
+ * Select by GPT label instead, which is stable across boots (disk letters and
+ * minor numbers are not):
+ *   1. "minidump"         - nothing writes it, so a panic dump survives;
+ *   2. any 96 MiB partition (label missing but size still matches);
+ *   3. a 16 MiB partition that already holds text (the old oops one).
+ */
 static int alioth_write_oops(const char *buf, size_t len)
 {
-	struct block_device *bdev;
-	dev_t dev;
-	int minor, ret = -ENOENT;
+	static const int majors[] = { 8, ALIOTH_EXT_MAJOR };
+	dev_t by_size = 0, by_oops = 0;
+	char by_oops_name[32] = "";
+	int ma, minor;
 
-	for (minor = 0; minor < 256; minor++) {
-		dev = MKDEV(8, minor);
-		bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
-		if (IS_ERR(bdev))
-			continue;
-		/* Prefer the 96 MiB minidump partition: nothing (least of all
-		 * mtdoops/block2mtd, which own sda15) writes it, so the dump
-		 * survives a panic/reboot and can be read back offline. */
-		if (bdev_is_partition(bdev) &&
-		    bdev_nr_bytes(bdev) == ALIOTH_DUMP_BYTES) {
-			blkdev_put(bdev, FMODE_READ);
-			snprintf(alioth_oops_name, sizeof(alioth_oops_name),
-				 "8:%d", minor);
-			return alioth_write_at(dev, 0, buf, len);
-		}
-		/* Fallback: the old 16 MiB oops partition. */
-		if (!bdev_is_partition(bdev) ||
-		    bdev_nr_bytes(bdev) != ALIOTH_OOPS_BYTES) {
-			blkdev_put(bdev, FMODE_READ);
-			continue;
-		}
+	for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
+		int max_minors = majors[ma] == 8 ? 256 : 1024;
 
-		alioth_parts_seen++;
-		if (!alioth_looks_like_log(bdev)) {
-			blkdev_put(bdev, FMODE_READ);
-			continue;
-		}
-		blkdev_put(bdev, FMODE_READ);
+		for (minor = 0; minor < max_minors; minor++) {
+			struct block_device *bdev;
+			const char *label;
+			dev_t dev = MKDEV(majors[ma], minor);
 
-		snprintf(alioth_oops_name, sizeof(alioth_oops_name), "8:%d", minor);
-		return alioth_write_at(dev, ALIOTH_OOPS_OFFSET >> 9, buf, len);
+			bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
+			if (IS_ERR(bdev))
+				continue;
+			if (!bdev_is_partition(bdev)) {
+				blkdev_put(bdev, FMODE_READ);
+				continue;
+			}
+
+			alioth_parts_seen++;
+			label = alioth_part_label(bdev);
+
+			if (label && !strcmp(label, "minidump")) {
+				snprintf(alioth_oops_name,
+					 sizeof(alioth_oops_name), "%s",
+					 dev_name(&bdev->bd_device));
+				blkdev_put(bdev, FMODE_READ);
+				return alioth_write_at(dev, 0, buf, len);
+			}
+
+			if (!by_size && bdev_nr_bytes(bdev) == ALIOTH_DUMP_BYTES)
+				by_size = dev;
+
+			if (!by_oops && bdev_nr_bytes(bdev) == ALIOTH_OOPS_BYTES &&
+			    alioth_looks_like_log(bdev)) {
+				by_oops = dev;
+				snprintf(by_oops_name, sizeof(by_oops_name), "%s",
+					 dev_name(&bdev->bd_device));
+			}
+
+			blkdev_put(bdev, FMODE_READ);
+		}
 	}
 
-	return ret;
+	if (by_size) {
+		snprintf(alioth_oops_name, sizeof(alioth_oops_name),
+			 "96MiB@%d:%d", MAJOR(by_size), MINOR(by_size));
+		return alioth_write_at(by_size, 0, buf, len);
+	}
+
+	if (by_oops) {
+		snprintf(alioth_oops_name, sizeof(alioth_oops_name), "%s",
+			 by_oops_name);
+		return alioth_write_at(by_oops, ALIOTH_OOPS_OFFSET >> 9, buf, len);
+	}
+
+	return -ENOENT;
 }
 
 /* Forward declaration: the paint helper is defined further down. */
@@ -603,44 +654,36 @@ static void alioth_screen_card(void)
  */
 static void alioth_block_map(void)
 {
+	static const int majors[] = { 8, ALIOTH_EXT_MAJOR };
 	char line[ALIOTH_COLS + 1];
+	char name[16];
 	unsigned int row = 1;
-	int i, p;
+	int ma, minor;
 
 	alioth_screen_fill(ALIOTH_COLOR_BG);
 	alioth_text("block devices", 0, 0, ALIOTH_COLOR_DIM);
 
-	for (i = 0; i < 8 && row < ALIOTH_ROWS; i++) {
-		for (p = 0; p <= 20 && row < ALIOTH_ROWS; p++) {
+	for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
+		int max_minors = majors[ma] == 8 ? 256 : 1024;
+
+		for (minor = 0; minor < max_minors && row < ALIOTH_ROWS; minor++) {
 			struct block_device *bdev;
-			struct buffer_head *bh;
-			dev_t dev = MKDEV(8, i * 16 + p);
+			const char *label;
+			dev_t dev = MKDEV(majors[ma], minor);
 			unsigned long long mb;
-			char head[17];
-			int c;
 
 			bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
 			if (IS_ERR(bdev))
 				continue;
 
+			strscpy(name, dev_name(&bdev->bd_device), sizeof(name));
+			label = alioth_part_label(bdev);
 			mb = div_u64(bdev_nr_bytes(bdev), 1024 * 1024);
-			for (c = 0; c < 16; c++)
-				head[c] = '.';
-			head[16] = '\0';
 
-			set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
-			bh = __bread(bdev, 0, ALIOTH_BLOCK_SIZE);
-			if (bh) {
-				for (c = 0; c < 16; c++) {
-					char ch = bh->b_data[c];
-
-					head[c] = ch >= 32 && ch < 127 ? ch : '.';
-				}
-				brelse(bh);
-			}
-
-			snprintf(line, sizeof(line), "8:%-3d %lluMB %s",
-				 MINOR(dev), mb, head);
+			snprintf(line, sizeof(line), "%d:%-3d %-7s %5lluM %s",
+				 majors[ma], minor, name, mb,
+				 !bdev_is_partition(bdev) ? "disk" :
+				 (label ? label : "-"));
 			alioth_text(line, 0, row++, ALIOTH_COLOR_FG);
 			blkdev_put(bdev, FMODE_READ);
 		}
