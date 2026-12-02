@@ -83,6 +83,14 @@ static void dpu_encoder_phys_cmd_pp_tx_done_irq(void *arg, int irq_idx)
 		return;
 
 	DPU_ATRACE_BEGIN("pp_done_irq");
+	{
+		static unsigned int alioth_done_cnt;
+
+		if (alioth_done_cnt < 5)
+			pr_info("alioth-dbg: pp_done #%u pending=%d\n",
+				alioth_done_cnt++,
+				atomic_read(&phys_enc->pending_kickoff_cnt));
+	}
 	/* notify all synchronous clients first, then asynchronous clients */
 	if (phys_enc->parent_ops->handle_frame_done)
 		phys_enc->parent_ops->handle_frame_done(phys_enc->parent,
@@ -155,6 +163,13 @@ static void dpu_encoder_phys_cmd_atomic_mode_set(
 	phys_enc->irq[INTR_IDX_RDPTR] = phys_enc->hw_pp->caps->intr_rdptr;
 
 	phys_enc->irq[INTR_IDX_UNDERRUN] = phys_enc->hw_intf->cap->intr_underrun;
+
+	pr_info("alioth-dbg: mode_set irq ctl_start=%d pp_done=%d rdptr=%d undr=%d dsc=0x%x\n",
+		phys_enc->irq[INTR_IDX_CTL_START],
+		phys_enc->irq[INTR_IDX_PINGPONG],
+		phys_enc->irq[INTR_IDX_RDPTR],
+		phys_enc->irq[INTR_IDX_UNDERRUN],
+		dpu_encoder_helper_get_dsc(phys_enc));
 }
 
 static int _dpu_encoder_phys_cmd_handle_ppdone_timeout(
@@ -299,10 +314,14 @@ static void dpu_encoder_phys_cmd_irq_control(struct dpu_encoder_phys *phys_enc,
 			enable, phys_enc->vblank_refcount);
 
 	if (enable) {
-		dpu_core_irq_register_callback(phys_enc->dpu_kms,
+		int alioth_ret;
+
+		alioth_ret = dpu_core_irq_register_callback(phys_enc->dpu_kms,
 				phys_enc->irq[INTR_IDX_PINGPONG],
 				dpu_encoder_phys_cmd_pp_tx_done_irq,
 				phys_enc);
+		pr_info("alioth-dbg: reg pp_done irq %d ret=%d\n",
+			phys_enc->irq[INTR_IDX_PINGPONG], alioth_ret);
 		dpu_core_irq_register_callback(phys_enc->dpu_kms,
 				phys_enc->irq[INTR_IDX_UNDERRUN],
 				dpu_encoder_phys_cmd_underrun_irq,
@@ -472,6 +491,11 @@ static void dpu_encoder_phys_cmd_enable(struct dpu_encoder_phys *phys_enc)
 
 	dpu_encoder_phys_cmd_enable_helper(phys_enc);
 	phys_enc->enable_state = DPU_ENC_ENABLED;
+
+	pr_info("alioth-dbg: cmd enable pp=%d ctl=%d intf=%d\n",
+		phys_enc->hw_pp->idx - PINGPONG_0,
+		phys_enc->hw_ctl ? phys_enc->hw_ctl->idx - CTL_0 : -1,
+		phys_enc->hw_intf ? phys_enc->hw_intf->idx - INTF_0 : -1);
 }
 
 static void _dpu_encoder_phys_cmd_connect_te(
@@ -741,6 +765,8 @@ static void dpu_encoder_phys_cmd_handle_post_kickoff(
 static void dpu_encoder_phys_cmd_trigger_start(
 		struct dpu_encoder_phys *phys_enc)
 {
+	pr_info_ratelimited("alioth-dbg: trigger_start pp=%d\n",
+		phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1);
 	dpu_encoder_helper_trigger_start(phys_enc);
 }
 

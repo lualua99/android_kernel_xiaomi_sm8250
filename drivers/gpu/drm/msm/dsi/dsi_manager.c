@@ -330,6 +330,7 @@ static void dsi_mgr_bridge_pre_enable(struct drm_bridge *bridge)
 	int ret;
 
 	DBG("id=%d", id);
+	pr_info("alioth-dbg: dsi pre_enable id=%d\n", id);
 	if (!msm_dsi_device_connected(msm_dsi))
 		return;
 
@@ -341,6 +342,7 @@ static void dsi_mgr_bridge_pre_enable(struct drm_bridge *bridge)
 		dsi_mgr_bridge_power_on(bridge);
 
 	ret = msm_dsi_host_enable(host);
+	pr_info("alioth-dbg: dsi host enable id=%d ret=%d\n", id, ret);
 	if (ret) {
 		pr_err("%s: enable host %d failed, %d\n", __func__, id, ret);
 		goto host_en_fail;
