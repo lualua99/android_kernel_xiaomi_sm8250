@@ -783,8 +783,8 @@ static int _dpu_format_populate_addrs_ubwc(
 		return -EINVAL;
 	}
 
-	if (aspace)
-		base_addr = msm_framebuffer_iova(fb, aspace, 0);
+	/* no-IOMMU (alioth): cached address is the VRAM physical address */
+	base_addr = msm_framebuffer_iova(fb, aspace, 0);
 	if (!base_addr) {
 		DRM_ERROR("failed to retrieve base addr\n");
 		return -EFAULT;
@@ -879,9 +879,15 @@ static int _dpu_format_populate_addrs_linear(
 
 	/* Populate addresses for simple formats here */
 	for (i = 0; i < layout->num_planes; ++i) {
-		if (aspace)
-			layout->plane_addr[i] =
-				msm_framebuffer_iova(fb, aspace, i);
+		/*
+		 * alioth bring-up: there is no usable IOMMU on this board (the
+		 * apps SMMU never probes), so aspace is NULL and scanout
+		 * buffers come from the physical VRAM carveout.
+		 * msm_framebuffer_iova() does not use aspace at all - it
+		 * returns the address cached by msm_framebuffer_prepare(),
+		 * which is the physical address in the no-IOMMU case.
+		 */
+		layout->plane_addr[i] = msm_framebuffer_iova(fb, aspace, i);
 		if (!layout->plane_addr[i]) {
 			DRM_ERROR("failed to retrieve base addr\n");
 			return -EFAULT;

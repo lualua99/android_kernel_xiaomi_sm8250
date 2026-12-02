@@ -875,13 +875,18 @@ static int dpu_plane_prepare_fb(struct drm_plane *plane,
 	 */
 	drm_gem_plane_helper_prepare_fb(plane, new_state);
 
-	if (pstate->aspace) {
-		ret = msm_framebuffer_prepare(new_state->fb,
-				pstate->aspace, pstate->needs_dirtyfb);
-		if (ret) {
-			DPU_ERROR("failed to prepare framebuffer\n");
-			return ret;
-		}
+	/*
+	 * alioth bring-up: aspace is NULL when there is no usable IOMMU and
+	 * scanout runs from the physical VRAM carveout.  We still need to pin
+	 * the buffers and cache their addresses (msm_framebuffer_prepare()
+	 * stores the physical address in that case), otherwise the plane
+	 * layout ends up with zero addresses and the commit fails.
+	 */
+	ret = msm_framebuffer_prepare(new_state->fb,
+			pstate->aspace, pstate->needs_dirtyfb);
+	if (ret) {
+		DPU_ERROR("failed to prepare framebuffer\n");
+		return ret;
 	}
 
 	/* validate framebuffer layout before commit */
@@ -889,9 +894,8 @@ static int dpu_plane_prepare_fb(struct drm_plane *plane,
 			new_state->fb, &layout);
 	if (ret) {
 		DPU_ERROR_PLANE(pdpu, "failed to get format layout, %d\n", ret);
-		if (pstate->aspace)
-			msm_framebuffer_cleanup(new_state->fb, pstate->aspace,
-						pstate->needs_dirtyfb);
+		msm_framebuffer_cleanup(new_state->fb, pstate->aspace,
+					pstate->needs_dirtyfb);
 		return ret;
 	}
 

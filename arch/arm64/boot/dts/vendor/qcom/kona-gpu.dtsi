@@ -43,7 +43,16 @@
 	msm_gpu: qcom,kgsl-3d0@3d00000 {
 		label = "kgsl-3d0";
 		compatible = "qcom,kgsl-3d0", "qcom,kgsl-3d";
-		status = "ok";
+		/*
+		 * alioth 6.1 bring-up: the vendor GPU node cannot bind with the
+		 * upstream adreno driver (no cx_mem, speed-bin/OPP mismatch, and
+		 * gpucc/cpucc clock providers never register), yet the GPU is a
+		 * component of the msm DRM master: one failed component bind takes
+		 * the whole msm_drm bind down, so fbdev never does its first
+		 * modeset.  Disable it for now; display runs on the VRAM/phys
+		 * contiguous path (no IOMMU) and does not need the GPU.
+		 */
+		status = "disabled";
 		reg = <0x3d00000 0x40000>, <0x3d61000 0x800>,
 			<0x3de0000 0x10000>, <0x3d8b000 0x2000>,
 			<0x06900000 0x80000>;
