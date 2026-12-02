@@ -92,6 +92,15 @@ static void msm_mdss_irq(struct irq_desc *desc)
 
 	interrupts = readl_relaxed(msm_mdss->mmio + HW_INTR_STATUS);
 
+	{
+		static unsigned int alioth_irq_cnt;
+
+		if (interrupts && alioth_irq_cnt < 5)
+			dev_info(msm_mdss->dev,
+				 "alioth-dbg: mdss irq status=0x%08x #%u\n",
+				 interrupts, alioth_irq_cnt++);
+	}
+
 	while (interrupts) {
 		irq_hw_number_t hwirq = fls(interrupts) - 1;
 		int rc;

@@ -117,6 +117,13 @@ static void dpu_encoder_phys_cmd_pp_rd_ptr_irq(void *arg, int irq_idx)
 	if (!phys_enc->hw_pp)
 		return;
 
+	{
+		static unsigned int alioth_rdptr_cnt;
+
+		if (alioth_rdptr_cnt < 3)
+			pr_info("alioth-dbg: rd_ptr irq #%u\n", alioth_rdptr_cnt++);
+	}
+
 	DPU_ATRACE_BEGIN("rd_ptr_irq");
 	cmd_enc = to_dpu_encoder_phys_cmd(phys_enc);
 
@@ -132,6 +139,14 @@ static void dpu_encoder_phys_cmd_pp_rd_ptr_irq(void *arg, int irq_idx)
 static void dpu_encoder_phys_cmd_ctl_start_irq(void *arg, int irq_idx)
 {
 	struct dpu_encoder_phys *phys_enc = arg;
+
+	{
+		static unsigned int alioth_ctlstart_cnt;
+
+		if (alioth_ctlstart_cnt < 3)
+			pr_info("alioth-dbg: ctl_start irq #%u\n",
+				alioth_ctlstart_cnt++);
+	}
 
 	DPU_ATRACE_BEGIN("ctl_start_irq");
 
@@ -383,6 +398,11 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 	 * frequency divided by the no. of rows (lines) in the LCDpanel.
 	 */
 	vsync_hz = dpu_kms_get_clk_rate(dpu_kms, "vsync");
+	pr_info("alioth-dbg: tearcheck pp=%d vsync_hz=%u setup=%d enable=%d vtotal=%u vrefresh=%u\n",
+		phys_enc->hw_pp->idx - PINGPONG_0, vsync_hz,
+		!!phys_enc->hw_pp->ops.setup_tearcheck,
+		!!phys_enc->hw_pp->ops.enable_tearcheck,
+		mode->vtotal, drm_mode_vrefresh(mode));
 	if (vsync_hz <= 0) {
 		DPU_DEBUG_CMDENC(cmd_enc, "invalid - vsync_hz %u\n",
 				 vsync_hz);
@@ -423,6 +443,8 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 
 	phys_enc->hw_pp->ops.setup_tearcheck(phys_enc->hw_pp, &tc_cfg);
 	phys_enc->hw_pp->ops.enable_tearcheck(phys_enc->hw_pp, tc_enable);
+	pr_info("alioth-dbg: tearcheck configured vsync_count=%u hw_vsync_mode=%d\n",
+		tc_cfg.vsync_count, tc_cfg.hw_vsync_mode);
 }
 
 static void _dpu_encoder_phys_cmd_pingpong_config(
@@ -765,8 +787,12 @@ static void dpu_encoder_phys_cmd_handle_post_kickoff(
 static void dpu_encoder_phys_cmd_trigger_start(
 		struct dpu_encoder_phys *phys_enc)
 {
-	pr_info_ratelimited("alioth-dbg: trigger_start pp=%d\n",
-		phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1);
+	static unsigned int alioth_trig_cnt;
+
+	if (alioth_trig_cnt < 3)
+		pr_info("alioth-dbg: trigger_start pp=%d #%u\n",
+			phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1,
+			alioth_trig_cnt++);
 	dpu_encoder_helper_trigger_start(phys_enc);
 }
 
