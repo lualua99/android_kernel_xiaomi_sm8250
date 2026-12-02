@@ -9,6 +9,7 @@
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/debugfs.h>
+#include <linux/bitops.h>
 #include <linux/kthread.h>
 #include <linux/seq_file.h>
 
@@ -536,7 +537,7 @@ void dpu_encoder_helper_split_config(
 	}
 }
 
-bool dpu_encoder_use_dsc_merge(struct drm_encoder *drm_enc)
+	bool dpu_encoder_use_dsc_merge(struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
 	int i, intf_count = 0, num_dsc = 0;
@@ -545,9 +546,9 @@ bool dpu_encoder_use_dsc_merge(struct drm_encoder *drm_enc)
 		if (dpu_enc->phys_encs[i])
 			intf_count++;
 
-	/* See dpu_encoder_get_topology, we only support 2:2:1 topology */
+	/* Count the DSC blocks actually reserved for this encoder. */
 	if (dpu_enc->dsc)
-		num_dsc = 2;
+		num_dsc = hweight32(dpu_enc->dsc_mask);
 
 	return (num_dsc > 0) && (num_dsc > intf_count);
 }
@@ -593,15 +594,18 @@ static struct msm_display_topology dpu_encoder_get_topology(
 	topology.num_intf = intf_count;
 
 	if (dpu_enc->dsc) {
-		/* In case of Display Stream Compression (DSC), we would use
-		 * 2 encoders, 2 layer mixers and 1 interface
-		 * this is power optimal and can drive up to (including) 4k
-		 * screens
+		/*
+		 * alioth (SM8250, single-DSI command-mode DSC panel): one
+		 * layer mixer, one encoder, one interface and one DSC block.
+		 * The old 2:2:1 (2 encoders / 2 LMs / 2 DSCs, 1 intf) layout
+		 * assumed two physical encoders, but only num_of_h_tiles (1)
+		 * are ever created, so the second PP/LM/DSC was never kicked
+		 * and the interface stalled without a single pp_done.
 		 */
-		topology.num_enc = 2;
-		topology.num_dsc = 2;
+		topology.num_enc = 1;
+		topology.num_dsc = 1;
 		topology.num_intf = 1;
-		topology.num_lm = 2;
+		topology.num_lm = 1;
 	}
 
 	return topology;
@@ -1845,7 +1849,7 @@ static void dpu_encoder_dsc_pipe_cfg(struct dpu_hw_dsc *hw_dsc,
 static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 				 struct drm_dsc_config *dsc)
 {
-	/* coding only for 2LM, 2enc, 1 dsc config */
+	/* supports 1 or 2 DSC blocks driving one interface */
 	struct dpu_encoder_phys *enc_master = dpu_enc->cur_master;
 	struct dpu_hw_dsc *hw_dsc[MAX_CHANNELS_PER_ENC];
 	struct dpu_hw_pingpong *hw_pp[MAX_CHANNELS_PER_ENC];
@@ -1854,16 +1858,19 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	int dsc_common_mode;
 	int pic_width;
 	u32 initial_lines;
-	int i;
+	int i, num_dsc = 0;
 
 	for (i = 0; i < MAX_CHANNELS_PER_ENC; i++) {
 		hw_pp[i] = dpu_enc->hw_pp[i];
 		hw_dsc[i] = dpu_enc->hw_dsc[i];
 
-		if (!hw_pp[i] || !hw_dsc[i]) {
-			DPU_ERROR_ENC(dpu_enc, "invalid params for DSC\n");
-			return;
-		}
+		if (hw_pp[i] && hw_dsc[i])
+			num_dsc++;
+	}
+
+	if (!num_dsc) {
+		DPU_ERROR_ENC(dpu_enc, "invalid params for DSC\n");
+		return;
 	}
 
 	dsc_common_mode = 0;
@@ -1882,11 +1889,16 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	 * dsc merge case: when using 2 encoders for the same stream,
 	 * no. of slices need to be same on both the encoders.
 	 */
-	enc_ip_w = intf_ip_w / 2;
+	enc_ip_w = intf_ip_w / num_dsc;
 	initial_lines = dpu_encoder_dsc_initial_line_calc(dsc, enc_ip_w);
 
-	for (i = 0; i < MAX_CHANNELS_PER_ENC; i++)
-		dpu_encoder_dsc_pipe_cfg(hw_dsc[i], hw_pp[i], dsc, dsc_common_mode, initial_lines);
+	for (i = 0; i < MAX_CHANNELS_PER_ENC; i++) {
+		if (!hw_dsc[i] || !hw_pp[i])
+			continue;
+
+		dpu_encoder_dsc_pipe_cfg(hw_dsc[i], hw_pp[i], dsc,
+					 dsc_common_mode, initial_lines);
+	}
 }
 
 void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
