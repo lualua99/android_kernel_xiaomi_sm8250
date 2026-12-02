@@ -1231,6 +1231,20 @@ static struct dpu_dsc_cfg sdm845_dsc[] = {
 	DSC_BLK("dsc_3", DSC_3, 0x80c00),
 };
 
+/*
+ * SM8250 has the same four DSC blocks as SDM845/SM8150, but the upstream
+ * catalog never listed them.  Without this the DPU RM reserves two DSCs for
+ * a DSC encoder (the 2:2:1 topology used by dpu_encoder_get_topology) and then
+ * hands out NULL blocks, so dpu_encoder_prep_dsc() bails out with "invalid
+ * params for DSC" and command mode never produces a frame.
+ */
+static struct dpu_dsc_cfg sm8250_dsc[] = {
+	DSC_BLK("dsc_0", DSC_0, 0x80000),
+	DSC_BLK("dsc_1", DSC_1, 0x80400),
+	DSC_BLK("dsc_2", DSC_2, 0x80800),
+	DSC_BLK("dsc_3", DSC_3, 0x80c00),
+};
+
 /*************************************************************
  * INTF sub blocks config
  *************************************************************/
@@ -1873,6 +1887,8 @@ static const struct dpu_mdss_cfg sm8250_dpu_cfg = {
 	.pingpong = sm8150_pp,
 	.merge_3d_count = ARRAY_SIZE(sm8150_merge_3d),
 	.merge_3d = sm8150_merge_3d,
+	.dsc_count = ARRAY_SIZE(sm8250_dsc),
+	.dsc = sm8250_dsc,
 	.intf_count = ARRAY_SIZE(sm8150_intf),
 	.intf = sm8150_intf,
 	.vbif_count = ARRAY_SIZE(sdm845_vbif),

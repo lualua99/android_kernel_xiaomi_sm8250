@@ -208,6 +208,8 @@ static int k11a_panel_prepare(struct drm_panel *panel)
 	if (ctx->prepared)
 		return 0;
 
+	pr_info("k11a: prepare\n");
+
 	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 	if (ret < 0) {
 		dev_err(dev, "Failed to enable supplies: %d\n", ret);
@@ -226,6 +228,7 @@ static int k11a_panel_prepare(struct drm_panel *panel)
 	}
 
 	ctx->prepared = true;
+	pr_info("k11a: panel on done\n");
 	return 0;
 }
 
