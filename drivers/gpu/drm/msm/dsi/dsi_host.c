@@ -401,6 +401,57 @@ int msm_dsi_runtime_resume(struct device *dev)
 	return clk_bulk_prepare_enable(msm_host->num_bus_clks, msm_host->bus_clks);
 }
 
+/*
+ * dispcc's DSI pixel clock source (clk_pixel_ops) can only produce a handful
+ * of fixed fractions of its parent (drivers/clk/qcom/clk-rcg2.c
+ * frac_table_pixel), and that parent is the DSI PHY pixel divider, which in
+ * turn only divides by whole numbers.  With the 1.1 Gbps link the k11a needs,
+ * the mode clock (322.391 MHz) is therefore unreachable: clk_set_rate()
+ * returns -EINVAL and the pixel clock stays wherever the bootloader left it
+ * (73.33 MHz).  In command mode that clock paces the MDP stream, so every
+ * frame then misses the frame-done deadline (measured: pp_done every 63 ms
+ * instead of 12.8 ms, 30 frame-done timeouts).
+ *
+ * Pick the smallest reachable rate that is still at least the requested one.
+ */
+static const struct {
+	unsigned int num;
+	unsigned int den;
+} dsi_pixel_fracs[] = {
+	{ 3, 8 }, { 2, 9 }, { 4, 9 }, { 1, 1 }, { 2, 3 },
+};
+
+static unsigned long dsi_find_pixel_clk_rate(struct msm_dsi_host *msm_host,
+					     unsigned long want)
+{
+	unsigned long bit = msm_host->panel_bit_clk_rate;
+	unsigned long best = 0;
+	int i, div;
+
+	if (!bit)
+		return 0;
+
+	for (div = 1; div <= 16; div++) {
+		unsigned long parent = bit / div;
+
+		if (!parent)
+			continue;
+
+		for (i = 0; i < ARRAY_SIZE(dsi_pixel_fracs); i++) {
+			unsigned long rate;
+
+			rate = div_u64((u64)parent * dsi_pixel_fracs[i].num,
+				       dsi_pixel_fracs[i].den);
+			if (rate < want)
+				continue;
+			if (!best || rate < best)
+				best = rate;
+		}
+	}
+
+	return best;
+}
+
 int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
 {
 	unsigned long byte_intf_clk_rate;
@@ -436,6 +487,21 @@ int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
 		clk_round_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate));
 
 	ret = clk_set_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate);
+	if (ret) {
+		unsigned long alt;
+
+		alt = dsi_find_pixel_clk_rate(msm_host, msm_host->pixel_clk_rate);
+		if (alt) {
+			int alt_ret = clk_set_rate(msm_host->pixel_clk, alt);
+
+			pr_info("alioth-dbg: dsi%d pixel clk %lu rejected (%d), %lu -> %d (now %lu)\n",
+				msm_host->id, msm_host->pixel_clk_rate, ret,
+				alt, alt_ret, clk_get_rate(msm_host->pixel_clk));
+			if (!alt_ret)
+				ret = 0;
+		}
+	}
+
 	if (ret) {
 		/*
 		 * In command mode the DSI controller clocks the frame out of the
