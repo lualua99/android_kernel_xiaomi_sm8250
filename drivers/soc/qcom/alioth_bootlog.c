@@ -2712,6 +2712,55 @@ static void alioth_reg_dump(const char *name, phys_addr_t base, unsigned int len
 	iounmap(va);
 }
 
+/*
+ * The DSI PHY's analog settings and clock dividers differ from the
+ * bootloader's working setup even though the PLL's decimal/frac/outdiv
+ * registers are identical.  Snapshot the PHY block before the driver touches
+ * it and replay it after the first modeset: if the panel then shows the
+ * painted colour bars, the PHY configuration is what corrupts the link.
+ */
+#define ALIOTH_PHY_SNAP_LEN	0x480
+
+static u32 alioth_phy_snap[ALIOTH_PHY_SNAP_LEN / 4];
+static void __iomem *alioth_phy_va;
+
+static void alioth_phy_snapshot(void)
+{
+	unsigned int i;
+
+	alioth_phy_va = ioremap(ALIOTH_DSI0_PHY_BASE, ALIOTH_PHY_SNAP_LEN);
+	if (!alioth_phy_va) {
+		pr_info("alioth: phy snapshot ioremap failed\n");
+		return;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(alioth_phy_snap); i++)
+		alioth_phy_snap[i] = readl_relaxed(alioth_phy_va + i * 4);
+}
+
+static void alioth_phy_replay(void)
+{
+	unsigned int i, changed = 0;
+
+	if (!alioth_phy_va)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(alioth_phy_snap); i++) {
+		u32 old = readl_relaxed(alioth_phy_va + i * 4);
+
+		if (old == alioth_phy_snap[i])
+			continue;
+
+		writel_relaxed(alioth_phy_snap[i], alioth_phy_va + i * 4);
+		if (changed < 8)
+			pr_info("alioth: phy replay +0x%03x 0x%08x -> 0x%08x\n",
+				i * 4, old, alioth_phy_snap[i]);
+		changed++;
+	}
+
+	pr_info("alioth: phy replay done, %u registers restored\n", changed);
+}
+
 static int alioth_loop_dump_thread(void *unused)
 {
 	int i;
@@ -2733,6 +2782,7 @@ static int alioth_loop_dump_thread(void *unused)
 		/* First round only: the bootloader's own DSI/DSC setup is still in
 		 * place, so this is the reference for the register layout. */
 		if (!i) {
+			alioth_phy_snapshot();
 			alioth_reg_dump("dsi0", ALIOTH_DSI0_BASE, 0x1c0);
 			alioth_reg_dump("dsi0b", ALIOTH_DSI0_BASE + 0x2a0, 0x30);
 			alioth_reg_dump("dsc0", ALIOTH_DSC0_BASE, 0x140);
@@ -2746,6 +2796,7 @@ static int alioth_loop_dump_thread(void *unused)
 			alioth_reg_dump("dsi0mb", ALIOTH_DSI0_BASE + 0x2a0, 0x30);
 			alioth_reg_dump("phy0m", ALIOTH_DSI0_PHY_BASE, 0x800);
 			alioth_reg_dump("dsc0m", ALIOTH_DSC0_BASE, 0x140);
+			alioth_phy_replay();
 		}
 
 		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
