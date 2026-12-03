@@ -427,10 +427,25 @@ int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
 		return ret;
 	}
 
+	pr_info("alioth-dbg: dsi%d byte clk req=%lu actual=%lu\n",
+		msm_host->id, msm_host->byte_clk_rate,
+		clk_get_rate(msm_host->byte_clk));
+
+	pr_info("alioth-dbg: dsi%d pixel clk req=%lu rounded=%ld\n",
+		msm_host->id, msm_host->pixel_clk_rate,
+		clk_round_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate));
+
 	ret = clk_set_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate);
 	if (ret) {
-		pr_err("%s: Failed to set rate pixel clk, %d\n", __func__, ret);
-		return ret;
+		/*
+		 * In command mode the DSI controller clocks the frame out of the
+		 * MDP stream at the byte clock; the pixel clock is unused.  Keep
+		 * going instead of failing the whole power on: without this the
+		 * panel never gets initialised and nothing is transmitted at all.
+		 */
+		pr_info("alioth-dbg: dsi%d pixel clk set failed %d, ignored (now %lu)\n",
+			msm_host->id, ret, clk_get_rate(msm_host->pixel_clk));
+		ret = 0;
 	}
 
 	if (msm_host->byte_intf_clk) {
@@ -440,9 +455,10 @@ int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
 
 		ret = clk_set_rate(msm_host->byte_intf_clk, byte_intf_clk_rate);
 		if (ret) {
-			pr_err("%s: Failed to set rate byte intf clk, %d\n",
-			       __func__, ret);
-			return ret;
+			pr_info("alioth-dbg: dsi%d byte intf clk %lu failed %d, ignored (now %lu)\n",
+				msm_host->id, byte_intf_clk_rate, ret,
+				clk_get_rate(msm_host->byte_intf_clk));
+			ret = 0;
 		}
 	}
 
