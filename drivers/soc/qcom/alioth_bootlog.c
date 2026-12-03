@@ -2737,6 +2737,13 @@ static int alioth_loop_dump_thread(void *unused)
 			alioth_reg_dump("dsc0", ALIOTH_DSC0_BASE, 0x140);
 		}
 
+		/* Same block once the driver has finished its first modeset, so the
+		 * two dumps can be diffed register by register. */
+		if (i == 5) {
+			alioth_reg_dump("dsi0m", ALIOTH_DSI0_BASE, 0x1c0);
+			alioth_reg_dump("dsi0mb", ALIOTH_DSI0_BASE + 0x2a0, 0x30);
+		}
+
 		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 		len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 		alioth_log_len = len;

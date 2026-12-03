@@ -893,6 +893,22 @@ static void dsi_ctrl_config(struct msm_dsi_host *msm_host, bool enable,
 		/* Always insert DCS command */
 		data |= DSI_CMD_CFG1_INSERT_DCS_COMMAND;
 		dsi_write(msm_host, REG_DSI_CMD_CFG1, data);
+
+		/*
+		 * The panel declares qcom,mdss-dsi-traffic-mode = "burst_mode", and
+		 * both the bootloader and the vendor stack program this register as
+		 * 0x00010006 (MDP_CTRL2_BURST_MODE | DST_FORMAT2 = 6) for it.
+		 * Upstream defines BURST_MODE but never sets it, and a DSI reset
+		 * clears it, so the command-mode MDP stream was being emitted in
+		 * non-burst mode and the panel decoded garbage even though WC, the
+		 * stream total and the DSC config all read back correctly.
+		 */
+		data = dsi_read(msm_host, REG_DSI_CMD_MODE_MDP_CTRL2);
+		data |= DSI_CMD_MODE_MDP_CTRL2_BURST_MODE;
+		data &= ~DSI_CMD_MODE_MDP_CTRL2_DST_FORMAT2__MASK;
+		data |= DSI_CMD_MODE_MDP_CTRL2_DST_FORMAT2(
+				CMD_DST_FORMAT_RGB565);
+		dsi_write(msm_host, REG_DSI_CMD_MODE_MDP_CTRL2, data);
 	}
 
 	dsi_write(msm_host, REG_DSI_CMD_DMA_CTRL,
