@@ -1839,14 +1839,6 @@ static void dpu_encoder_dsc_pipe_cfg(struct dpu_hw_dsc *hw_dsc,
 	if (hw_dsc->ops.dsc_config_thresh)
 		hw_dsc->ops.dsc_config_thresh(hw_dsc, dsc);
 
-	/*
-	 * Without this route the DSC block may encode into nowhere while the
-	 * pingpong/interface still reports frame-done.  The vendor SDE driver
-	 * does this on every pipe enable.
-	 */
-	if (hw_dsc->ops.bind_pingpong_blk)
-		hw_dsc->ops.bind_pingpong_blk(hw_dsc, true, hw_pp->idx);
-
 	if (hw_pp->ops.setup_dsc)
 		hw_pp->ops.setup_dsc(hw_pp);
 

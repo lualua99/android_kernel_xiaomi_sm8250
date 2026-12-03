@@ -29,27 +29,6 @@
 #define DSC_RANGE_MAX_QP                0x0B0
 #define DSC_RANGE_BPG_OFFSET            0x0EC
 
-/*
- * DSC_CTL(m) is relative to the DSC block base.  This matches the vendor
- * SDE register header: DSC_0 uses 0x1800, DSC_1 0x1404, ...
- */
-#define DSC_CTL(m) \
-	(((m == DSC_NONE) || (m >= DSC_MAX)) ? 0 : (0x1800 - 0x3FC * ((m) - 1)))
-
-static void dpu_hw_dsc_bind_pingpong_blk(struct dpu_hw_dsc *hw_dsc,
-					 bool enable, enum dpu_pingpong pp)
-{
-	struct dpu_hw_blk_reg_map *c = &hw_dsc->hw;
-	u32 mux_cfg = 0xF;
-	u32 ctl_off = DSC_CTL(hw_dsc->idx);
-
-	if (enable)
-		mux_cfg = (pp - PINGPONG_0) & 0x7;
-
-	if (ctl_off)
-		DPU_REG_WRITE(c, ctl_off, mux_cfg);
-}
-
 static void dpu_hw_dsc_disable(struct dpu_hw_dsc *dsc)
 {
 	struct dpu_hw_blk_reg_map *c = &dsc->hw;
@@ -138,6 +117,21 @@ static void dpu_hw_dsc_config(struct dpu_hw_dsc *hw_dsc,
 	data |= dsc->rc_quant_incr_limit0 << 4;
 	data |= dsc->rc_edge_factor;
 	DPU_REG_WRITE(c, DSC_RC, data);
+
+	{
+		static bool done;
+
+		if (!done) {
+			pr_info("alioth-dbg: dsc idx=%d base=0x%x mode=0x%x slice=0x%x chunk=0x%x pic=0x%x enc=0x%x\n",
+				hw_dsc->idx, hw_dsc->caps->base,
+				DPU_REG_READ(c, DSC_COMMON_MODE),
+				DPU_REG_READ(c, DSC_SLICE),
+				DPU_REG_READ(c, DSC_CHUNK_SIZE),
+				DPU_REG_READ(c, DSC_PICTURE),
+				DPU_REG_READ(c, DSC_ENC));
+			done = true;
+		}
+	}
 }
 
 static void dpu_hw_dsc_config_thresh(struct dpu_hw_dsc *hw_dsc,
@@ -197,7 +191,6 @@ static void _setup_dsc_ops(struct dpu_hw_dsc_ops *ops,
 	ops->dsc_disable = dpu_hw_dsc_disable;
 	ops->dsc_config = dpu_hw_dsc_config;
 	ops->dsc_config_thresh = dpu_hw_dsc_config_thresh;
-	ops->bind_pingpong_blk = dpu_hw_dsc_bind_pingpong_blk;
 };
 
 struct dpu_hw_dsc *dpu_hw_dsc_init(enum dpu_dsc idx, void __iomem *addr,
