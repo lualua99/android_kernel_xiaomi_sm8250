@@ -916,13 +916,23 @@ static void dsi_ctrl_config(struct msm_dsi_host *msm_host, bool enable,
 			DSI_CMD_DMA_CTRL_LOW_POWER);
 
 	data = 0;
-	/* Always assume dedicated TE pin */
-	data |= DSI_TRIG_CTRL_TE;
+	/*
+	 * In command mode the bootloader - the only stack known to drive this
+	 * panel correctly - programs 0x4 here: DMA_TRIGGER(SW), MDP_TRIGGER(NONE),
+	 * no TE and no block-dma-within-frame.  Upstream always sets TE ("assume
+	 * dedicated TE pin"), but the k11a's TE goes through a TLMM pin that never
+	 * probes on this board, so gating the MDP stream on it makes frames start
+	 * at arbitrary points: data flows, pp_done fires, and the panel decodes
+	 * misaligned garbage.
+	 */
+	if (flags & MIPI_DSI_MODE_VIDEO)
+		data |= DSI_TRIG_CTRL_TE;
 	data |= DSI_TRIG_CTRL_MDP_TRIGGER(TRIGGER_NONE);
 	data |= DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW);
 	data |= DSI_TRIG_CTRL_STREAM(msm_host->channel);
-	if ((cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&
-		(cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_2))
+	if ((flags & MIPI_DSI_MODE_VIDEO) &&
+	    (cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&
+	    (cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_2))
 		data |= DSI_TRIG_CTRL_BLOCK_DMA_WITHIN_FRAME;
 	dsi_write(msm_host, REG_DSI_TRIG_CTRL, data);
 
