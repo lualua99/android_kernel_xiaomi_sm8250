@@ -2672,6 +2672,45 @@ static void alioth_fb_bars(void)
 static void alioth_fb_bars(void) { }
 #endif
 
+/*
+ * Register map probe for gate 49.
+ *
+ * The vendor 4.19 DSI register map is shifted by four bytes against upstream's
+ * dsi.xml.h (vendor: TRIG_CTRL 0x84, ERR_INT_MASK0 0x10c, CLK_CTRL 0x11c;
+ * upstream: 0x80, 0x108, 0x118).  If the hardware follows the vendor map then
+ * every command-mode stream register we program (WORD_COUNT, stream TOTAL,
+ * compression control) lands on the wrong register and the panel decodes
+ * nonsense while the DPU side still looks perfectly healthy.
+ *
+ * The bootloader has already brought this exact panel up, so dump the DSI and
+ * DSC blocks before our driver touches them: the stream control register it
+ * programmed contains the DCS long-write data type (0x39) in bits 8..13, which
+ * tells us unambiguously whether that register sits at 0x54 or 0x58.
+ */
+#define ALIOTH_DSI0_BASE	0x0ae94000UL
+#define ALIOTH_DSC0_BASE	0x0aeb1000UL	/* MDP 0xae01000 + dsc_0 0x81000 */
+
+static void alioth_reg_dump(const char *name, phys_addr_t base, unsigned int len)
+{
+	void __iomem *va;
+	unsigned int off;
+
+	va = ioremap(base, len);
+	if (!va) {
+		pr_info("alioth: %s ioremap failed\n", name);
+		return;
+	}
+
+	for (off = 0; off < len; off += 4) {
+		u32 v = readl_relaxed(va + off);
+
+		if (v)
+			pr_info("alioth: %s+0x%03x = 0x%08x\n", name, off, v);
+	}
+
+	iounmap(va);
+}
+
 static int alioth_loop_dump_thread(void *unused)
 {
 	int i;
@@ -2689,6 +2728,14 @@ static int alioth_loop_dump_thread(void *unused)
 
 		alioth_probe_state();
 		pr_info("alioth: dump %d dtb=%08x\n", i, alioth_dtb_stamp());
+
+		/* First round only: the bootloader's own DSI/DSC setup is still in
+		 * place, so this is the reference for the register layout. */
+		if (!i) {
+			alioth_reg_dump("dsi0", ALIOTH_DSI0_BASE, 0x1c0);
+			alioth_reg_dump("dsi0b", ALIOTH_DSI0_BASE + 0x2a0, 0x30);
+			alioth_reg_dump("dsc0", ALIOTH_DSC0_BASE, 0x140);
+		}
 
 		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 		len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
