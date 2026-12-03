@@ -371,6 +371,8 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	ctx->dsc.pic_width = 1080;
 	ctx->dsc.pic_height = 2400;
 	ctx->dsc.slice_count = 2;
+	/* vendor qcom,mdss-dsc-slice-per-pkt = <2>: one DSI packet per line */
+	ctx->dsc.slice_per_pkt = 2;
 	ctx->dsc.block_pred_enable = true;
 	ctx->dsc.line_buf_depth = 9;
 

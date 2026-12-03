@@ -93,6 +93,12 @@ struct drm_dsc_config {
 	 */
 	u8 slice_count;
 	/**
+	 * @slice_per_pkt: Number of slices packed into one DSI packet.
+	 * Panel specific (vendor qcom,mdss-dsc-slice-per-pkt); 0 means the
+	 * legacy behaviour of one slice per packet.
+	 */
+	u8 slice_per_pkt;
+	/**
 	 *  @slice_width: Width of each slice in pixels
 	 */
 	u16 slice_width;
