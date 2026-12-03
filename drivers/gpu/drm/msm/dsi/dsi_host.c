@@ -405,14 +405,12 @@ int msm_dsi_runtime_resume(struct device *dev)
  * dispcc's DSI pixel clock source (clk_pixel_ops) can only produce a handful
  * of fixed fractions of its parent (drivers/clk/qcom/clk-rcg2.c
  * frac_table_pixel), and that parent is the DSI PHY pixel divider, which in
- * turn only divides by whole numbers.  With the 1.1 Gbps link the k11a needs,
- * the mode clock (322.391 MHz) is therefore unreachable: clk_set_rate()
- * returns -EINVAL and the pixel clock stays wherever the bootloader left it
- * (73.33 MHz).  In command mode that clock paces the MDP stream, so every
- * frame then misses the frame-done deadline (measured: pp_done every 63 ms
- * instead of 12.8 ms, 30 frame-done timeouts).
- *
- * Pick the smallest reachable rate that is still at least the requested one.
+ * turn only divides by whole numbers.  dsi_calc_pclk() therefore derives the
+ * pixel clock from the panel-declared link rate (bitrate * lanes / bpp), the
+ * same way the vendor stack does, so that it always lands on an exact
+ * divider.  This helper only exists to catch the case where it does not:
+ * walk the fraction table over the reachable PHY divisors and pick the
+ * smallest rate that is still at least the requested one.
  */
 static const struct {
 	unsigned int num;
@@ -705,8 +703,21 @@ static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		 * compression ratio: for k11a 1080x2416@120 RGB888/4 lanes it
 		 * gives ~1.94 Gbps/lane while the panel is rated for 1.1 Gbps
 		 * and decodes garbage when the link runs that fast.
+		 *
+		 * The vendor stack (dsi_ctrl_setup_lm_bpp_and_dsc ->
+		 * dsi_panel_calc_dsi_transfer_time) derives the pixel clock from
+		 * the link instead of from the mode: what the DSI has to clock out
+		 * is (bitrate * lanes) worth of uncompressed pixels, so
+		 *   pclk = panel_bit_clk_rate * lanes / bpp
+		 * which for k11a is 1.1 G * 4 / 24 = 183.33 MHz (PHY /6, RCG 1:1).
+		 * Using the mode clock here (322.391 MHz) is both too fast for the
+		 * command-mode drain and not even reachable by the dispcc pixel
+		 * RCG, which then leaves a stale 73 MHz clock in place and makes
+		 * every frame miss the frame-done deadline.
 		 */
 		msm_host->byte_clk_rate = msm_host->panel_bit_clk_rate / 8;
+		msm_host->pixel_clk_rate =
+			div_u64((u64)msm_host->panel_bit_clk_rate * lanes, bpp);
 	} else {
 		/* CPHY "byte_clk" is in units of 16 bits */
 		if (msm_host->cphy_mode)
