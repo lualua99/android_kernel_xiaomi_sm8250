@@ -522,6 +522,20 @@ static void dpu_hw_sspp_setup_sourceaddress(struct dpu_hw_pipe *ctx,
 	if (_sspp_subblk_offset(ctx, DPU_SSPP_SRC, &idx))
 		return;
 
+	{
+		static bool alioth_once;
+
+		if (!alioth_once) {
+			alioth_once = true;
+			pr_info("alioth-dbg: sspp%d addr0=0x%x addr1=0x%x pitch0=%u %ux%u planes=%u\n",
+				ctx->idx, cfg->layout.plane_addr[0],
+				cfg->layout.plane_addr[1],
+				cfg->layout.plane_pitch[0],
+				cfg->layout.width, cfg->layout.height,
+				cfg->layout.num_planes);
+		}
+	}
+
 	if (rect_mode == DPU_SSPP_RECT_SOLO) {
 		for (i = 0; i < ARRAY_SIZE(cfg->layout.plane_addr); i++)
 			DPU_REG_WRITE(&ctx->hw, SSPP_SRC0_ADDR + idx + i * 0x4,
