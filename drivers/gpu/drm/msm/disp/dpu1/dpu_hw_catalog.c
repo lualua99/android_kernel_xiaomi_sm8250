@@ -1237,12 +1237,18 @@ static struct dpu_dsc_cfg sdm845_dsc[] = {
  * a DSC encoder (the 2:2:1 topology used by dpu_encoder_get_topology) and then
  * hands out NULL blocks, so dpu_encoder_prep_dsc() bails out with "invalid
  * params for DSC" and command mode never produces a frame.
+ *
+ * The base addresses must come from the vendor DT (kona-sde.dtsi:
+ * qcom,sde-dsc-off = <0x81000 0x81400 0x81800 0x81c00>), not from the SDM845
+ * values above: on SM8250 the DSC blocks start at 0x81000, so reusing
+ * 0x80000..0x80c00 programs the wrong registers and the panel receives
+ * uncompressed data labelled as DSC (garbage on screen).
  */
 static struct dpu_dsc_cfg sm8250_dsc[] = {
-	DSC_BLK("dsc_0", DSC_0, 0x80000),
-	DSC_BLK("dsc_1", DSC_1, 0x80400),
-	DSC_BLK("dsc_2", DSC_2, 0x80800),
-	DSC_BLK("dsc_3", DSC_3, 0x80c00),
+	DSC_BLK("dsc_0", DSC_0, 0x81000),
+	DSC_BLK("dsc_1", DSC_1, 0x81400),
+	DSC_BLK("dsc_2", DSC_2, 0x81800),
+	DSC_BLK("dsc_3", DSC_3, 0x81c00),
 };
 
 /*************************************************************

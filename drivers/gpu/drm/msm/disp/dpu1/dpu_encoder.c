@@ -1839,6 +1839,14 @@ static void dpu_encoder_dsc_pipe_cfg(struct dpu_hw_dsc *hw_dsc,
 	if (hw_dsc->ops.dsc_config_thresh)
 		hw_dsc->ops.dsc_config_thresh(hw_dsc, dsc);
 
+	/*
+	 * Without this route the DSC block may encode into nowhere while the
+	 * pingpong/interface still reports frame-done.  The vendor SDE driver
+	 * does this on every pipe enable.
+	 */
+	if (hw_dsc->ops.bind_pingpong_blk)
+		hw_dsc->ops.bind_pingpong_blk(hw_dsc, true, hw_pp->idx);
+
 	if (hw_pp->ops.setup_dsc)
 		hw_pp->ops.setup_dsc(hw_pp);
 
@@ -1876,7 +1884,15 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	dsc_common_mode = 0;
 	pic_width = dsc->pic_width;
 
-	dsc_common_mode = DSC_MODE_SPLIT_PANEL;
+	/*
+	 * The vendor SDE encoder leaves common mode at zero for the
+	 * "n_lm_1_enc_1_intf" case (one DSC feeding one interface) and only
+	 * sets SPLIT_PANEL for the 2-DSC / 2-interface paths.  Setting
+	 * SPLIT_PANEL with a single DSC makes the encoder emit a split stream
+	 * the panel does not expect, even though pp_done still fires.
+	 */
+	if (num_dsc > 1)
+		dsc_common_mode |= DSC_MODE_SPLIT_PANEL;
 	if (dpu_encoder_use_dsc_merge(enc_master->parent))
 		dsc_common_mode |= DSC_MODE_MULTIPLEX;
 	if (enc_master->intf_mode == INTF_MODE_VIDEO)
