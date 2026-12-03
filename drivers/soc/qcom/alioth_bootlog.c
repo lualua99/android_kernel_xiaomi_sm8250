@@ -2688,6 +2688,7 @@ static void alioth_fb_bars(void) { }
  * tells us unambiguously whether that register sits at 0x54 or 0x58.
  */
 #define ALIOTH_DSI0_BASE	0x0ae94000UL
+#define ALIOTH_DSI0_PHY_BASE	0x0ae94400UL	/* phy + lane + pll, 0x800 bytes */
 #define ALIOTH_DSC0_BASE	0x0aeb1000UL	/* MDP 0xae01000 + dsc_0 0x81000 */
 
 static void alioth_reg_dump(const char *name, phys_addr_t base, unsigned int len)
@@ -2735,6 +2736,7 @@ static int alioth_loop_dump_thread(void *unused)
 			alioth_reg_dump("dsi0", ALIOTH_DSI0_BASE, 0x1c0);
 			alioth_reg_dump("dsi0b", ALIOTH_DSI0_BASE + 0x2a0, 0x30);
 			alioth_reg_dump("dsc0", ALIOTH_DSC0_BASE, 0x140);
+			alioth_reg_dump("phy0", ALIOTH_DSI0_PHY_BASE, 0x800);
 		}
 
 		/* Same block once the driver has finished its first modeset, so the
@@ -2742,6 +2744,8 @@ static int alioth_loop_dump_thread(void *unused)
 		if (i == 5) {
 			alioth_reg_dump("dsi0m", ALIOTH_DSI0_BASE, 0x1c0);
 			alioth_reg_dump("dsi0mb", ALIOTH_DSI0_BASE + 0x2a0, 0x30);
+			alioth_reg_dump("phy0m", ALIOTH_DSI0_PHY_BASE, 0x800);
+			alioth_reg_dump("dsc0m", ALIOTH_DSC0_BASE, 0x140);
 		}
 
 		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
