@@ -126,6 +126,9 @@ struct msm_dsi_host {
 	unsigned long pixel_clk_rate;
 	unsigned long esc_clk_rate;
 
+	/* DSI link bit clock declared by the panel (qcom,mdss-dsi-panel-clockrate) */
+	unsigned long panel_bit_clk_rate;
+
 	/* DSI v2 specific clocks */
 	struct clk *src_clk;
 	struct clk *esc_clk_src;
@@ -610,14 +613,27 @@ static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		lanes = 1;
 	}
 
-	/* CPHY "byte_clk" is in units of 16 bits */
-	if (msm_host->cphy_mode)
-		do_div(pclk_bpp, (16 * lanes));
-	else
-		do_div(pclk_bpp, (8 * lanes));
-
 	msm_host->pixel_clk_rate = pclk_rate;
-	msm_host->byte_clk_rate = pclk_bpp;
+
+	if (msm_host->panel_bit_clk_rate) {
+		/*
+		 * A DSC panel only needs the compressed link rate, and vendors
+		 * declare it (qcom,mdss-dsi-panel-clockrate) because the
+		 * uncompressed pixel-clock arithmetic below overshoots by the
+		 * compression ratio: for k11a 1080x2416@120 RGB888/4 lanes it
+		 * gives ~1.94 Gbps/lane while the panel is rated for 1.1 Gbps
+		 * and decodes garbage when the link runs that fast.
+		 */
+		msm_host->byte_clk_rate = msm_host->panel_bit_clk_rate / 8;
+	} else {
+		/* CPHY "byte_clk" is in units of 16 bits */
+		if (msm_host->cphy_mode)
+			do_div(pclk_bpp, (16 * lanes));
+		else
+			do_div(pclk_bpp, (8 * lanes));
+
+		msm_host->byte_clk_rate = pclk_bpp;
+	}
 
 	DBG("pclk=%lu, bclk=%lu", msm_host->pixel_clk_rate,
 				msm_host->byte_clk_rate);
@@ -1632,6 +1648,7 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 					struct mipi_dsi_device *dsi)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	u32 panel_bit_clk_rate;
 	int ret;
 
 	if (dsi->lanes > msm_host->num_data_lanes)
@@ -1643,6 +1660,13 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 	msm_host->mode_flags = dsi->mode_flags;
 	if (dsi->dsc)
 		msm_host->dsc = dsi->dsc;
+
+	/* The panel knows the DSI link rate it was characterised for; upstream
+	 * would otherwise derive it from the uncompressed pixel clock. */
+	if (!of_property_read_u32(dsi->dev.of_node,
+				  "qcom,mdss-dsi-panel-clockrate",
+				  &panel_bit_clk_rate))
+		msm_host->panel_bit_clk_rate = panel_bit_clk_rate;
 
 	/* Some gpios defined in panel DT need to be controlled by host */
 	ret = dsi_host_init_panel_gpios(msm_host, &dsi->dev);
@@ -2383,6 +2407,11 @@ int msm_dsi_host_enable(struct mipi_dsi_host *host)
 		dsi_read(msm_host, REG_DSI_CMD_MDP_STREAM0_CTRL),
 		dsi_read(msm_host, REG_DSI_CMD_MDP_STREAM0_TOTAL),
 		dsi_read(msm_host, REG_DSI_CMD_DMA_CTRL));
+
+	pr_info("alioth-dbg: dsi%d rates panel_bit=%lu byte=%lu pixel=%lu lanes=%u\n",
+		msm_host->id, msm_host->panel_bit_clk_rate,
+		msm_host->byte_clk_rate, msm_host->pixel_clk_rate,
+		msm_host->lanes);
 
 	/* TODO: clock should be turned off for command mode,
 	 * and only turned on before MDP START.

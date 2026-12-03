@@ -206,6 +206,15 @@
 				compatible = "xiaomi,k11a-38-08-0a";
 				reg = <0>;
 
+				/*
+				 * Vendor qcom,mdss-dsi-panel-clockrate, identical for all
+				 * three timings: the panel is characterised for a 1.1 Gbps
+				 * per-lane DSI link.  dsi_host uses it instead of deriving
+				 * the rate from the uncompressed pixel clock (which would
+				 * ask for ~1.94 Gbps/lane on this DSC panel).
+				 */
+				qcom,mdss-dsi-panel-clockrate = <1100000000>;
+
 				vddio-supply = <&panel_vddio>;
 				vci-supply = <&panel_vci>;
 				/*
@@ -227,6 +236,15 @@
 
 			dsi_opp_table: opp-table {
 				compatible = "operating-points-v2";
+
+				/*
+				 * 1.1 Gbps/lane from the panel -> 137.5 MHz byte clock.
+				 * Without this entry the lowest OPP (187.5 MHz) would win
+				 * and the link would still run well above the panel rating.
+				 */
+				opp-137500000 {
+					opp-hz = /bits/ 64 <137500000>;
+				};
 
 				opp-187500000 {
 					opp-hz = /bits/ 64 <187500000>;
