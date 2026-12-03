@@ -2626,6 +2626,12 @@ static u32 alioth_dtb_stamp(void)
  * still shows noise the corruption happens between the buffer and the panel.
  */
 #if IS_ENABLED(CONFIG_FB)
+/*
+ * 6.1 keeps registered_fb[] private to drivers/video/fbdev/core (fb_internal.h
+ * is not visible here), but this is built-in code, so the symbol is linkable.
+ */
+extern struct fb_info *registered_fb[FB_MAX];
+
 static const u32 alioth_bar_colors[] = {
 	0x00ffffff, 0x00ffff00, 0x0000ffff, 0x0000ff00,
 	0x00ff00ff, 0x00ff0000, 0x000000ff, 0x00000000,
