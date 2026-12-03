@@ -54,6 +54,9 @@
 #include <asm/cacheflush.h>
 #include <asm/page.h>
 #include <asm/sysreg.h>
+#if IS_ENABLED(CONFIG_FB)
+#include <linux/fb.h>
+#endif
 
 #include "../../base/base.h"	/* device_private: deferred_probe_reason */
 #include "alioth_font8x8.h"
@@ -2612,6 +2615,57 @@ static u32 alioth_dtb_stamp(void)
 	return sum;
 }
 
+/*
+ * Colour-bar probe for gate 49.
+ *
+ * The display chain reports itself healthy (panel initialised, pp_done every
+ * frame, no underflow) yet the screen shows fast moving colour noise.  Paint
+ * eight SMPTE-ish bars straight into the console framebuffer and clean the
+ * cache: if the panel shows the bars the whole DPU/DSI/DSC/panel path carries
+ * what we write, and the noise is about what was in the buffer before; if it
+ * still shows noise the corruption happens between the buffer and the panel.
+ */
+#if IS_ENABLED(CONFIG_FB)
+static const u32 alioth_bar_colors[] = {
+	0x00ffffff, 0x00ffff00, 0x0000ffff, 0x0000ff00,
+	0x00ff00ff, 0x00ff0000, 0x000000ff, 0x00000000,
+};
+
+static bool alioth_fb_bars_done;
+
+static void alioth_fb_bars(void)
+{
+	struct fb_info *info = registered_fb[0];
+	unsigned int x, y, bars = ARRAY_SIZE(alioth_bar_colors);
+	size_t size;
+
+	if (!info || !info->screen_buffer || !info->fix.line_length)
+		return;
+
+	for (y = 0; y < info->var.yres; y++) {
+		u32 *line = (u32 *)(info->screen_buffer +
+				    (size_t)y * info->fix.line_length);
+
+		for (x = 0; x < info->var.xres; x++)
+			line[x] = alioth_bar_colors[(u64)x * bars / info->var.xres];
+	}
+
+	size = (size_t)info->fix.line_length * info->var.yres;
+	dcache_clean_inval_poc((unsigned long)info->screen_buffer,
+			       (unsigned long)info->screen_buffer + size);
+
+	if (!alioth_fb_bars_done) {
+		alioth_fb_bars_done = true;
+		pr_info("alioth: fb bars %ux%u bpl=%u bpp=%u smem=0x%lx\n",
+			info->var.xres, info->var.yres,
+			info->fix.line_length, info->var.bits_per_pixel,
+			info->fix.smem_start);
+	}
+}
+#else
+static void alioth_fb_bars(void) { }
+#endif
+
 static int alioth_loop_dump_thread(void *unused)
 {
 	int i;
@@ -2634,6 +2688,11 @@ static int alioth_loop_dump_thread(void *unused)
 		len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
 		alioth_log_len = len;
 		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
+
+		/* Last in the round on purpose: fbcon redraws its text on every
+		 * printk above, so the bars have to be the final thing written to
+		 * the scanout buffer. */
+		alioth_fb_bars();
 	}
 
 	return 0;
