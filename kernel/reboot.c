@@ -10,6 +10,7 @@
 #include <linux/atomic.h>
 #include <linux/ctype.h>
 #include <linux/export.h>
+#include <linux/init.h>
 #include <linux/kexec.h>
 #include <linux/kmod.h>
 #include <linux/kmsg_dump.h>
@@ -30,6 +31,22 @@
 
 static int C_A_D = 1;
 struct pid __rcu *cad_pid;
+
+/*
+ * Bring-up aid: init rebooting the machine tears down the block devices
+ * before the panic/shutdown dumper can persist its log.  Log every reboot
+ * at syscall entry (before device_shutdown) and, when requested on the
+ * command line, refuse the request from init so the log writer keeps
+ * running and the reason for the reboot can be read back.
+ */
+static bool alioth_block_init_reboot;
+
+static int __init alioth_block_init_reboot_setup(char *str)
+{
+	alioth_block_init_reboot = true;
+	return 1;
+}
+early_param("alioth_block_init_reboot", alioth_block_init_reboot_setup);
 
 #if defined(CONFIG_ARM)
 #define DEFAULT_REBOOT_MODE		= REBOOT_HARD
@@ -740,6 +757,22 @@ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
 	 */
 	if ((cmd == LINUX_REBOOT_CMD_POWER_OFF) && !kernel_can_power_off())
 		cmd = LINUX_REBOOT_CMD_HALT;
+
+	if (current->pid == 1) {
+		char cbuf[64] = "";
+
+		if (cmd == LINUX_REBOOT_CMD_RESTART2 && arg)
+			strncpy_from_user(cbuf, arg, sizeof(cbuf) - 1);
+		pr_info("alioth: init reboot cmd=%u arg='%s' comm=%s\n",
+			cmd, cbuf, current->comm);
+		if (alioth_block_init_reboot) {
+			pr_info("alioth: init reboot blocked\n");
+			return -EPERM;
+		}
+	} else {
+		pr_info("alioth: reboot cmd=%u comm=%s pid=%d\n",
+			cmd, current->comm, current->pid);
+	}
 
 	mutex_lock(&system_transition_mutex);
 	switch (cmd) {
