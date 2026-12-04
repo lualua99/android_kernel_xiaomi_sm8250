@@ -42,6 +42,20 @@ struct dpu_hw_dsc_ops {
 	 */
 	void (*dsc_config_thresh)(struct dpu_hw_dsc *hw_dsc,
 				  struct drm_dsc_config *dsc);
+
+	/**
+	 * bind_pingpong_blk - route the encoder output to a pingpong block
+	 * @hw_dsc: Pointer to dsc context
+	 * @enable: true to bind, false to release the binding
+	 * @pp: pingpong block that receives the compressed stream
+	 *
+	 * The vendor SDE driver does this on every DSC enable: the DSC output
+	 * is muxed into a pingpong whose data the DSI then reads.  Without the
+	 * mux the DSI reads the uncompressed pixels while the panel decodes
+	 * them as DSC, which looks like a decoder failure on every line.
+	 */
+	void (*bind_pingpong_blk)(struct dpu_hw_dsc *hw_dsc, bool enable,
+				  const enum dpu_pingpong pp);
 };
 
 struct dpu_hw_dsc {

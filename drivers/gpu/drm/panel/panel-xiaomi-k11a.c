@@ -132,28 +132,12 @@ static int k11a_panel_on(struct k11a_panel *ctx)
 	/* TE on */
 	dsi_dcs_write_seq(dsi, 0x35, 0x00);
 
-	/*
-	 * Diagnostic: DSC is switched off (see the probe), so the host sends an
-	 * uncompressed RGB888 stream and the panel must not enable its decoder.
-	 * If the screen now shows what the framebuffer holds, the DPU/DSI data
-	 * path is fine and the corruption is in the DSC path; if it still shows
-	 * noise, the corruption is before the DSC encoder.
-	 */
-	if (ctx->dsi->dsc) {
-		dsi_dcs_write_seq(dsi, 0x9d, 0x01);
-		ret = k11a_panel_send_pps(ctx);
-		if (ret < 0)
-			return ret;
-	} else {
-		/*
-		 * The bootloader leaves the panel's decoder enabled (it drives
-		 * the splash with DSC), and that state survives into Linux, so
-		 * it must be turned off explicitly - otherwise uncompressed
-		 * pixels are still fed to the DSC decoder and the screen shows
-		 * exactly the same garbage as with DSC on.
-		 */
-		dsi_dcs_write_seq(dsi, 0x9d, 0x00);
-	}
+	/* DSC: enable, then the PPS packed from the same config the DPU DSC
+	 * encoder is programmed with. */
+	dsi_dcs_write_seq(dsi, 0x9d, 0x01);
+	ret = k11a_panel_send_pps(ctx);
+	if (ret < 0)
+		return ret;
 
 	/* CASET / PASET */
 	dsi_dcs_write_seq(dsi, 0x2a, 0x00, 0x00, 0x04, 0x37);
@@ -231,7 +215,7 @@ static int k11a_panel_on(struct k11a_panel *ctx)
 		return ret;
 
 	/* 120 Hz frequency select */
-	dsi_dcs_write_seq(dsi, 0x60, 0x00);
+	dsi_dcs_write_seq(dsi, 0x60, 0x10);
 
 	return 0;
 }
@@ -308,14 +292,9 @@ static int k11a_panel_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
-/*
- * 1080x2416 @ ~68 Hz.  With DSC switched off (diagnostic) the stream is
- * uncompressed RGB888, so pclk * 24 / (8 * 4 lanes) must stay inside the
- * panel's 1.1 Gbps/lane link budget: 183.333 MHz * 24 / 32 = 137.5 MHz byte
- * clock = exactly 1.1 Gbps per lane.
- */
+/* 1080x2400 @ 120Hz, vendor timing@2 */
 static const struct drm_display_mode k11a_panel_mode = {
-	.clock = 183333,
+	.clock = (1080 + 16 + 8 + 8) * (2400 + 4 + 4 + 8) * 120 / 1000,
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 16,
 	.hsync_end = 1080 + 16 + 8,
@@ -454,15 +433,7 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	/* command mode: no MIPI_DSI_MODE_VIDEO*; LPM is toggled in on/off */
 	dsi->mode_flags = 0;
-	/*
-	 * Diagnostic: hand the panel no DSC config, so msm drives the DSI in
-	 * plain uncompressed command mode and the DPU never enables its DSC
-	 * encoder.  Everything else (timings, panel init sequence, link rate)
-	 * stays as before, so a correct picture here means the corruption was
-	 * introduced by the DSC encode/decode path.  Restore &ctx->dsc (and the
-	 * 120 Hz mode) once that is settled.
-	 */
-	dsi->dsc = NULL;
+	dsi->dsc = &ctx->dsc;
 
 	drm_panel_init(&ctx->panel, dev, &k11a_panel_funcs,
 		       DRM_MODE_CONNECTOR_DSI);
