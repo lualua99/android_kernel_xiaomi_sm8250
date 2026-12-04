@@ -2770,15 +2770,14 @@ static int alioth_loop_dump_thread(void *unused)
 		pr_info("alioth: dump %d dtb=%08x\n", i, alioth_dtb_stamp());
 
 		/* First round only: the bootloader's own DSI/DSC setup is still in
-		 * place, so this is the reference for the register layout. */
+		 * place, so this is the reference for the register layout.  The DPU
+		 * blocks must not be read this early - their power domain is still
+		 * off and the read hangs the interconnect (95fdd392c), so those are
+		 * only dumped after our own modeset. */
 		if (!i) {
 			alioth_phy_snapshot();
 			alioth_reg_dump("dsi0", ALIOTH_DSI0_BASE, 0x1c0);
 			alioth_reg_dump("dsi0b", ALIOTH_DSI0_BASE + 0x2a0, 0x30);
-			alioth_reg_dump("dsc0", ALIOTH_DSC0_BASE, 0x140);
-			alioth_reg_dump("pp0", ALIOTH_PP0_BASE, 0x120);
-			alioth_reg_dump("ctl2", ALIOTH_CTL2_BASE, 0x1e0);
-			alioth_reg_dump("lm0", ALIOTH_LM0_BASE, 0x100);
 			alioth_reg_dump("phy0", ALIOTH_DSI0_PHY_BASE, 0x800);
 		}
 
