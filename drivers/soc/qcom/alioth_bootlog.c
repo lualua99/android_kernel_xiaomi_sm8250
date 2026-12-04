@@ -2698,11 +2698,6 @@ static void alioth_fb_bars(void) { }
  */
 #define ALIOTH_DSI0_BASE	0x0ae94000UL
 #define ALIOTH_DSI0_PHY_BASE	0x0ae94400UL	/* phy + lane + pll, 0x800 bytes */
-/* The DPU blocks live at 0xae01000 + <catalog offset>. */
-#define ALIOTH_DSC0_BASE	0x0ae82000UL	/* MDP + dsc_0 0x81000 */
-#define ALIOTH_PP0_BASE		0x0ae71000UL	/* MDP + pingpong_0 0x70000 */
-#define ALIOTH_CTL2_BASE	0x0ae02400UL	/* MDP + ctl_2 0x1400 */
-#define ALIOTH_LM0_BASE		0x0ae45000UL	/* MDP + lm_0 0x44000 */
 
 static void alioth_reg_dump(const char *name, phys_addr_t base, unsigned int len)
 {
@@ -2782,15 +2777,14 @@ static int alioth_loop_dump_thread(void *unused)
 		}
 
 		/* Same block once the driver has finished its first modeset, so the
-		 * two dumps can be diffed register by register. */
+		 * two dumps can be diffed register by register.  The DPU blocks cannot
+		 * be read from here: their interconnect access is only alive inside the
+		 * DPU driver's own register windows, a read from this thread hangs the
+		 * bus (the 17e5f533c boot died in round 5). */
 		if (i == 5) {
 			alioth_reg_dump("dsi0m", ALIOTH_DSI0_BASE, 0x1c0);
 			alioth_reg_dump("dsi0mb", ALIOTH_DSI0_BASE + 0x2a0, 0x30);
 			alioth_reg_dump("phy0m", ALIOTH_DSI0_PHY_BASE, 0x800);
-			alioth_reg_dump("dsc0m", ALIOTH_DSC0_BASE, 0x140);
-			alioth_reg_dump("pp0m", ALIOTH_PP0_BASE, 0x120);
-			alioth_reg_dump("ctl2m", ALIOTH_CTL2_BASE, 0x1e0);
-			alioth_reg_dump("lm0m", ALIOTH_LM0_BASE, 0x100);
 		}
 
 		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
