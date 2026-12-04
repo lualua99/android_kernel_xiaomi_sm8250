@@ -1013,6 +1013,78 @@ u64 dpu_kms_get_clk_rate(struct dpu_kms *dpu_kms, char *clock_name)
 	return clk_get_rate(clk);
 }
 
+/*
+ * TEMPORARY (alioth display bring-up): snapshot the DPU/DSI-adjacent blocks.
+ *
+ * The retail kernel ships without /dev/mem, debugfs and /proc/kcore, so the
+ * vendor stack's working DSC configuration cannot be read back from the stock
+ * system at all.  The bootloader, however, brings this very panel up through
+ * the same DPU/DSC chain before Linux starts, so the state it leaves behind is
+ * the reference to diff our own programming against.
+ *
+ * This must run from the DPU driver's own context with the MDSS clocks on;
+ * reading these blocks from the gate 49 kthread hangs the interconnect.
+ */
+void alioth_dump_disp_blocks(struct dpu_kms *dpu_kms, const char *tag)
+{
+	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
+	void __iomem *mmio = dpu_kms->mmio;
+	unsigned int i;
+
+	if (!cat || !mmio)
+		return;
+
+	pr_info("alioth-abl: === %s core_rev=0x%x ===\n", tag, dpu_kms->core_rev);
+
+	for (i = 0; i < cat->pingpong_count; i++) {
+		u32 b = cat->pingpong[i].base;
+
+		pr_info("alioth-abl: %s pp%u base=0x%x te_en=0x%x sync=0x%x dsc_mode=0x%x out_swap=0x%x rdptr=0x%x\n",
+			tag, i, b,
+			readl_relaxed(mmio + b + 0x000),
+			readl_relaxed(mmio + b + 0x004),
+			readl_relaxed(mmio + b + 0x0a0),
+			readl_relaxed(mmio + b + 0x0c8),
+			readl_relaxed(mmio + b + 0x020));
+	}
+
+	for (i = 0; i < cat->dsc_count; i++) {
+		u32 b = cat->dsc[i].base;
+
+		pr_info("alioth-abl: %s dsc%u base=0x%x mode=0x%x enc=0x%x pic=0x%x slice=0x%x chunk=0x%x delay=0x%x bpg=0x%x\n",
+			tag, i, b,
+			readl_relaxed(mmio + b + 0x000),
+			readl_relaxed(mmio + b + 0x004),
+			readl_relaxed(mmio + b + 0x008),
+			readl_relaxed(mmio + b + 0x00c),
+			readl_relaxed(mmio + b + 0x010),
+			readl_relaxed(mmio + b + 0x014),
+			readl_relaxed(mmio + b + 0x028));
+	}
+
+	for (i = 0; i < cat->ctl_count; i++) {
+		u32 b = cat->ctl[i].base;
+
+		pr_info("alioth-abl: %s ctl%u base=0x%x top=0x%x intf_active=0x%x dsc_active=0x%x flush=0x%x dsc_flush=0x%x\n",
+			tag, i, b,
+			readl_relaxed(mmio + b + 0x014),
+			readl_relaxed(mmio + b + 0x0f4),
+			readl_relaxed(mmio + b + 0x0e8),
+			readl_relaxed(mmio + b + 0x018),
+			readl_relaxed(mmio + b + 0x104));
+	}
+
+	for (i = 0; i < cat->intf_count; i++) {
+		u32 b = cat->intf[i].base;
+
+		pr_info("alioth-abl: %s intf%u base=0x%x te=0x%x cfg=0x%x cfg2=0x%x\n",
+			tag, i, b,
+			readl_relaxed(mmio + b + 0x000),
+			readl_relaxed(mmio + b + 0x004),
+			readl_relaxed(mmio + b + 0x060));
+	}
+}
+
 static int dpu_kms_hw_init(struct msm_kms *kms)
 {
 	struct dpu_kms *dpu_kms;
@@ -1080,6 +1152,14 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 		dpu_kms->catalog = NULL;
 		goto power_error;
 	}
+
+	/*
+	 * First thing after the MMIO mapping and pm_runtime_resume(): the
+	 * bootloader's own display setup is still in these registers (nothing of
+	 * ours has been programmed yet), so this is the working reference the
+	 * post-modeset "ours" dump gets diffed against.
+	 */
+	alioth_dump_disp_blocks(dpu_kms, "abl");
 
 	/*
 	 * Now we need to read the HW catalog and initialize resources such as

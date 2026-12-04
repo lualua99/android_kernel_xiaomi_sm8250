@@ -6,6 +6,7 @@
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/delay.h>
 #include "dpu_encoder_phys.h"
+#include "dpu_kms.h"
 #include "dpu_hw_interrupts.h"
 #include "dpu_hw_pingpong.h"
 #include "dpu_core_irq.h"
@@ -794,6 +795,11 @@ static void dpu_encoder_phys_cmd_trigger_start(
 			phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1,
 			alioth_trig_cnt++);
 	dpu_encoder_helper_trigger_start(phys_enc);
+
+	/* Once, right after the first kickoff: the state our own programming
+	 * produces, to diff against the bootloader's "abl" snapshot. */
+	if (alioth_trig_cnt == 1)
+		alioth_dump_disp_blocks(phys_enc->dpu_kms, "ours");
 }
 
 static void dpu_encoder_phys_cmd_init_ops(

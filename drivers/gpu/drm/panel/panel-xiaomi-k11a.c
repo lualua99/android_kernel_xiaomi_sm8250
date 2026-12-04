@@ -214,8 +214,8 @@ static int k11a_panel_on(struct k11a_panel *ctx)
 	if (ret < 0)
 		return ret;
 
-	/* 60 Hz frequency select */
-	dsi_dcs_write_seq(dsi, 0x60, 0x00);
+	/* 120 Hz frequency select */
+	dsi_dcs_write_seq(dsi, 0x60, 0x10);
 
 	return 0;
 }
@@ -293,13 +293,12 @@ static int k11a_panel_unprepare(struct drm_panel *panel)
 }
 
 /*
- * 1080x2416 @ ~68 Hz, uncompressed RGB888: pclk * 24 / (8 * 4 lanes) has to
- * stay inside the panel's 1.1 Gbps/lane budget, and 183.333 MHz gives exactly
- * a 137.5 MHz byte clock.  DSC (120 Hz) is not usable yet - see the DSC notes
- * in AGENTS.md - so the panel runs in its plain command mode for now.
+ * 1080x2416 @ 120 Hz, vendor timing@2, with DSC enabled.  The DPU/DSC block
+ * runs at dsi_calc_pclk()'s compressed rate (1.1 G * 4 lanes / 24 bpp =
+ * 183.33 MHz), the mode clock below only fixes the frame timing.
  */
 static const struct drm_display_mode k11a_panel_mode = {
-	.clock = 183333,
+	.clock = 322391,
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 16,
 	.hsync_end = 1080 + 16 + 8,

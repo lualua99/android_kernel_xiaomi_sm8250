@@ -195,4 +195,7 @@ void dpu_disable_vblank(struct msm_kms *kms, struct drm_crtc *crtc);
  */
 u64 dpu_kms_get_clk_rate(struct dpu_kms *dpu_kms, char *clock_name);
 
+/* TEMPORARY alioth bring-up helper: dump PP/DSC/CTL/INTF registers. */
+void alioth_dump_disp_blocks(struct dpu_kms *dpu_kms, const char *tag);
+
 #endif /* __dpu_kms_H__ */
