@@ -133,12 +133,10 @@ static int k11a_panel_on(struct k11a_panel *ctx)
 	dsi_dcs_write_seq(dsi, 0x35, 0x00);
 
 	/*
-	 * Diagnostic: the DSI keeps compressing (dsi->dsc is set, so WC/total
-	 * stay compressed), but the panel's decoder is left off and no PPS is
-	 * sent.  If the DPU DSC encoder really sits in the data path the panel
-	 * then paints the compressed bytes as pixels (noise); if the encoder is
-	 * not in the path, the first 1080 bytes of every raw line reach the
-	 * panel, which shows the left third of the image as real content.
+	 * Diagnostic left in place while DSC is still being debugged: with the
+	 * DPU's DSC encoder not reaching the pingpong the compressed path only
+	 * produces noise, so the panel is driven uncompressed at ~68 Hz (mode
+	 * below) and its own decoder is explicitly switched off.
 	 */
 	dsi_dcs_write_seq(dsi, 0x9d, 0x00);
 
@@ -217,8 +215,8 @@ static int k11a_panel_on(struct k11a_panel *ctx)
 	if (ret < 0)
 		return ret;
 
-	/* 120 Hz frequency select */
-	dsi_dcs_write_seq(dsi, 0x60, 0x10);
+	/* 60 Hz frequency select */
+	dsi_dcs_write_seq(dsi, 0x60, 0x00);
 
 	return 0;
 }
@@ -295,9 +293,14 @@ static int k11a_panel_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
-/* 1080x2400 @ 120Hz, vendor timing@2 */
+/*
+ * 1080x2416 @ ~68 Hz, uncompressed RGB888: pclk * 24 / (8 * 4 lanes) has to
+ * stay inside the panel's 1.1 Gbps/lane budget, and 183.333 MHz gives exactly
+ * a 137.5 MHz byte clock.  DSC (120 Hz) is not usable yet - see the DSC notes
+ * in AGENTS.md - so the panel runs in its plain command mode for now.
+ */
 static const struct drm_display_mode k11a_panel_mode = {
-	.clock = (1080 + 16 + 8 + 8) * (2400 + 4 + 4 + 8) * 120 / 1000,
+	.clock = 183333,
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 16,
 	.hsync_end = 1080 + 16 + 8,
@@ -436,7 +439,12 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	/* command mode: no MIPI_DSI_MODE_VIDEO*; LPM is toggled in on/off */
 	dsi->mode_flags = 0;
-	dsi->dsc = &ctx->dsc;
+	/*
+	 * DSC is off until the DPU's encoder output can be routed into the
+	 * pingpong: with dsc set, the host frames the stream as compressed while
+	 * the pingpong still carries raw pixels, so the panel decodes noise.
+	 */
+	dsi->dsc = NULL;
 
 	drm_panel_init(&ctx->panel, dev, &k11a_panel_funcs,
 		       DRM_MODE_CONNECTOR_DSI);
