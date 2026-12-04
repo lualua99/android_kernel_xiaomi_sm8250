@@ -16,6 +16,7 @@ on:
         type: choice
         options:
           - alioth
+          - alioth_android
       ksu:
         description: 'Enable KernelSU (ReSukiSU) -- M7, not implemented yet'
         required: true
@@ -66,7 +67,11 @@ jobs:
 
     # push builds use the defaults below; workflow_dispatch can override them
     env:
-      DEVICE: ${{ inputs.device || 'alioth' }}
+      # alioth_android_defconfig = alioth bring-up config + Android userspace
+      # requirements (binder/SELinux/ext4/erofs/f2fs/dm-verity).  Push builds
+      # use it for now; switch back to 'alioth' once the Android experiment is
+      # over.
+      DEVICE: ${{ inputs.device || 'alioth_android' }}
       TARGET_OS: ${{ inputs.target_os || 'aosp' }}
       KSU: ${{ inputs.ksu || 'false' }}
       DTBS: ${{ inputs.dtbs || 'false' }}
