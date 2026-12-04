@@ -909,6 +909,22 @@ static void dsi_ctrl_config(struct msm_dsi_host *msm_host, bool enable,
 		data |= DSI_CMD_MODE_MDP_CTRL2_DST_FORMAT2(
 				CMD_DST_FORMAT_RGB565);
 		dsi_write(msm_host, REG_DSI_CMD_MODE_MDP_CTRL2, data);
+
+		/*
+		 * Command-mode MDP control: the bootloader - the only stack known
+		 * to drive this panel with DSC - programs
+		 * max_cmd_packets_interleave = 1 here (0x00100008, together with
+		 * DST_FORMAT = RGB888).  Upstream never writes this register at
+		 * all, so it stays at the reset value of 0 while the panel needs
+		 * both slices of a line sent back to back; without the interleave
+		 * the second packet is not started inside the same line time and
+		 * the panel's DSC decoder runs dry, which renders as one flat
+		 * colour per line even though everything else reads back fine.
+		 */
+		data = dsi_read(msm_host, REG_DSI_CMD_MODE_MDP_CTRL);
+		data &= ~DSI_CMD_MODE_MDP_CTRL_MAX_PKT_INTERLEAVE__MASK;
+		data |= 1 << DSI_CMD_MODE_MDP_CTRL_MAX_PKT_INTERLEAVE__SHIFT;
+		dsi_write(msm_host, REG_DSI_CMD_MODE_MDP_CTRL, data);
 	}
 
 	dsi_write(msm_host, REG_DSI_CMD_DMA_CTRL,
