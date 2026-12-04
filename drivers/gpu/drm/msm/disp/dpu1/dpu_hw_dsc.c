@@ -29,6 +29,41 @@
 #define DSC_RANGE_MAX_QP                0x0B0
 #define DSC_RANGE_BPG_OFFSET            0x0EC
 
+/*
+ * DSC_CTL(m) is relative to the DSC block base: DSC_0 uses 0x1800,
+ * DSC_1 0x1404, DSC_2 0x1008, DSC_3 0xC04.  The register muxes the DSC
+ * encoder's compressed output into one pingpong block.
+ */
+#define DSC_CTL(m) \
+	(((m) == DSC_NONE || (m) >= DSC_MAX) ? 0 : (0x1800 - 0x3fc * ((m) - 1)))
+
+/*
+ * Route the DSC output to a pingpong.  The vendor SDE driver does this on
+ * every pipe enable for kona (ctl_rev 1.0.0 selects SDE_DSC_OUTPUT_CTRL); with
+ * the mux left at its default the pingpong keeps feeding DSI raw pixels while
+ * the panel decodes them as DSC, which renders as full-screen noise.
+ */
+static void dpu_hw_dsc_bind_pingpong_blk(struct dpu_hw_dsc *hw_dsc,
+					 bool enable,
+					 const enum dpu_pingpong pp)
+{
+	struct dpu_hw_blk_reg_map *c;
+	int mux_cfg = 0xf;
+	u32 dsc_ctl_offset;
+
+	if (!hw_dsc)
+		return;
+
+	c = &hw_dsc->hw;
+	dsc_ctl_offset = DSC_CTL(hw_dsc->idx);
+
+	if (enable)
+		mux_cfg = (pp - PINGPONG_0) & 0x7;
+
+	if (dsc_ctl_offset)
+		DPU_REG_WRITE(c, dsc_ctl_offset, mux_cfg);
+}
+
 static void dpu_hw_dsc_disable(struct dpu_hw_dsc *dsc)
 {
 	struct dpu_hw_blk_reg_map *c = &dsc->hw;
@@ -191,6 +226,7 @@ static void _setup_dsc_ops(struct dpu_hw_dsc_ops *ops,
 	ops->dsc_disable = dpu_hw_dsc_disable;
 	ops->dsc_config = dpu_hw_dsc_config;
 	ops->dsc_config_thresh = dpu_hw_dsc_config_thresh;
+	ops->bind_pingpong_blk = dpu_hw_dsc_bind_pingpong_blk;
 };
 
 struct dpu_hw_dsc *dpu_hw_dsc_init(enum dpu_dsc idx, void __iomem *addr,

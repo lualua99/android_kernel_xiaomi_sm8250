@@ -6,6 +6,8 @@
 
 #include <drm/display/drm_dsc.h>
 
+#include "dpu_hw_mdss.h"
+
 #define DSC_MODE_SPLIT_PANEL            BIT(0)
 #define DSC_MODE_MULTIPLEX              BIT(1)
 #define DSC_MODE_VIDEO                  BIT(2)
@@ -42,6 +44,16 @@ struct dpu_hw_dsc_ops {
 	 */
 	void (*dsc_config_thresh)(struct dpu_hw_dsc *hw_dsc,
 				  struct drm_dsc_config *dsc);
+
+	/**
+	 * bind_pingpong_blk - route the DSC output to a pingpong block
+	 * @hw_dsc: Pointer to dsc context
+	 * @enable: connect (true) or disconnect (false)
+	 * @pp: pingpong block to connect to
+	 */
+	void (*bind_pingpong_blk)(struct dpu_hw_dsc *hw_dsc,
+				  bool enable,
+				  const enum dpu_pingpong pp);
 };
 
 struct dpu_hw_dsc {

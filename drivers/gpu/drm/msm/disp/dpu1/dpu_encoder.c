@@ -1842,6 +1842,15 @@ static void dpu_encoder_dsc_pipe_cfg(struct dpu_hw_dsc *hw_dsc,
 	if (hw_pp->ops.setup_dsc)
 		hw_pp->ops.setup_dsc(hw_pp);
 
+	/*
+	 * Mux the compressed DSC stream into this pingpong.  kona selects the
+	 * vendor's SDE_DSC_OUTPUT_CTRL feature (ctl_rev 1.0.0), so the vendor
+	 * driver writes DSC_CTL here on every enable; without it the pingpong
+	 * still feeds DSI, but with raw pixels the panel decodes as DSC.
+	 */
+	if (hw_dsc->ops.bind_pingpong_blk)
+		hw_dsc->ops.bind_pingpong_blk(hw_dsc, true, hw_pp->idx);
+
 	if (hw_pp->ops.enable_dsc)
 		hw_pp->ops.enable_dsc(hw_pp);
 }

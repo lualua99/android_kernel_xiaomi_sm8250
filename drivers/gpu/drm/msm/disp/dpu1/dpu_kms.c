@@ -1051,7 +1051,7 @@ void alioth_dump_disp_blocks(struct dpu_kms *dpu_kms, const char *tag)
 	for (i = 0; i < cat->dsc_count; i++) {
 		u32 b = cat->dsc[i].base;
 
-		pr_info("alioth-abl: %s dsc%u base=0x%x mode=0x%x enc=0x%x pic=0x%x slice=0x%x chunk=0x%x delay=0x%x bpg=0x%x\n",
+		pr_info("alioth-abl: %s dsc%u base=0x%x mode=0x%x enc=0x%x pic=0x%x slice=0x%x chunk=0x%x delay=0x%x bpg=0x%x ctl=0x%x\n",
 			tag, i, b,
 			readl_relaxed(mmio + b + 0x000),
 			readl_relaxed(mmio + b + 0x004),
@@ -1059,7 +1059,8 @@ void alioth_dump_disp_blocks(struct dpu_kms *dpu_kms, const char *tag)
 			readl_relaxed(mmio + b + 0x00c),
 			readl_relaxed(mmio + b + 0x010),
 			readl_relaxed(mmio + b + 0x014),
-			readl_relaxed(mmio + b + 0x028));
+			readl_relaxed(mmio + b + 0x028),
+			readl_relaxed(mmio + b + (0x1800 - 0x3fc * i)));
 	}
 
 	for (i = 0; i < cat->ctl_count; i++) {
