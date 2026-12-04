@@ -29,4 +29,5 @@ obj-$(CONFIG_QCOM_RPMHPD) += rpmhpd.o
 obj-$(CONFIG_QCOM_RPMPD) += rpmpd.o
 obj-$(CONFIG_QCOM_KRYO_L2_ACCESSORS) +=	kryo-l2-accessors.o
 obj-$(CONFIG_QCOM_ICC_BWMON)	+= icc-bwmon.o
+obj-$(CONFIG_QCOM_SCM_LEGACY)	+= scm.o qtee_shmbridge.o
 obj-$(CONFIG_ALIOTH_BOOTLOG)	+= alioth_bootlog.o

@@ -248,6 +248,16 @@ config QCOM_ICC_BWMON
 	  the fixed bandwidth votes from cpufreq (CPU nodes) thus achieve high
 	  memory throughput even with lower CPU frequencies.
 
+config QCOM_SCM_LEGACY
+	bool "Qualcomm legacy SCM interface (QTI vendor ABI)"
+	depends on ARCH_QCOM || COMPILE_TEST
+	help
+	  Vendor SCM interface (scm_call2 and friends) used by QSEECOM and
+	  other QTI drivers.  This is not the DT-based upstream qcom_scm
+	  driver: it issues raw SMC calls and needs no device tree node.
+	  It also builds the qtee shared-memory bridge used to pass the
+	  extra SCM arguments.
+
 config ALIOTH_BOOTLOG
 	bool "alioth: save kernel log to oops partition on stalled boot"
 	depends on ARCH_QCOM || COMPILE_TEST
