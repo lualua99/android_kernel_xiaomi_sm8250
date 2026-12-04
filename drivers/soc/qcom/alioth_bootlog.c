@@ -2660,6 +2660,25 @@ static void alioth_fb_bars(void)
 	dcache_clean_inval_poc((unsigned long)info->screen_buffer,
 			       (unsigned long)info->screen_buffer + size);
 
+	/*
+	 * Read the buffer back a few frames later.  If the DPU's DSC encoder
+	 * really compresses and writes its output back into this scanout buffer
+	 * the words will no longer be the bars painted above; if they still are,
+	 * nothing but us has touched the buffer and the compressed stream never
+	 * reaches the pingpong.
+	 */
+	alioth_spin_ms(50);
+	{
+		u32 *p0 = (u32 *)info->screen_buffer;
+		u32 *p1 = (u32 *)(info->screen_buffer +
+				  (size_t)1200 * info->fix.line_length);
+
+		dcache_inval_poc((unsigned long)p0, (unsigned long)p0 + 16);
+		dcache_inval_poc((unsigned long)p1, (unsigned long)p1 + 16);
+		pr_info("alioth: fb rb %08x %08x %08x %08x | %08x %08x %08x %08x\n",
+			p0[0], p0[1], p0[2], p0[3], p1[0], p1[1], p1[2], p1[3]);
+	}
+
 	if (!alioth_fb_bars_done) {
 		alioth_fb_bars_done = true;
 		pr_info("alioth: fb bars %ux%u bpl=%u bpp=%u smem=0x%lx\n",

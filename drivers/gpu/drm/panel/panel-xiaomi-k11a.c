@@ -132,13 +132,12 @@ static int k11a_panel_on(struct k11a_panel *ctx)
 	/* TE on */
 	dsi_dcs_write_seq(dsi, 0x35, 0x00);
 
-	/*
-	 * Diagnostic left in place while DSC is still being debugged: with the
-	 * DPU's DSC encoder not reaching the pingpong the compressed path only
-	 * produces noise, so the panel is driven uncompressed at ~68 Hz (mode
-	 * below) and its own decoder is explicitly switched off.
-	 */
-	dsi_dcs_write_seq(dsi, 0x9d, 0x00);
+	/* DSC: enable, then the PPS packed from the same config the DPU DSC
+	 * encoder is programmed with. */
+	dsi_dcs_write_seq(dsi, 0x9d, 0x01);
+	ret = k11a_panel_send_pps(ctx);
+	if (ret < 0)
+		return ret;
 
 	/* CASET / PASET */
 	dsi_dcs_write_seq(dsi, 0x2a, 0x00, 0x00, 0x04, 0x37);
@@ -440,11 +439,11 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	/* command mode: no MIPI_DSI_MODE_VIDEO*; LPM is toggled in on/off */
 	dsi->mode_flags = 0;
 	/*
-	 * DSC is off until the DPU's encoder output can be routed into the
-	 * pingpong: with dsc set, the host frames the stream as compressed while
-	 * the pingpong still carries raw pixels, so the panel decodes noise.
+	 * Probe build: DSC back on (see the 0x9d/0x9e writes in k11a_panel_on)
+	 * to check whether the encoder really writes compressed data back into
+	 * the scanout buffer.
 	 */
-	dsi->dsc = NULL;
+	dsi->dsc = &ctx->dsc;
 
 	drm_panel_init(&ctx->panel, dev, &k11a_panel_funcs,
 		       DRM_MODE_CONNECTOR_DSI);
