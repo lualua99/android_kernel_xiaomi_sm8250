@@ -415,14 +415,14 @@ static int k11a_panel_probe(struct mipi_dsi_device *dsi)
 	ctx->dsc.pic_height = 2400;
 	ctx->dsc.slice_count = 2;
 	/*
-	 * One slice per DSI packet.  The vendor DT says slice-per-pkt = 2, but
-	 * the bootloader - the only stack that demonstrably drives this panel
-	 * correctly - programs WC = 541 and pkt_per_line = 2, i.e. two packets
-	 * of one slice each per line.  With two slices per packet (WC = 1081)
-	 * the whole DSI/DPU pipeline stays healthy while the panel decodes
-	 * structureless noise.
+	 * Vendor qcom,mdss-dsc-slice-per-pkt = <2>: one DSI packet per line
+	 * carrying both slices (WC = 2 * 540 + 1 = 1081).  The earlier runs that
+	 * "proved" one slice per packet were done while the DPU's DSC block was
+	 * programmed 0x1000 off its real address, so they never exercised the
+	 * encoder at all; with the encoder finally active this is the vendor
+	 * value to use.
 	 */
-	ctx->dsc.slice_per_pkt = 1;
+	ctx->dsc.slice_per_pkt = 2;
 	ctx->dsc.block_pred_enable = true;
 	ctx->dsc.line_buf_depth = 9;
 
