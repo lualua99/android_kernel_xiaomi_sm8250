@@ -91,7 +91,7 @@ static const u8 k11a_pps_vendor[128] = {
  * decodes with different parameters than the encoder used, which looks like
  * correct frame pacing but garbage pixels.
  */
-static int k11a_panel_send_pps(struct k11a_panel *ctx)
+static int __maybe_unused k11a_panel_send_pps(struct k11a_panel *ctx)
 {
 	struct drm_dsc_picture_parameter_set pps;
 	u8 buf[1 + sizeof(pps)];
@@ -132,12 +132,15 @@ static int k11a_panel_on(struct k11a_panel *ctx)
 	/* TE on */
 	dsi_dcs_write_seq(dsi, 0x35, 0x00);
 
-	/* DSC: enable, then the PPS packed from the same config the DPU DSC
-	 * encoder is programmed with. */
-	dsi_dcs_write_seq(dsi, 0x9d, 0x01);
-	ret = k11a_panel_send_pps(ctx);
-	if (ret < 0)
-		return ret;
+	/*
+	 * Diagnostic: the DSI keeps compressing (dsi->dsc is set, so WC/total
+	 * stay compressed), but the panel's decoder is left off and no PPS is
+	 * sent.  If the DPU DSC encoder really sits in the data path the panel
+	 * then paints the compressed bytes as pixels (noise); if the encoder is
+	 * not in the path, the first 1080 bytes of every raw line reach the
+	 * panel, which shows the left third of the image as real content.
+	 */
+	dsi_dcs_write_seq(dsi, 0x9d, 0x00);
 
 	/* CASET / PASET */
 	dsi_dcs_write_seq(dsi, 0x2a, 0x00, 0x00, 0x04, 0x37);
