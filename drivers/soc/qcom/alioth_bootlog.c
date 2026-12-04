@@ -2638,11 +2638,19 @@ static const u32 alioth_bar_colors[] = {
 };
 
 static bool alioth_fb_bars_done;
+/*
+ * Alternate between the eight bars and a solid red frame every round.  If the
+ * panel never changes, it is not showing what we write at all (the noise is
+ * some stale panel state); if it follows, the data reaches the panel and only
+ * the decoding is wrong.
+ */
+static unsigned int alioth_fb_bars_round;
 
 static void alioth_fb_bars(void)
 {
 	struct fb_info *info = registered_fb[0];
 	unsigned int x, y, bars = ARRAY_SIZE(alioth_bar_colors);
+	bool solid = alioth_fb_bars_round++ & 1;
 	size_t size;
 
 	if (!info || !info->screen_buffer || !info->fix.line_length)
@@ -2653,7 +2661,8 @@ static void alioth_fb_bars(void)
 				    (size_t)y * info->fix.line_length);
 
 		for (x = 0; x < info->var.xres; x++)
-			line[x] = alioth_bar_colors[(u64)x * bars / info->var.xres];
+			line[x] = solid ? 0x00ff0000 :
+				alioth_bar_colors[(u64)x * bars / info->var.xres];
 	}
 
 	size = (size_t)info->fix.line_length * info->var.yres;
@@ -2662,7 +2671,7 @@ static void alioth_fb_bars(void)
 
 	if (!alioth_fb_bars_done) {
 		alioth_fb_bars_done = true;
-		pr_info("alioth: fb bars %ux%u bpl=%u bpp=%u smem=0x%lx\n",
+		pr_info("alioth: fb bars/red alternate %ux%u bpl=%u bpp=%u smem=0x%lx\n",
 			info->var.xres, info->var.yres,
 			info->fix.line_length, info->var.bits_per_pixel,
 			info->fix.smem_start);

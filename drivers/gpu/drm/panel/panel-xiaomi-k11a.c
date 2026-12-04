@@ -144,6 +144,15 @@ static int k11a_panel_on(struct k11a_panel *ctx)
 		ret = k11a_panel_send_pps(ctx);
 		if (ret < 0)
 			return ret;
+	} else {
+		/*
+		 * The bootloader leaves the panel's decoder enabled (it drives
+		 * the splash with DSC), and that state survives into Linux, so
+		 * it must be turned off explicitly - otherwise uncompressed
+		 * pixels are still fed to the DSC decoder and the screen shows
+		 * exactly the same garbage as with DSC on.
+		 */
+		dsi_dcs_write_seq(dsi, 0x9d, 0x00);
 	}
 
 	/* CASET / PASET */
