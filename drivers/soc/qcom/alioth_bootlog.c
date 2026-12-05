@@ -2672,14 +2672,14 @@ static const u32 alioth_bar_colors[] = {
 	0x00ff00ff, 0x00ff0000, 0x000000ff, 0x00000000,
 };
 
-static bool __maybe_unused alioth_fb_bars_done;
+static bool alioth_fb_bars_done;
 
 /*
  * Whole-screen solid colour.  Memory only, no block I/O: the panel keeps
  * scanning this buffer even if every I/O path is stuck, so the colour on
  * screen is a liveness signal that survives a dead block layer.
  */
-static void __maybe_unused alioth_fb_fill(u32 color)
+static void alioth_fb_fill(u32 color)
 {
 	struct fb_info *info = registered_fb[0];
 	size_t size;
@@ -2700,120 +2700,7 @@ static void __maybe_unused alioth_fb_fill(u32 color)
 			       (unsigned long)info->screen_buffer + size);
 }
 
-/*
- * Diagnostic progress bar: black screen, white bar across the top whose
- * width is done/total.  Pure memory, so it reports how far the writer got
- * even when every write fails.
- */
-static void __maybe_unused alioth_fb_progress(unsigned int done, unsigned int total)
-{
-	struct fb_info *info = registered_fb[0];
-	unsigned int x, y, w;
-	size_t size;
-
-	if (!info || !info->screen_buffer || !info->fix.line_length)
-		return;
-
-	if (!total)
-		total = 1;
-	w = (unsigned int)((u64)info->var.xres * done / total);
-
-	for (y = 0; y < info->var.yres; y++) {
-		u32 *line = (u32 *)(info->screen_buffer +
-				    (size_t)y * info->fix.line_length);
-
-		for (x = 0; x < info->var.xres; x++)
-			line[x] = (y < 120 && x < w) ? 0x00ffffff : 0;
-	}
-
-	size = (size_t)info->fix.line_length * info->var.yres;
-	dcache_clean_inval_poc((unsigned long)info->screen_buffer,
-			       (unsigned long)info->screen_buffer + size);
-}
-
-/*
- * Diagnostic status screen, pure memory:
- *   row 0..120    white bar  = round / rounds
- *   row 140..260  green bar  = seconds / secs_max
- *   square at (800,1200)     = last completed stage of the round
- * The panel keeps scanning the buffer, so the last painted state is the
- * last thing the kernel managed to do.
- */
-static void alioth_fb_status(unsigned int round, unsigned int rounds,
-			     unsigned int secs, unsigned int secs_max,
-			     u32 stage)
-{
-	struct fb_info *info = registered_fb[0];
-	unsigned int x, y, w1, w2, x1, y1;
-	size_t size;
-
-	if (!info || !info->screen_buffer || !info->fix.line_length)
-		return;
-
-	if (!rounds)
-		rounds = 1;
-	if (!secs_max)
-		secs_max = 1;
-	w1 = (unsigned int)((u64)info->var.xres * round / rounds);
-	w2 = (unsigned int)((u64)info->var.xres * secs / secs_max);
-
-	for (y = 0; y < info->var.yres; y++) {
-		u32 *line = (u32 *)(info->screen_buffer +
-				    (size_t)y * info->fix.line_length);
-
-		for (x = 0; x < info->var.xres; x++) {
-			u32 c = 0;
-
-			if (y < 120 && x < w1)
-				c = 0x00ffffff;
-			else if (y >= 140 && y < 260 && x < w2)
-				c = 0x0000ff00;
-			line[x] = c;
-		}
-	}
-
-	x1 = min(800u + 200u, info->var.xres);
-	y1 = min(1200u + 200u, info->var.yres);
-	for (y = 1200; y < y1; y++) {
-		u32 *line = (u32 *)(info->screen_buffer +
-				    (size_t)y * info->fix.line_length);
-
-		for (x = 800; x < x1; x++)
-			line[x] = stage;
-	}
-
-	size = (size_t)info->fix.line_length * info->var.yres;
-	dcache_clean_inval_poc((unsigned long)info->screen_buffer,
-			       (unsigned long)info->screen_buffer + size);
-}
-
-/* Small solid square, so it cannot hide the progress bar. */
-static void alioth_fb_square(u32 color, unsigned int x0, unsigned int y0,
-			     unsigned int w, unsigned int h)
-{
-	struct fb_info *info = registered_fb[0];
-	unsigned int x, y, x1, y1;
-
-	if (!info || !info->screen_buffer || !info->fix.line_length)
-		return;
-
-	x1 = min(x0 + w, info->var.xres);
-	y1 = min(y0 + h, info->var.yres);
-	for (y = y0; y < y1; y++) {
-		u32 *line = (u32 *)(info->screen_buffer +
-				    (size_t)y * info->fix.line_length);
-
-		for (x = x0; x < x1; x++)
-			line[x] = color;
-	}
-
-	dcache_clean_inval_poc((unsigned long)(info->screen_buffer +
-				(size_t)y0 * info->fix.line_length),
-			       (unsigned long)(info->screen_buffer +
-				(size_t)y1 * info->fix.line_length));
-}
-
-static void __maybe_unused alioth_fb_bars(void)
+static void alioth_fb_bars(void)
 {
 	struct fb_info *info = registered_fb[0];
 	unsigned int x, y, bars = ARRAY_SIZE(alioth_bar_colors);
@@ -2862,11 +2749,8 @@ static void __maybe_unused alioth_fb_bars(void)
 	}
 }
 #else
-static void __maybe_unused alioth_fb_bars(void) { }
-static void __maybe_unused alioth_fb_fill(u32 color) { }
-static void __maybe_unused alioth_fb_progress(unsigned int done, unsigned int total) { }
-static void alioth_fb_square(u32 color, unsigned int x0, unsigned int y0,
-			     unsigned int w, unsigned int h) { }
+static void alioth_fb_bars(void) { }
+static void alioth_fb_fill(u32 color) { }
 #endif
 
 /*
@@ -2950,17 +2834,8 @@ static int alioth_loop_dump_thread(void *unused)
 		if (i)
 			alioth_spin_ms(i < 20 ? 200 : 1000);
 
-		/* Diagnostic build: report progress on the panel only.  No
-		 * minidump write and no console output, so this separates "the
-		 * block write hangs" from "the kernel is gone". */
-		alioth_fb_status(i + 1, ALIOTH_LOOP_DUMP_TIMES,
-				 (unsigned int)ktime_get_seconds(), 20,
-				 0x00ffffff);
-
 		alioth_probe_state();
 		pr_info("alioth: dump %d dtb=%08x\n", i, alioth_dtb_stamp());
-		/* Yellow: probe_state() and pr_info() returned. */
-		alioth_fb_square(0x00ffff00, 800, 1200, 200, 200);
 
 		/* First round only: the bootloader's own DSI/DSC setup is still in
 		 * place, so this is the reference for the register layout.  The DPU
@@ -2997,10 +2872,12 @@ static int alioth_loop_dump_thread(void *unused)
 		memcpy(alioth_logbuf, live, hlen);
 		len = hlen + alioth_collect_log_at(hlen);
 		alioth_log_len = len;
-		/* Diagnostic build: the minidump write is disabled on purpose. */
-		alioth_write_ret = 0;
-		/* Green: the kmsg dump returned too. */
-		alioth_fb_square(0x0000ff00, 800, 1200, 200, 200);
+		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
+
+		/* Last in the round on purpose: fbcon redraws its text on every
+		 * printk above, so the bars have to be the final thing written to
+		 * the scanout buffer. */
+		alioth_fb_bars();
 	}
 
 	return 0;
@@ -3034,9 +2911,9 @@ static int alioth_late_dump_thread(void *unused)
 		size_t hlen, len;
 
 		alioth_spin_ms(5000);
-		/* Paint the square before anything that can block: it proves the
-		 * CPU still runs even if the kmsg dump below never returns. */
-		alioth_fb_square(beat_colors[i - 1], 60, 1200, 240, 240);
+		/* Paint first: the colour proves the CPU still runs even if the
+		 * block write below never returns. */
+		alioth_fb_fill(beat_colors[i - 1]);
 		hlen = scnprintf(hdr, sizeof(hdr),
 				 "==== late %d t=%us dtb=%08x ====\n", i,
 				 (unsigned int)ktime_get_seconds(),
@@ -3044,8 +2921,11 @@ static int alioth_late_dump_thread(void *unused)
 		memcpy(alioth_latebuf, hdr, hlen);
 		len = hlen + alioth_collect_log_buf(alioth_latebuf,
 						    sizeof(alioth_latebuf), hlen);
-		/* Diagnostic build: no block write either. */
-		(void)len;
+		if (alioth_dump_bdev)
+			alioth_write_bdev(alioth_dump_bdev, ALIOTH_OOPS_OFFSET,
+					  alioth_latebuf, len);
+		else
+			alioth_write_oops(alioth_latebuf, len);
 	}
 
 	return 0;

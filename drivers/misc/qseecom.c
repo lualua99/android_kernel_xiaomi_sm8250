@@ -8364,10 +8364,32 @@ static long __qseecom_ioctl(struct file *file,
 	return ret;
 }
 
+/*
+ * Debug switch: with "alioth_qseecom_dry" on the kernel command line the
+ * driver never enters the secure world.  The Android boot dies right after
+ * keymaster and vold come up, and an SMC that never returns would park the
+ * CPU inside EL3, so this tells a hang inside SCM apart from the rest of
+ * the boot without touching the userspace side.
+ */
+static bool alioth_qseecom_dry;
+
+static int __init alioth_qseecom_dry_setup(char *str)
+{
+	alioth_qseecom_dry = true;
+	return 1;
+}
+__setup("alioth_qseecom_dry", alioth_qseecom_dry_setup);
+
 static int qseecom_open(struct inode *inode, struct file *file)
 {
 	int ret = 0;
 	struct qseecom_dev_handle *data;
+
+	if (alioth_qseecom_dry) {
+		pr_info("alioth: qseecom dry open by %s:%d\n",
+			current->comm, current->pid);
+		return -ENODEV;
+	}
 
 	pr_info("open by %s:%d\n", current->comm, current->pid);
 
@@ -8481,6 +8503,12 @@ static long qseecom_ioctl(struct file *file,
 			unsigned int cmd, unsigned long arg)
 {
 	long ret;
+
+	if (alioth_qseecom_dry) {
+		pr_info("alioth: qseecom dry ioctl %#x (%s:%d)\n",
+			cmd, current->comm, current->pid);
+		return -EIO;
+	}
 
 	ret = __qseecom_ioctl(file, cmd, arg);
 	if (ret || cmd == QSEECOM_IOCTL_LOAD_APP_REQ ||
