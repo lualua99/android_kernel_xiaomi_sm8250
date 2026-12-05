@@ -18,6 +18,8 @@
 #include <linux/delay.h>
 #include <linux/mm.h>
 #include <linux/arm-smccc.h>
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
 
 #include <asm/cacheflush.h>
 
@@ -465,9 +467,11 @@ EXPORT_SYMBOL(scm_is_secure_device);
 /*
  * One-shot bring-up probe: make sure the secure world answers before any
  * QSEECOM code depends on it, and check the shmbridge pool that carries the
- * extra SCM arguments.
+ * extra SCM arguments.  The early report is normally evicted from the kmsg
+ * ring by the DSI debug spam before the minidump thread's last write, so the
+ * same report is repeated from a delayed work once userspace is up.
  */
-static int __init alioth_scm_selftest(void)
+static void alioth_scm_report(struct work_struct *work)
 {
 	struct qtee_shm shm;
 	bool armv8 = is_scm_armv8();
@@ -487,6 +491,14 @@ static int __init alioth_scm_selftest(void)
 
 	pr_info("alioth: scm armv8=%d version=%#x is_call_avail=%d shmbridge=%d shm_alloc=%d\n",
 		armv8, ver, avail, qtee_shmbridge_is_enabled(), shm_rc);
+}
+
+static DECLARE_DELAYED_WORK(alioth_scm_dwork, alioth_scm_report);
+
+static int __init alioth_scm_selftest(void)
+{
+	alioth_scm_report(NULL);
+	schedule_delayed_work(&alioth_scm_dwork, HZ);
 	return 0;
 }
 late_initcall(alioth_scm_selftest);
