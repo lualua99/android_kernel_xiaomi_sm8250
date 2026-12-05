@@ -7586,7 +7586,7 @@ static void __qseecom_clean_data_sglistinfo(struct qseecom_dev_handle *data)
 	}
 }
 
-static long qseecom_ioctl(struct file *file,
+static long __qseecom_ioctl(struct file *file,
 			unsigned int cmd, unsigned long arg)
 {
 	int ret = 0;
@@ -8369,6 +8369,8 @@ static int qseecom_open(struct inode *inode, struct file *file)
 	int ret = 0;
 	struct qseecom_dev_handle *data;
 
+	pr_info("open by %s:%d\n", current->comm, current->pid);
+
 	data = kzalloc(sizeof(*data), GFP_KERNEL);
 	if (!data)
 		return -ENOMEM;
@@ -8384,8 +8386,11 @@ static int qseecom_open(struct inode *inode, struct file *file)
 				sizeof(struct sglist_info) * MAX_ION_FD,
 				&data->sglistinfo_shm.paddr,
 				&data->sglistinfo_shm);
-	if (!data->sglistinfo_ptr)
+	if (!data->sglistinfo_ptr) {
+		pr_err("open: no sglistinfo tzbuf\n");
 		return -ENOMEM;
+	}
+	pr_info("open ok\n");
 	return ret;
 }
 
@@ -8471,6 +8476,23 @@ static int qseecom_release(struct inode *inode, struct file *file)
 /* 32-bit qseecom clients are not supported by this port */
 #define compat_qseecom_ioctl	NULL
 #endif
+
+static long qseecom_ioctl(struct file *file,
+			unsigned int cmd, unsigned long arg)
+{
+	long ret;
+
+	ret = __qseecom_ioctl(file, cmd, arg);
+	if (ret || cmd == QSEECOM_IOCTL_LOAD_APP_REQ ||
+	    cmd == QSEECOM_IOCTL_SEND_CMD_REQ ||
+	    cmd == QSEECOM_IOCTL_UNLOAD_APP_REQ ||
+	    cmd == QSEECOM_IOCTL_SET_MEM_PARAM_REQ ||
+	    cmd == QSEECOM_IOCTL_GET_QSEOS_VERSION_REQ ||
+	    cmd == QSEECOM_IOCTL_APP_LOADED_QUERY_REQ)
+		pr_info("ioctl %#x -> %ld (%s:%d)\n",
+			cmd, ret, current->comm, current->pid);
+	return ret;
+}
 
 static const struct file_operations qseecom_fops = {
 	.owner = THIS_MODULE,

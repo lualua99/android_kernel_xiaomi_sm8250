@@ -381,8 +381,14 @@ static long alioth_ion_ioctl(struct file *filp, unsigned int cmd,
 		fd = alioth_ion_alloc_fd(data.alloc.len,
 					 data.alloc.heap_id_mask,
 					 data.alloc.flags);
-		if (fd < 0)
+		if (fd < 0) {
+			pr_err("alloc len=%llu mask=%#x failed: %d\n",
+			       data.alloc.len, data.alloc.heap_id_mask, fd);
 			return fd;
+		}
+		pr_info("alloc len=%llu mask=%#x -> fd=%d (%s:%d)\n",
+			data.alloc.len, data.alloc.heap_id_mask, fd,
+			current->comm, current->pid);
 		data.alloc.fd = fd;
 		break;
 	}
@@ -390,6 +396,8 @@ static long alioth_ion_ioctl(struct file *filp, unsigned int cmd,
 		ret = alioth_ion_query_heaps(&data.query);
 		break;
 	default:
+		pr_err("unknown ioctl %#x (%s:%d)\n", cmd, current->comm,
+		       current->pid);
 		return -ENOTTY;
 	}
 
@@ -400,8 +408,15 @@ static long alioth_ion_ioctl(struct file *filp, unsigned int cmd,
 	return ret;
 }
 
+static int alioth_ion_open(struct inode *inode, struct file *file)
+{
+	pr_info("open by %s:%d\n", current->comm, current->pid);
+	return 0;
+}
+
 static const struct file_operations alioth_ion_fops = {
 	.owner = THIS_MODULE,
+	.open = alioth_ion_open,
 	.unlocked_ioctl = alioth_ion_ioctl,
 #ifdef CONFIG_COMPAT
 	.compat_ioctl = compat_ptr_ioctl,
