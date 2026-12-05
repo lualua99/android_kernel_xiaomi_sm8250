@@ -364,6 +364,14 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 					 msm_mdss);
 
 	pm_runtime_enable(&pdev->dev);
+	/*
+	 * Debug: keep mdss runtime-resumed.  The Android boot parks a few
+	 * seconds in, reading DPU registers from a foreign thread already
+	 * hung the interconnect once (17e5f533c) and a command-mode panel
+	 * keeps showing its last frame even when mdss is off, so the
+	 * runtime-suspend path is the suspect to rule out here.
+	 */
+	pm_runtime_forbid(&pdev->dev);
 
 	return msm_mdss;
 }
