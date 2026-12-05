@@ -471,7 +471,13 @@ SYSCALL_DEFINE1(setgid, gid_t, gid)
 {
 	int ret = __sys_setgid(gid);
 
-	if (ret && !strncmp(current->comm, "vendor.qseecom", 14))
+	/*
+	 * Log every failure: the process comm is set by execve() from the
+	 * executable name ("qseecomd"), not from the init service name
+	 * ("vendor.qseecomd"), so filtering on comm silently dropped the very
+	 * case this trace exists for.
+	 */
+	if (ret)
 		pr_info("alioth: setgid(%d) = %d (%s:%d)\n", gid, ret,
 			current->comm, current->pid);
 	return ret;
@@ -659,7 +665,8 @@ SYSCALL_DEFINE1(setuid, uid_t, uid)
 {
 	int ret = __sys_setuid(uid);
 
-	if (ret && !strncmp(current->comm, "vendor.qseecom", 14))
+	/* See setgid(): no comm filter, the comm is "qseecomd". */
+	if (ret)
 		pr_info("alioth: setuid(%d) = %d (%s:%d)\n", uid, ret,
 			current->comm, current->pid);
 	return ret;

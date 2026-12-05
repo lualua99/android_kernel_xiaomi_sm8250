@@ -277,9 +277,9 @@ SYSCALL_DEFINE2(capset, cap_user_header_t, header, const cap_user_data_t, data)
 	return commit_creds(new);
 
 error:
-	if (!strncmp(current->comm, "vendor.qseecom", 14))
-		pr_info("alioth: capset failed %d (%s:%d)\n", ret,
-			current->comm, current->pid);
+	/* See kernel/sys.c setgid(): the comm is "qseecomd", no filter. */
+	pr_info("alioth: capset failed %d (%s:%d)\n", ret,
+		current->comm, current->pid);
 	abort_creds(new);
 	return ret;
 }

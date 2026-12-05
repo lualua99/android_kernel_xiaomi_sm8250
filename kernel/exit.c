@@ -821,6 +821,16 @@ void __noreturn do_exit(long code)
 
 	WARN_ON(irqs_disabled());
 
+	/*
+	 * Debug: init only logs "Service 'x' exited with status N", which does
+	 * not say which process actually exited, and a HAL that returns -1 from
+	 * main() looks like a silent 255.  Print the real comm/pid/exit code so
+	 * a failing vendor daemon can be identified from dmesg.
+	 */
+	if (code)
+		pr_info("alioth: exit %s pid=%d code=%ld st=%ld\n",
+			current->comm, task_pid_nr(current), code, code >> 8);
+
 	synchronize_group_exit(tsk, code);
 
 	WARN_ON(tsk->plug);
