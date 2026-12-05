@@ -2705,6 +2705,11 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
 		break;
 	}
 	trace_android_vh_syscall_prctl_finished(option, me);
+
+	/* Debug: qseecomd gets EINVAL from prctl ~100 times before it exits. */
+	if (error && !strncmp(me->comm, "qseecomd", 8))
+		pr_info("alioth: qsd prctl(%d, %lu, %lu) = %ld\n",
+			option, arg2, arg3, error);
 	return error;
 }
 
