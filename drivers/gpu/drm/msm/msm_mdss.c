@@ -369,9 +369,11 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	 * seconds in, reading DPU registers from a foreign thread already
 	 * hung the interconnect once (17e5f533c) and a command-mode panel
 	 * keeps showing its last frame even when mdss is off, so the
-	 * runtime-suspend path is the suspect to rule out here.
+	 * runtime-suspend path is the suspect to rule out here.  Bump the
+	 * usage count instead of pm_runtime_forbid(): forbid resumes the
+	 * device right away, before the clocks are ready.
 	 */
-	pm_runtime_forbid(&pdev->dev);
+	pm_runtime_get_noresume(&pdev->dev);
 
 	return msm_mdss;
 }
