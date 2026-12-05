@@ -196,6 +196,8 @@ static int allocate_extra_arg_buffer(struct scm_desc *desc, gfp_t flags)
 	desc->x5 = shm.paddr;
 	dcache_clean_poc((unsigned long)argbuf,
 			 (unsigned long)argbuf + argbuflen);
+	pr_info("alioth: scm extra args arglen=%d paddr=%#llx len=%zu\n",
+		arglen, (u64)shm.paddr, argbuflen);
 
 	return 0;
 }
