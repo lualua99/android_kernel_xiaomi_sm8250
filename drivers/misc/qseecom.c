@@ -1455,8 +1455,56 @@ static void qseecom_vaddr_unmap(void *vaddr, struct sg_table *sgt,
  * chain (and keymaster, which is what /data decryption needs) is unaffected.
  */
 static bool alioth_tz_skip_lsn;
+static bool alioth_tz_keep_ops;
 static uint32_t alioth_tz_skip_ids[16];
 static unsigned int alioth_tz_skip_nr;
+static char alioth_tz_skip_raw[96];
+static bool alioth_tz_diag_done;
+
+/*
+ * 'alioth_tz_keep_ops' keeps listener 49152 (libops / "ops") registered even
+ * when the blanket skip is on: the keymaster TA appears to wait on that
+ * listener, so skipping it stalls the TA instead of the secure world.
+ */
+static int __init alioth_tz_keep_ops_setup(char *str)
+{
+	alioth_tz_keep_ops = true;
+	return 1;
+}
+early_param("alioth_tz_keep_ops", alioth_tz_keep_ops_setup);
+
+static uint32_t alioth_tz_parse_id(const char **pp)
+{
+	const char *p = *pp;
+	uint32_t v = 0;
+	unsigned int base = 10;
+	bool any = false;
+
+	if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+		base = 16;
+		p += 2;
+	}
+
+	for (;;) {
+		char c = *p;
+		uint32_t d;
+
+		if (c >= '0' && c <= '9')
+			d = c - '0';
+		else if (base == 16 && c >= 'a' && c <= 'f')
+			d = c - 'a' + 10;
+		else if (base == 16 && c >= 'A' && c <= 'F')
+			d = c - 'A' + 10;
+		else
+			break;
+		v = v * base + d;
+		any = true;
+		p++;
+	}
+
+	*pp = any ? p : NULL;
+	return v;
+}
 
 /*
  * No argument: skip every listener id >= 0x4000 (the secure-world side spins
@@ -1465,28 +1513,25 @@ static unsigned int alioth_tz_skip_nr;
  */
 static int __init alioth_tz_skip_lsn_setup(char *str)
 {
-	char *p = str;
+	const char *p = str;
 
 	alioth_tz_skip_lsn = true;
+	if (str)
+		strscpy(alioth_tz_skip_raw, str, sizeof(alioth_tz_skip_raw));
 
 	while (p && *p && alioth_tz_skip_nr < ARRAY_SIZE(alioth_tz_skip_ids)) {
 		uint32_t id;
-		char *end;
 
 		while (*p == ',' || *p == ' ')
 			p++;
 		if (!*p)
 			break;
-		id = simple_strtoul(p, &end, 0);
-		if (end == p)
+		id = alioth_tz_parse_id(&p);
+		if (!p)
 			break;
 		alioth_tz_skip_ids[alioth_tz_skip_nr++] = id;
-		p = end;
 	}
 
-	pr_info("alioth: tz skip listeners: %s (%u ids)\n",
-		alioth_tz_skip_nr ? "listed" : "all >= 0x4000",
-		alioth_tz_skip_nr);
 	return 1;
 }
 early_param("alioth_tz_skip_lsn", alioth_tz_skip_lsn_setup);
@@ -1494,6 +1539,17 @@ early_param("alioth_tz_skip_lsn", alioth_tz_skip_lsn_setup);
 static bool alioth_tz_skip_listener(uint32_t id)
 {
 	unsigned int i;
+
+	/* Printed on first use so it survives in the log window. */
+	if (!alioth_tz_diag_done) {
+		alioth_tz_diag_done = true;
+		pr_info("alioth: tz skip raw='%s' listed=%u keep_ops=%d\n",
+			alioth_tz_skip_raw, alioth_tz_skip_nr,
+			alioth_tz_keep_ops);
+	}
+
+	if (id == 0xc000 && alioth_tz_keep_ops)
+		return false;
 
 	if (!alioth_tz_skip_lsn)
 		return false;

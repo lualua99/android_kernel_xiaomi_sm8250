@@ -2936,23 +2936,29 @@ static int alioth_loop_dump_thread(void *unused)
  */
 static char alioth_latebuf[256 * 1024];
 
+/* One 256 KiB slot per beat, so the earlier snapshots survive. */
+#define ALIOTH_LATE_BEATS	12
+#define ALIOTH_LATE_STRIDE	0x40000
+#define ALIOTH_LATE_OFF(i)	(ALIOTH_OOPS_OFFSET + ((i) - 1) * ALIOTH_LATE_STRIDE)
+
 static int alioth_late_dump_thread(void *unused)
 {
 	static const u32 beat_colors[] = {
-		0x00ff0000,	/* 5 s: red   */
-		0x0000ff00,	/* 10 s: green */
-		0x000000ff,	/* 15 s: blue  */
+		0x00ff0000,	/* red   */
+		0x0000ff00,	/* green */
+		0x000000ff,	/* blue  */
 	};
 	int i;
 
-	for (i = 1; i <= 3; i++) {
+	for (i = 1; i <= ALIOTH_LATE_BEATS; i++) {
 		char hdr[160];
 		size_t hlen, len;
+		loff_t off = ALIOTH_LATE_OFF(i);
 
 		alioth_spin_ms(5000);
 		/* Paint first: the colour proves the CPU still runs even if the
 		 * block write below never returns. */
-		alioth_fb_fill(beat_colors[i - 1]);
+		alioth_fb_fill(beat_colors[(i - 1) % ARRAY_SIZE(beat_colors)]);
 		/*
 		 * Marker before the kmsg walk: if only "start" reaches the
 		 * partition, the kmsg dump spinlock is what the loop writer
@@ -2964,8 +2970,7 @@ static int alioth_late_dump_thread(void *unused)
 				 (unsigned int)ktime_get_seconds(),
 				 alioth_dtb_stamp());
 		if (alioth_dump_bdev)
-			alioth_write_bdev(alioth_dump_bdev, ALIOTH_OOPS_OFFSET,
-					  hdr, hlen);
+			alioth_write_bdev(alioth_dump_bdev, off, hdr, hlen);
 		else
 			alioth_write_oops(hdr, hlen);
 
@@ -2978,8 +2983,8 @@ static int alioth_late_dump_thread(void *unused)
 				 "==== late %d done t=%us ====\n", i,
 				 (unsigned int)ktime_get_seconds());
 		if (alioth_dump_bdev)
-			alioth_write_bdev(alioth_dump_bdev, ALIOTH_OOPS_OFFSET,
-					  alioth_latebuf, len);
+			alioth_write_bdev(alioth_dump_bdev, off, alioth_latebuf,
+					  len);
 		else
 			alioth_write_oops(alioth_latebuf, len);
 	}
