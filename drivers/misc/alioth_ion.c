@@ -427,6 +427,7 @@ static struct miscdevice alioth_ion_misc = {
 	.minor = MISC_DYNAMIC_MINOR,
 	.name = "ion",
 	.fops = &alioth_ion_fops,
+	.mode = 0666,
 };
 
 static u32 alioth_ion_type_from_name(const char *name)
@@ -531,6 +532,19 @@ static struct platform_driver alioth_ion_driver = {
 	},
 };
 
+static void alioth_ion_node_stat(const char *path)
+{
+	struct path p;
+	struct inode *inode;
+
+	if (kern_path(path, LOOKUP_FOLLOW, &p))
+		return;
+	inode = d_inode(p.dentry);
+	pr_info("%s mode=%o uid=%d gid=%d\n", path, inode->i_mode & 0777,
+		i_uid_read(inode), i_gid_read(inode));
+	path_put(&p);
+}
+
 static void alioth_ion_diag(struct work_struct *work)
 {
 	struct alioth_ion_buffer *buf = NULL;
@@ -564,6 +578,8 @@ static void alioth_ion_diag(struct work_struct *work)
 
 	if (buf)
 		alioth_ion_free_buffer(buf);
+
+	alioth_ion_node_stat("/dev/ion");
 }
 
 static DECLARE_DELAYED_WORK(alioth_ion_diag_work, alioth_ion_diag);

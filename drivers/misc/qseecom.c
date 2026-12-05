@@ -9390,6 +9390,13 @@ static void qseecom_release_ce_data(void)
 	}
 }
 
+static char *qseecom_devnode(struct device *dev, umode_t *mode)
+{
+	if (mode)
+		*mode = 0666;
+	return NULL;
+}
+
 static int qseecom_init_dev(struct platform_device *pdev)
 {
 	int rc = 0;
@@ -9407,6 +9414,7 @@ static int qseecom_init_dev(struct platform_device *pdev)
 		pr_err("class_create failed %x\n", rc);
 		goto exit_unreg_chrdev_region;
 	}
+	qseecom.driver_class->devnode = qseecom_devnode;
 
 	qseecom.pdev = device_create(qseecom.driver_class, NULL,
 			qseecom.qseecom_device_no, NULL,
@@ -9904,6 +9912,19 @@ static struct platform_driver qseecom_plat_driver = {
 	},
 };
 
+static void qseecom_node_stat(const char *path)
+{
+	struct path p;
+	struct inode *inode;
+
+	if (kern_path(path, LOOKUP_FOLLOW, &p))
+		return;
+	inode = d_inode(p.dentry);
+	pr_info("%s mode=%o uid=%d gid=%d\n", path, inode->i_mode & 0777,
+		i_uid_read(inode), i_gid_read(inode));
+	path_put(&p);
+}
+
 static void qseecom_diag(struct work_struct *work)
 {
 	struct path path;
@@ -9917,6 +9938,8 @@ static void qseecom_diag(struct work_struct *work)
 		!!qseecom.dev, qseecom.ta_bridge_handle,
 		qseecom.qseecom_bridge_handle, qseecom.user_contig_bridge_handle,
 		qtee_shmbridge_is_enabled(), present);
+
+	qseecom_node_stat("/dev/qseecom");
 }
 
 static DECLARE_DELAYED_WORK(qseecom_diag_work, qseecom_diag);
