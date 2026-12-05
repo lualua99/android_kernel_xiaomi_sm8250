@@ -15,6 +15,7 @@
 #include <linux/mm.h>
 #include <linux/export.h>
 #include <linux/security.h>
+#include <linux/string.h>
 #include <linux/syscalls.h>
 #include <linux/pid_namespace.h>
 #include <linux/user_namespace.h>
@@ -276,6 +277,9 @@ SYSCALL_DEFINE2(capset, cap_user_header_t, header, const cap_user_data_t, data)
 	return commit_creds(new);
 
 error:
+	if (!strncmp(current->comm, "vendor.qseecom", 14))
+		pr_info("alioth: capset failed %d (%s:%d)\n", ret,
+			current->comm, current->pid);
 	abort_creds(new);
 	return ret;
 }

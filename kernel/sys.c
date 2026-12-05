@@ -6,6 +6,7 @@
  */
 
 #include <linux/export.h>
+#include <linux/string.h>
 #include <linux/mm.h>
 #include <linux/mm_inline.h>
 #include <linux/utsname.h>
@@ -468,7 +469,12 @@ error:
 
 SYSCALL_DEFINE1(setgid, gid_t, gid)
 {
-	return __sys_setgid(gid);
+	int ret = __sys_setgid(gid);
+
+	if (ret && !strncmp(current->comm, "vendor.qseecom", 14))
+		pr_info("alioth: setgid(%d) = %d (%s:%d)\n", gid, ret,
+			current->comm, current->pid);
+	return ret;
 }
 
 /*
@@ -651,7 +657,12 @@ error:
 
 SYSCALL_DEFINE1(setuid, uid_t, uid)
 {
-	return __sys_setuid(uid);
+	int ret = __sys_setuid(uid);
+
+	if (ret && !strncmp(current->comm, "vendor.qseecom", 14))
+		pr_info("alioth: setuid(%d) = %d (%s:%d)\n", uid, ret,
+			current->comm, current->pid);
+	return ret;
 }
 
 
