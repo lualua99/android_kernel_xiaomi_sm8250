@@ -2674,6 +2674,32 @@ static const u32 alioth_bar_colors[] = {
 
 static bool alioth_fb_bars_done;
 
+/*
+ * Whole-screen solid colour.  Memory only, no block I/O: the panel keeps
+ * scanning this buffer even if every I/O path is stuck, so the colour on
+ * screen is a liveness signal that survives a dead block layer.
+ */
+static void alioth_fb_fill(u32 color)
+{
+	struct fb_info *info = registered_fb[0];
+	size_t size;
+	unsigned int y;
+
+	if (!info || !info->screen_buffer || !info->fix.line_length)
+		return;
+
+	for (y = 0; y < info->var.yres; y++) {
+		u32 *line = (u32 *)(info->screen_buffer +
+				    (size_t)y * info->fix.line_length);
+
+		memset32(line, color, info->var.xres);
+	}
+
+	size = (size_t)info->fix.line_length * info->var.yres;
+	dcache_clean_inval_poc((unsigned long)info->screen_buffer,
+			       (unsigned long)info->screen_buffer + size);
+}
+
 static void alioth_fb_bars(void)
 {
 	struct fb_info *info = registered_fb[0];
@@ -2724,6 +2750,7 @@ static void alioth_fb_bars(void)
 }
 #else
 static void alioth_fb_bars(void) { }
+static void alioth_fb_fill(u32 color) { }
 #endif
 
 /*
@@ -2872,6 +2899,11 @@ static char alioth_latebuf[256 * 1024];
 
 static int alioth_late_dump_thread(void *unused)
 {
+	static const u32 beat_colors[] = {
+		0x00ff0000,	/* 5 s: red   */
+		0x0000ff00,	/* 10 s: green */
+		0x000000ff,	/* 15 s: blue  */
+	};
 	int i;
 
 	for (i = 1; i <= 3; i++) {
@@ -2879,6 +2911,9 @@ static int alioth_late_dump_thread(void *unused)
 		size_t hlen, len;
 
 		alioth_spin_ms(5000);
+		/* Paint first: the colour proves the CPU still runs even if the
+		 * block write below never returns. */
+		alioth_fb_fill(beat_colors[i - 1]);
 		hlen = scnprintf(hdr, sizeof(hdr),
 				 "==== late %d t=%us dtb=%08x ====\n", i,
 				 (unsigned int)ktime_get_seconds(),
