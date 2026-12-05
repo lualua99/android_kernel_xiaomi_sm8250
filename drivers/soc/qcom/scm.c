@@ -254,7 +254,7 @@ static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 
 	x0 = fn_id | scm_version_mask;
 
-	do {
+	for (;;) {
 		mutex_lock(&scm_lock);
 
 		if (SCM_SVC_ID(fn_id) == SCM_SVC_LMH)
@@ -272,38 +272,43 @@ static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 			mutex_unlock(&scm_lmh_lock);
 
 		mutex_unlock(&scm_lock);
-		if (!retry)
-			goto out;
 
+		/*
+		 * SCM_INTERRUPTED means "I have a listener request pending, get
+		 * it serviced and call me again".  Servicing it needs an SMC
+		 * from the listener thread, so the retry must happen with
+		 * scm_lock dropped - retrying under the lock wedged both sides
+		 * (the "enter without exit" on listener and send-data calls).
+		 * This applies to every caller: the vendor treats the code as a
+		 * success otherwise, and the secure world stays blocked forever.
+		 */
 		if (ret == SCM_INTERRUPTED) {
-			/*
-			 * The secure world has asked for a listener request to be
-			 * serviced, and that needs an SMC of its own.  Retrying
-			 * while holding scm_lock blocks that thread forever (and
-			 * the secure world with it), which is exactly the "enter
-			 * without exit" observed on the listener and send-data
-			 * calls.  Drop the lock and give the sibling thread room.
-			 */
 			interrupted++;
-			if (interrupted <= 5)
+			if (interrupted <= 5 || !(interrupted % 50))
 				pr_info("alioth: scm %#x interrupted, retry %u\n",
 					fn_id, interrupted);
-			if (interrupted > 16) {
-				pr_err("alioth: scm %#x interrupted %u times\n",
+			if (interrupted > 200) {
+				pr_err("alioth: scm %#x interrupted %u times, giving up\n",
 					fn_id, interrupted);
 				ret = -EIO;
 				break;
 			}
 			usleep_range(1000, 2000);
+			continue;
 		}
 
-		if (ret == SCM_V2_EBUSY)
+		if (ret == SCM_V2_EBUSY && retry) {
+			if (retry_count == 33)
+				pr_warn("scm: secure world has been busy for 1 second!\n");
+			if (retry_count++ >= SCM_EBUSY_MAX_RETRY)
+				break;
 			msleep(SCM_EBUSY_WAIT_MS);
-		if (retry_count == 33)
-			pr_warn("scm: secure world has been busy for 1 second!\n");
-	} while ((ret == SCM_V2_EBUSY || ret == SCM_INTERRUPTED) &&
-		 (retry_count++ < SCM_EBUSY_MAX_RETRY));
-out:
+			continue;
+		}
+
+		break;
+	}
+
 	if (ret < 0)
 		pr_err("scm_call failed: func id %#llx, ret: %d, syscall returns: %#llx, %#llx, %#llx\n",
 			x0, ret, desc->ret[0], desc->ret[1], desc->ret[2]);
@@ -312,6 +317,9 @@ out:
 		qtee_shmbridge_free_shm(&desc->shm);
 	if (ret < 0)
 		return scm_remap_error(ret);
+	/* A leftover SCM_INTERRUPTED must never look like success. */
+	if (ret == SCM_INTERRUPTED)
+		return -EIO;
 	return 0;
 }
 
