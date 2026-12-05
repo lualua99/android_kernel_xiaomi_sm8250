@@ -2895,7 +2895,7 @@ static int alioth_loop_dump_thread(void *unused)
  * and only the loop writer is stuck; if none appear, the kernel or the block
  * layer really is dead before 5 s.
  */
-static char alioth_latebuf[256 * 1024];
+static char __maybe_unused alioth_latebuf[256 * 1024];
 
 static int alioth_late_dump_thread(void *unused)
 {
@@ -2908,24 +2908,28 @@ static int alioth_late_dump_thread(void *unused)
 
 	for (i = 1; i <= 3; i++) {
 		char hdr[128];
-		size_t hlen, len;
+		size_t hlen;
 
 		alioth_spin_ms(5000);
 		/* Paint first: the colour proves the CPU still runs even if the
 		 * block write below never returns. */
 		alioth_fb_fill(beat_colors[i - 1]);
+		/*
+		 * No kmsg dump in this beat on purpose: the loop writer collects
+		 * the whole ring before writing, so a stuck collect also loses
+		 * its record.  Writing a fixed line first means "beats 2/3 are
+		 * here but the main dump froze" pins the hang on the kmsg dump
+		 * path and not on the kernel.
+		 */
 		hlen = scnprintf(hdr, sizeof(hdr),
-				 "==== late %d t=%us dtb=%08x ====\n", i,
+				 "==== late-alive %d t=%us dtb=%08x ====\n", i,
 				 (unsigned int)ktime_get_seconds(),
 				 alioth_dtb_stamp());
-		memcpy(alioth_latebuf, hdr, hlen);
-		len = hlen + alioth_collect_log_buf(alioth_latebuf,
-						    sizeof(alioth_latebuf), hlen);
 		if (alioth_dump_bdev)
 			alioth_write_bdev(alioth_dump_bdev, ALIOTH_OOPS_OFFSET,
-					  alioth_latebuf, len);
+					  hdr, hlen);
 		else
-			alioth_write_oops(alioth_latebuf, len);
+			alioth_write_oops(hdr, hlen);
 	}
 
 	return 0;
