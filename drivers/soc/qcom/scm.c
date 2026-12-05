@@ -93,7 +93,7 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 	} while (res.a0 == SCM_INTERRUPTED);
 
 	if (trace)
-		pr_info("alioth: smc %#llx exit %ld r=%#llx,%#llx,%#llx\n",
+		pr_info("alioth: smc %#llx exit %ld r=%#lx,%#lx,%#lx\n",
 			x0, (long)res.a0, res.a1, res.a2, res.a3);
 
 	if (ret1)
