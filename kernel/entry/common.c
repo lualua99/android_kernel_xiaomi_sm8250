@@ -9,6 +9,7 @@
 #include <linux/livepatch.h>
 #include <linux/audit.h>
 #include <linux/tick.h>
+#include <linux/string.h>
 
 #include "common.h"
 
@@ -269,6 +270,21 @@ static void syscall_exit_to_user_mode_prepare(struct pt_regs *regs)
 {
 	unsigned long work = READ_ONCE(current_thread_info()->syscall_work);
 	unsigned long nr = syscall_get_nr(current, regs);
+
+	/*
+	 * Debug: qseecomd exits 255 in ~40 ms without touching /dev/qseecom
+	 * and without failing setuid/setgid/capset, and its own ALOG lines go
+	 * to logd, which does not survive the boot.  Print the failing
+	 * syscall numbers instead, so dmesg names the step that fails.
+	 */
+	if (nr < 0x1000 && !strncmp(current->comm, "qseecomd", 8) &&
+	    (long)syscall_get_return_value(current, regs) < 0) {
+		static unsigned int qsd_calls;
+
+		if (qsd_calls++ < 200)
+			pr_info("alioth: qsd nr=%lu ret=%ld\n", nr,
+				(long)syscall_get_return_value(current, regs));
+	}
 
 	CT_WARN_ON(ct_state() != CONTEXT_KERNEL);
 
