@@ -119,17 +119,17 @@ static char *alioth_logbuf;
 static struct completion alioth_write_done;
 static int alioth_write_ret;
 
-static size_t alioth_collect_log_at(size_t off)
+static size_t alioth_collect_log_buf(char *buf, size_t cap, size_t off)
 {
 	struct kmsg_dump_iter iter;
 	size_t total = off;
 	size_t len = 0;
 
 	kmsg_dump_rewind(&iter);
-	while (total < ALIOTH_LOG_MAX) {
+	while (total < cap) {
 		len = 0;
-		if (!kmsg_dump_get_buffer(&iter, true, alioth_logbuf + total,
-					  ALIOTH_LOG_MAX - total, &len))
+		if (!kmsg_dump_get_buffer(&iter, true, buf + total,
+					  cap - total, &len))
 			break;
 		if (!len)
 			break;
@@ -137,6 +137,11 @@ static size_t alioth_collect_log_at(size_t off)
 	}
 
 	return total - off;
+}
+
+static size_t alioth_collect_log_at(size_t off)
+{
+	return alioth_collect_log_buf(alioth_logbuf, ALIOTH_LOG_MAX, off);
 }
 
 static size_t alioth_collect_log(void)
@@ -2851,6 +2856,46 @@ static int alioth_loop_dump_thread(void *unused)
 	return 0;
 }
 
+/*
+ * Independent liveness probe for the gate-49 blind spot.
+ *
+ * The loop writer always stops at round 11 (~3.8 s), right after vold and
+ * `vdc checkpoint` start, no matter whether the minidump handle is cached
+ * or printk is kept off the console.  This thread busy-waits (so it does not
+ * depend on timers either) and writes a tiny header plus the kmsg tail to a
+ * different offset of the same partition at ~5/10/15 s.  If one of those
+ * appears, the kernel, kmsg and block I/O were all still alive at that time
+ * and only the loop writer is stuck; if none appear, the kernel or the block
+ * layer really is dead before 5 s.
+ */
+static char alioth_latebuf[256 * 1024];
+
+static int alioth_late_dump_thread(void *unused)
+{
+	int i;
+
+	for (i = 1; i <= 3; i++) {
+		char hdr[128];
+		size_t hlen, len;
+
+		alioth_spin_ms(5000);
+		hlen = scnprintf(hdr, sizeof(hdr),
+				 "==== late %d t=%us dtb=%08x ====\n", i,
+				 (unsigned int)ktime_get_seconds(),
+				 alioth_dtb_stamp());
+		memcpy(alioth_latebuf, hdr, hlen);
+		len = hlen + alioth_collect_log_buf(alioth_latebuf,
+						    sizeof(alioth_latebuf), hlen);
+		if (alioth_dump_bdev)
+			alioth_write_bdev(alioth_dump_bdev, ALIOTH_OOPS_OFFSET,
+					  alioth_latebuf, len);
+		else
+			alioth_write_oops(alioth_latebuf, len);
+	}
+
+	return 0;
+}
+
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
@@ -2876,6 +2921,9 @@ static int __init alioth_bootlog_init(void)
 		task = kthread_run(alioth_loop_dump_thread, NULL, "alioth-logw");
 		if (IS_ERR(task))
 			pr_emerg("alioth-bootlog: no loop dump thread\n");
+		task = kthread_run(alioth_late_dump_thread, NULL, "alioth-late");
+		if (IS_ERR(task))
+			pr_emerg("alioth-bootlog: no late dump thread\n");
 		return 0;
 	}
 
