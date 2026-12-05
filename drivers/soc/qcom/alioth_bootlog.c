@@ -119,10 +119,10 @@ static char *alioth_logbuf;
 static struct completion alioth_write_done;
 static int alioth_write_ret;
 
-static size_t alioth_collect_log(void)
+static size_t alioth_collect_log_at(size_t off)
 {
 	struct kmsg_dump_iter iter;
-	size_t total = 0;
+	size_t total = off;
 	size_t len = 0;
 
 	kmsg_dump_rewind(&iter);
@@ -136,12 +136,19 @@ static size_t alioth_collect_log(void)
 		total += len;
 	}
 
-	return total;
+	return total - off;
+}
+
+static size_t alioth_collect_log(void)
+{
+	return alioth_collect_log_at(0);
 }
 
 /* Where the log ended up, for the screen. */
 static char alioth_oops_name[32];
 static unsigned int alioth_parts_seen;
+/* Open handle of the dump partition, kept after the first successful find. */
+static struct block_device *alioth_dump_bdev;
 
 /*
  * Is this partition the log dump?
@@ -193,16 +200,12 @@ static bool alioth_looks_like_log(struct block_device *bdev)
  * the very end of the 16 MiB partition - so the write errored out while the
  * offset-0 writes of earlier builds worked.
  */
-static int alioth_write_at(dev_t dev, loff_t start, const char *buf, size_t len)
+static int alioth_write_bdev(struct block_device *bdev, loff_t start,
+			     const char *buf, size_t len)
 {
-	struct block_device *bdev;
 	sector_t nblocks, i;
 	size_t total;
 	int ret = 0;
-
-	bdev = blkdev_get_by_dev(dev, FMODE_WRITE | FMODE_READ, NULL);
-	if (IS_ERR(bdev))
-		return PTR_ERR(bdev);
 
 	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
 
@@ -233,6 +236,19 @@ static int alioth_write_at(dev_t dev, loff_t start, const char *buf, size_t len)
 		brelse(bh);
 	}
 
+	return ret;
+}
+
+static int alioth_write_at(dev_t dev, loff_t start, const char *buf, size_t len)
+{
+	struct block_device *bdev;
+	int ret;
+
+	bdev = blkdev_get_by_dev(dev, FMODE_WRITE | FMODE_READ, NULL);
+	if (IS_ERR(bdev))
+		return PTR_ERR(bdev);
+
+	ret = alioth_write_bdev(bdev, start, buf, len);
 	blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
 	return ret;
 }
@@ -274,6 +290,13 @@ static int alioth_write_oops(const char *buf, size_t len)
 	char by_oops_name[32] = "";
 	int ma, minor;
 
+	/* Every round used to walk the partition table again.  Once vold and
+	 * `vdc checkpoint` start opening the other partitions (~3.8 s) that walk
+	 * blocked, so every dump after that was lost even though the kernel kept
+	 * running.  Keep the handle found on the first round instead. */
+	if (alioth_dump_bdev)
+		return alioth_write_bdev(alioth_dump_bdev, 0, buf, len);
+
 	for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
 		int max_minors = majors[ma] == 8 ? 256 : 1024;
 
@@ -298,7 +321,14 @@ static int alioth_write_oops(const char *buf, size_t len)
 					 sizeof(alioth_oops_name), "%s",
 					 dev_name(&bdev->bd_device));
 				blkdev_put(bdev, FMODE_READ);
-				return alioth_write_at(dev, 0, buf, len);
+				alioth_dump_bdev = blkdev_get_by_dev(dev,
+						FMODE_WRITE | FMODE_READ, NULL);
+				if (IS_ERR(alioth_dump_bdev)) {
+					alioth_dump_bdev = NULL;
+					return alioth_write_at(dev, 0, buf, len);
+				}
+				return alioth_write_bdev(alioth_dump_bdev, 0,
+							 buf, len);
 			}
 
 			if (!by_size && bdev_nr_bytes(bdev) == ALIOTH_DUMP_BYTES)
@@ -2761,7 +2791,8 @@ static int alioth_loop_dump_thread(void *unused)
 	int i;
 
 	for (i = 0; i < ALIOTH_LOOP_DUMP_TIMES; i++) {
-		size_t len;
+		char live[96];
+		size_t len, hlen;
 
 		/* Busy-wait on CNTVCT rather than msleep(): on this port a thread
 		 * that sleeps never comes back (that is also why every thread-based
@@ -2797,8 +2828,17 @@ static int alioth_loop_dump_thread(void *unused)
 			alioth_reg_dump("phy0m", ALIOTH_DSI0_PHY_BASE, 0x800);
 		}
 
-		memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
-		len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+		/*
+		 * The round number and the monotonic clock come from the writer
+		 * itself, not from the log: if printk ever freezes while the
+		 * kernel keeps running, the header still advances.
+		 */
+		hlen = scnprintf(live, sizeof(live),
+				 "==== alioth bootlog ==== round=%d t=%us dtb=%08x\n",
+				 i, (unsigned int)ktime_get_seconds(),
+				 alioth_dtb_stamp());
+		memcpy(alioth_logbuf, live, hlen);
+		len = hlen + alioth_collect_log_at(hlen);
 		alioth_log_len = len;
 		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
 
