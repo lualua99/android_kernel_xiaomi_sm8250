@@ -871,6 +871,14 @@ SYSCALL_DEFINE3(ioctl, unsigned int, fd, unsigned int, cmd, unsigned long, arg)
 
 out:
 	fdput(f);
+	/* Debug: vold aborts with SIGABRT; name the ioctls that fail. */
+	if (unlikely(error < 0) && !strncmp(current->comm, "vold", 4)) {
+		static unsigned int vold_ioctls;
+
+		if (vold_ioctls++ < 200)
+			pr_info("alioth: vold ioctl fd=%u cmd=0x%x ret=%d\n",
+				fd, cmd, error);
+	}
 	return error;
 }
 

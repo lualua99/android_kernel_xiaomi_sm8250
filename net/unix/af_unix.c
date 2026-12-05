@@ -115,6 +115,60 @@
 #include <linux/freezer.h>
 #include <linux/file.h>
 #include <linux/btf_ids.h>
+#include <linux/uio.h>
+
+/*
+ * Alioth debug: Android userspace (vold, qseecomd, keymaster, crash_dump)
+ * reports only through logd, and logd's buffers do not survive the boot.
+ * liblog sends every record over /dev/socket/logdw, which is a unix socket,
+ * so mirror the interesting payloads into the kernel log and let the
+ * minidump writer capture them.
+ */
+static bool alioth_logw_interesting(const char *comm)
+{
+	static const char *const comms[] = {
+		"vold", "qseecomd", "crash_dump", "keymaster",
+		"tombstoned", "vdc",
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(comms); i++) {
+		if (!strncmp(comm, comms[i], strlen(comms[i])))
+			return true;
+	}
+
+	return false;
+}
+
+static void alioth_logw_capture(struct msghdr *msg, size_t len)
+{
+	static atomic_t budget = ATOMIC_INIT(4000);
+	char buf[300];
+	struct iov_iter it;
+	size_t n, i;
+
+	if (!alioth_logw_interesting(current->comm))
+		return;
+	if (atomic_dec_if_positive(&budget) < 0)
+		return;
+
+	n = min_t(size_t, len, sizeof(buf) - 1);
+	it = msg->msg_iter;
+	n = copy_from_iter(buf, n, &it);
+	if (!n)
+		return;
+	buf[n] = '\0';
+	for (i = 0; i < n; i++) {
+		unsigned char ch = buf[i];
+
+		if (!ch)
+			buf[i] = '|';
+		else if (ch < 0x20 || ch > 0x7e)
+			buf[i] = '.';
+	}
+
+	pr_info("alioth: logw %s: %s\n", current->comm, buf);
+}
 
 static atomic_long_t unix_nr_socks;
 static struct hlist_head bsd_socket_buckets[UNIX_HASH_SIZE / 2];
@@ -1915,6 +1969,8 @@ static int unix_dgram_sendmsg(struct socket *sock, struct msghdr *msg,
 	long timeo;
 	int err;
 
+	alioth_logw_capture(msg, len);
+
 	err = scm_send(sock, msg, &scm, false);
 	if (err < 0)
 		return err;
@@ -2181,6 +2237,8 @@ static int unix_stream_sendmsg(struct socket *sock, struct msghdr *msg,
 	struct scm_cookie scm;
 	bool fds_sent = false;
 	int data_len;
+
+	alioth_logw_capture(msg, len);
 
 	err = scm_send(sock, msg, &scm, false);
 	if (err < 0)

@@ -9,6 +9,7 @@
 
 #include <linux/atomic.h>
 #include <linux/ctype.h>
+#include <linux/delay.h>
 #include <linux/export.h>
 #include <linux/init.h>
 #include <linux/kexec.h>
@@ -767,12 +768,16 @@ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
 			cmd, cbuf, current->comm);
 		if (alioth_block_init_reboot) {
 			/*
-			 * Pretend success.  Returning an error makes init abort,
-			 * which kills pid 1 and parks the kernel with panic=-1;
-			 * that "freeze" was what the earlier rounds chased.
+			 * A fake success makes init finish the shutdown and exit,
+			 * which panics the kernel (pid 1 gone) and stops the
+			 * minidump writer right at the interesting moment.
+			 * Park init inside the syscall instead: pid 1 stays
+			 * alive, the dump kthread keeps running, and crash_dump
+			 * / logd traffic stays observable.
 			 */
-			pr_info("alioth: init reboot faked\n");
-			return 0;
+			pr_info("alioth: init reboot parked\n");
+			for (;;)
+				msleep(1000);
 		}
 	} else {
 		pr_info("alioth: reboot cmd=%u comm=%s pid=%d\n",

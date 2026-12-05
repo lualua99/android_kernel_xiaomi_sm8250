@@ -76,7 +76,13 @@ static void invoke_syscall(struct pt_regs *regs, unsigned int scno,
 	if (unlikely(ret < 0) && !strncmp(current->comm, "vold", 4)) {
 		static unsigned int vold_calls;
 
-		if (vold_calls++ < 200)
+		/*
+		 * prctl(PR_SET_VMA) is always EINVAL here (no
+		 * CONFIG_ANON_VMA_NAME) and close() reports EBADF for the
+		 * linker's probe fds; together they ate the whole budget and
+		 * hid the interesting calls.  Skip them.
+		 */
+		if (scno != 167 && scno != 57 && vold_calls++ < 300)
 			pr_info("alioth: vold nr=%u ret=%ld\n", scno, ret);
 	}
 
