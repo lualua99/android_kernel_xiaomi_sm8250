@@ -523,4 +523,23 @@ source "drivers/misc/habanalabs/Kconfig"
 source "drivers/misc/uacce/Kconfig"
 source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
+
+config ALIOTH_ION
+	bool "alioth: minimal legacy ION ABI for vendor Android userspace"
+	depends on ARCH_QCOM
+	help
+	  Exposes /dev/ion with the "new" legacy ion ABI (ION_IOC_ALLOC
+	  returning a dma-buf fd plus ION_IOC_HEAP_QUERY) on top of the
+	  msm-ion device tree heaps.  Heaps that carry a memory-region
+	  allocate physically contiguous memory from that CMA area, which
+	  is what QSEECOM hands to the secure world.
+
+config QSEECOM
+	bool "QTI Secure Execution Environment Communicator (vendor port)"
+	depends on ARCH_QCOM
+	help
+	  Vendor QSEECOM driver ported from the 4.19 tree.  It talks to the
+	  secure world through the legacy QTI SCM interface
+	  (CONFIG_QCOM_SCM_LEGACY) and needs the minimal alioth ION ABI
+	  (CONFIG_ALIOTH_ION) for its userspace buffers.
 endmenu
