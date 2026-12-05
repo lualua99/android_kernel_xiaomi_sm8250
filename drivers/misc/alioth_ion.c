@@ -31,6 +31,9 @@
 #include <linux/of_device.h>
 #include <linux/ion.h>
 #include <linux/msm_ion.h>
+#include <linux/namei.h>
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
 #include <asm/cacheflush.h>
 
 #define ALIOTH_ION_MAX_HEAPS	16
@@ -45,6 +48,8 @@ struct alioth_ion_heap {
 
 static struct alioth_ion_heap alioth_heaps[ALIOTH_ION_MAX_HEAPS];
 static int alioth_heap_count;
+static int alioth_ion_probe_ret = -ENODEV;
+static bool alioth_ion_misc_ok;
 
 struct alioth_ion_buffer {
 	struct dma_buf *dmabuf;
@@ -481,11 +486,14 @@ static int alioth_ion_probe(struct platform_device *pdev)
 
 	if (!count) {
 		pr_err("no ion heaps found in device tree\n");
+		alioth_ion_probe_ret = -ENODEV;
 		return -ENODEV;
 	}
 	alioth_heap_count = count;
 
-	return misc_register(&alioth_ion_misc);
+	alioth_ion_probe_ret = misc_register(&alioth_ion_misc);
+	alioth_ion_misc_ok = !alioth_ion_probe_ret;
+	return alioth_ion_probe_ret;
 }
 
 static int alioth_ion_remove(struct platform_device *pdev)
@@ -508,9 +516,50 @@ static struct platform_driver alioth_ion_driver = {
 	},
 };
 
+static void alioth_ion_diag(struct work_struct *work)
+{
+	struct alioth_ion_buffer *buf = NULL;
+	struct alioth_ion_heap *heap;
+	struct path path;
+	int present, alloc = -ENODEV;
+	int i;
+
+	present = kern_path("/dev/ion", LOOKUP_FOLLOW, &path) == 0;
+	if (present)
+		path_put(&path);
+
+	heap = alioth_ion_find_heap(ION_BIT(ION_QSECOM_HEAP_ID));
+	if (heap) {
+		buf = alioth_ion_alloc_buffer(heap, PAGE_SIZE);
+		if (IS_ERR(buf)) {
+			alloc = PTR_ERR(buf);
+			buf = NULL;
+		} else {
+			alloc = 0;
+		}
+	}
+
+	pr_info("alioth: ion probe=%d heaps=%d misc=%d dev=%d test_alloc=%d",
+		alioth_ion_probe_ret, alioth_heap_count, alioth_ion_misc_ok,
+		present, alloc);
+	for (i = 0; i < alioth_heap_count; i++)
+		pr_cont(" %u:%s", alioth_heaps[i].id,
+			alioth_heaps[i].contiguous ? "cma" : "pages");
+	pr_cont("\n");
+
+	if (buf)
+		alioth_ion_free_buffer(buf);
+}
+
+static DECLARE_DELAYED_WORK(alioth_ion_diag_work, alioth_ion_diag);
+
 static int __init alioth_ion_init(void)
 {
-	return platform_driver_register(&alioth_ion_driver);
+	int ret;
+
+	ret = platform_driver_register(&alioth_ion_driver);
+	schedule_delayed_work(&alioth_ion_diag_work, 2 * HZ);
+	return ret;
 }
 subsys_initcall(alioth_ion_init);
 

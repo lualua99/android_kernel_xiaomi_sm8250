@@ -44,6 +44,7 @@
 #include <linux/dma-map-ops.h>
 #include <linux/cma.h>
 #include <linux/of_platform.h>
+#include <linux/namei.h>
 #include <soc/qcom/qtee_shmbridge.h>
 
 #define QSEECOM_DEV			"qseecom"
@@ -9881,9 +9882,30 @@ static struct platform_driver qseecom_plat_driver = {
 	},
 };
 
+static void qseecom_diag(struct work_struct *work)
+{
+	struct path path;
+	int present = kern_path("/dev/qseecom", LOOKUP_FOLLOW, &path) == 0;
+
+	if (present)
+		path_put(&path);
+
+	pr_info("alioth: qseecom state=%d ver=%#x dev=%d bridges=%llu/%llu/%llu shmbridge=%d devnode=%d\n",
+		atomic_read(&qseecom.qseecom_state), qseecom.qsee_version,
+		!!qseecom.dev, qseecom.ta_bridge_handle,
+		qseecom.qseecom_bridge_handle, qseecom.user_contig_bridge_handle,
+		qtee_shmbridge_is_enabled(), present);
+}
+
+static DECLARE_DELAYED_WORK(qseecom_diag_work, qseecom_diag);
+
 static int qseecom_init(void)
 {
-	return platform_driver_register(&qseecom_plat_driver);
+	int ret;
+
+	ret = platform_driver_register(&qseecom_plat_driver);
+	schedule_delayed_work(&qseecom_diag_work, 2 * HZ);
+	return ret;
 }
 
 static void qseecom_exit(void)
