@@ -166,6 +166,14 @@ static struct sg_table *alioth_ion_dmabuf_map(
 			kfree(sgt);
 			return ERR_PTR(ret);
 		}
+		/*
+		 * qseecom reads sgl->length as the buffer size and derives the
+		 * physical address from the page; leaving the entry zeroed made
+		 * every QSEECOM_IOCTL_SET_MEM_PARAM fail with "requested length
+		 * is > allocated (0)" and every listener registration fail.
+		 */
+		sg_set_page(sgt->sgl, pfn_to_page(buf->paddr >> PAGE_SHIFT),
+			    buf->size, 0);
 		sg_dma_address(sgt->sgl) = buf->paddr;
 		sg_dma_len(sgt->sgl) = buf->size;
 		return sgt;
