@@ -6,6 +6,7 @@
 #include <linux/nospec.h>
 #include <linux/ptrace.h>
 #include <linux/randomize_kstack.h>
+#include <linux/string.h>
 #include <linux/syscalls.h>
 #include <linux/alioth_probe.h>
 
@@ -56,6 +57,19 @@ static void invoke_syscall(struct pt_regs *regs, unsigned int scno,
 	}
 
 	syscall_set_return_value(current, regs, 0, ret);
+
+	/*
+	 * Debug: qseecomd exits 255 in ~40 ms without touching /dev/qseecom
+	 * and without failing setuid/setgid/capset, and its own ALOG lines go
+	 * to logd, which does not survive the boot.  Print its failing
+	 * syscall numbers so dmesg names the step that fails.
+	 */
+	if (unlikely(ret < 0) && !strncmp(current->comm, "qseecomd", 8)) {
+		static unsigned int qsd_calls;
+
+		if (qsd_calls++ < 200)
+			pr_info("alioth: qsd nr=%u ret=%ld\n", scno, ret);
+	}
 
 	/*
 	 * This value will get limited by KSTACK_OFFSET_MAX(), which is 10
