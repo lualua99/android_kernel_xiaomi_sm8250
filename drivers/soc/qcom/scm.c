@@ -81,6 +81,7 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 {
 	struct arm_smccc_res res;
 	bool trace = atomic_inc_return(&alioth_smc_trace) < 400;
+	unsigned int tries = 0;
 
 	/* A function id that printed "enter" but never "exit" hung in EL3. */
 	if (trace)
@@ -90,6 +91,19 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 
 	do {
 		arm_smccc_smc(x0, x1, x2, x3, x4, x5, 0, 0, &res);
+		/*
+		 * "enter" without "exit" is either EL3 spinning or this retry
+		 * loop spinning; only the counters tell them apart.
+		 */
+		if (res.a0 == SCM_INTERRUPTED) {
+			tries++;
+			if (tries <= 5)
+				pr_info("alioth: smc %#llx interrupted try=%u\n",
+					x0, tries);
+			else if (!(tries % 1000000))
+				pr_info("alioth: smc %#llx still interrupted tries=%u\n",
+					x0, tries);
+		}
 	} while (res.a0 == SCM_INTERRUPTED);
 
 	if (trace)
@@ -200,8 +214,18 @@ static int allocate_extra_arg_buffer(struct scm_desc *desc, gfp_t flags)
 	desc->x5 = shm.paddr;
 	dcache_clean_poc((unsigned long)argbuf,
 			 (unsigned long)argbuf + argbuflen);
-	pr_info("alioth: scm extra args arglen=%d paddr=%#llx len=%zu\n",
-		arglen, (u64)shm.paddr, argbuflen);
+	pr_info("alioth: scm extra args arglen=%d paddr=%#llx len=%zu"
+		" x=%#llx,%#llx,%#llx,%#llx\n",
+		arglen, (u64)shm.paddr, argbuflen,
+		argbuf->args64[0], argbuf->args64[1],
+		argbuf->args64[2], argbuf->args64[3]);
+	if (desc->args[1] && desc->args[1] < 0x100000000ULL &&
+	    pfn_valid(desc->args[1] >> PAGE_SHIFT)) {
+		const u32 *q = (const u32 *)__va(desc->args[1]);
+
+		pr_info("alioth: scm req %#llx: %#x %#x %#x %#x\n",
+			(u64)desc->args[1], q[0], q[1], q[2], q[3]);
+	}
 
 	return 0;
 }
