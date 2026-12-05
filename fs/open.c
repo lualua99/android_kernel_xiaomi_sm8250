@@ -1348,6 +1348,9 @@ static long do_sys_openat2(int dfd, const char __user *filename,
 			if (!strncmp(current->comm, "qseecomd", 8))
 				pr_info("alioth: qsd open %s = %d\n",
 					tmp->name, fd);
+			if (!strncmp(current->comm, "vold", 4))
+				pr_info("alioth: vold open %s = %d\n",
+					tmp->name, fd);
 		} else {
 			fsnotify_open(f);
 			fd_install(fd, f);

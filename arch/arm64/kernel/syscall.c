@@ -70,6 +70,15 @@ static void invoke_syscall(struct pt_regs *regs, unsigned int scno,
 		if (qsd_calls++ < 200)
 			pr_info("alioth: qsd nr=%u ret=%ld\n", scno, ret);
 	}
+	/* Debug: vold aborts right after the TEE is needed, and its own log
+	 * only reaches logd.  Print its failing syscalls so dmesg names the
+	 * operation that kills it. */
+	if (unlikely(ret < 0) && !strncmp(current->comm, "vold", 4)) {
+		static unsigned int vold_calls;
+
+		if (vold_calls++ < 200)
+			pr_info("alioth: vold nr=%u ret=%ld\n", scno, ret);
+	}
 
 	/*
 	 * This value will get limited by KSTACK_OFFSET_MAX(), which is 10

@@ -766,8 +766,13 @@ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
 		pr_info("alioth: init reboot cmd=%u arg='%s' comm=%s\n",
 			cmd, cbuf, current->comm);
 		if (alioth_block_init_reboot) {
-			pr_info("alioth: init reboot blocked\n");
-			return -EPERM;
+			/*
+			 * Pretend success.  Returning an error makes init abort,
+			 * which kills pid 1 and parks the kernel with panic=-1;
+			 * that "freeze" was what the earlier rounds chased.
+			 */
+			pr_info("alioth: init reboot faked\n");
+			return 0;
 		}
 	} else {
 		pr_info("alioth: reboot cmd=%u comm=%s pid=%d\n",
