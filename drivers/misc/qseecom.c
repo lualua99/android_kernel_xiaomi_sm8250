@@ -1284,7 +1284,7 @@ static int qseecom_create_bridge_for_secbuf(int ion_fd, struct dma_buf *dmabuf,
 
 	nelems = ion_get_flags_num_vm_elems(dma_buf_flags);
 	if (nelems == 0) {
-		pr_err("failed to get vm num from flag = %x\n", dma_buf_flags);
+		pr_err("failed to get vm num from flag = %lx\n", dma_buf_flags);
 		ret = -EINVAL;
 		goto exit;
 	}
@@ -1532,7 +1532,7 @@ static int qseecom_register_listener(struct qseecom_dev_handle *data,
 		pr_err("copy_from_user failed\n");
 		return ret;
 	}
-	if (!access_ok(VERIFY_WRITE, (void __user *)rcvd_lstnr.virt_sb_base,
+	if (!access_ok((void __user *)rcvd_lstnr.virt_sb_base,
 			rcvd_lstnr.sb_size))
 		return -EFAULT;
 
@@ -2032,7 +2032,7 @@ static int qseecom_set_client_mem_param(struct qseecom_dev_handle *data,
 			req.ifd_data_fd, req.sb_len);
 		return -EFAULT;
 	}
-	if (!access_ok(VERIFY_WRITE, (void __user *)req.virt_sb_base,
+	if (!access_ok((void __user *)req.virt_sb_base,
 			req.sb_len))
 		return -EFAULT;
 
@@ -9377,7 +9377,7 @@ static int qseecom_init_dev(struct platform_device *pdev)
 		return rc;
 	}
 
-	qseecom.driver_class = class_create(QSEECOM_DEV);
+	qseecom.driver_class = class_create(THIS_MODULE, QSEECOM_DEV);
 	if (IS_ERR(qseecom.driver_class)) {
 		rc = PTR_ERR(qseecom.driver_class);
 		pr_err("class_create failed %x\n", rc);
@@ -9404,7 +9404,7 @@ static int qseecom_init_dev(struct platform_device *pdev)
 	}
 
 	qseecom.dev = &pdev->dev;
-	rc = dma_set_mask(qseecom.dev, DMA_BIT_MASK(64));
+	rc = dma_set_mask(qseecom.dev, ~0ULL);
 	if (rc) {
 		pr_err("qseecom failed to set dma mask %d\n", rc);
 		goto exit_del_cdev;
@@ -9418,7 +9418,7 @@ static int qseecom_init_dev(struct platform_device *pdev)
 			goto exit_del_cdev;
 		}
 	}
-	dma_set_max_seg_size(qseecom.dev, DMA_BIT_MASK(32));
+	dma_set_max_seg_size(qseecom.dev, 0xffffffffU);
 	return 0;
 
 exit_del_cdev:

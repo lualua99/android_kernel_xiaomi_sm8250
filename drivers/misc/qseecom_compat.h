@@ -61,17 +61,9 @@ static inline int pfk_fbe_clear_key(const unsigned char *key, size_t key_size,
 }
 
 /*
- * msm ion added a flags accessor and a destructor hook to dma_buf.  The
- * alioth ion buffers are either uncached coherent memory or cpu-only pages,
- * so report no ION flags: qseecom then skips its cache maintenance.
+ * msm ion added a destructor hook to dma_buf.  alioth ion buffers do not
+ * use it; qseecom only needs it for the secure-buffer bridge path.
  */
-static inline int dma_buf_get_flags(struct dma_buf *dmabuf,
-				    unsigned long *flags)
-{
-	*flags = 0;
-	return 0;
-}
-
 typedef int (*dma_buf_destructor)(struct dma_buf *dmabuf, void *dtor_data);
 
 static inline void dma_buf_set_destructor(struct dma_buf *dmabuf,
@@ -90,11 +82,6 @@ static inline int ion_populate_vm_list(unsigned long flags,
 				       unsigned int *vm_list, int nelems)
 {
 	return -EINVAL;
-}
-
-static inline uint32_t msm_secure_get_vmid_perms(uint32_t vmid)
-{
-	return 0;
 }
 
 #endif /* __QSEECOM_COMPAT_H */
