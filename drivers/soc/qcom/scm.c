@@ -81,7 +81,6 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 {
 	struct arm_smccc_res res;
 	bool trace = atomic_inc_return(&alioth_smc_trace) < 400;
-	unsigned int tries = 0;
 
 	/* A function id that printed "enter" but never "exit" hung in EL3. */
 	if (trace)
@@ -89,32 +88,10 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 			x0, current->comm, current->pid,
 			x1, x2, x3, x4);
 
-	do {
-		arm_smccc_smc(x0, x1, x2, x3, x4, x5, 0, 0, &res);
-		/*
-		 * "enter" without "exit" is either EL3 spinning or this retry
-		 * loop spinning; only the counters tell them apart.
-		 */
-		if (res.a0 == SCM_INTERRUPTED) {
-			tries++;
-			if (tries <= 5)
-				pr_info("alioth: smc %#llx interrupted try=%u\n",
-					x0, tries);
-			else if (!(tries % 1000000))
-				pr_info("alioth: smc %#llx still interrupted tries=%u\n",
-					x0, tries);
-			/* A retry can end up wedged in EL3; give up instead of
-			 * spinning forever so the caller fails and boot goes on. */
-			if (tries >= 8) {
-				pr_err("alioth: smc %#llx giving up after %u retries\n",
-					x0, tries);
-				break;
-			}
-		}
-	} while (res.a0 == SCM_INTERRUPTED);
+	arm_smccc_smc(x0, x1, x2, x3, x4, x5, 0, 0, &res);
 
-	if (res.a0 == SCM_INTERRUPTED)
-		return -EIO;
+	if (res.a0 == SCM_INTERRUPTED && trace)
+		pr_info("alioth: smc %#llx interrupted\n", x0);
 
 	if (trace)
 		pr_info("alioth: smc %#llx exit %ld r=%#lx,%#lx,%#lx\n",
@@ -128,6 +105,27 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 		*ret3 = res.a3;
 
 	return res.a0;
+}
+
+/*
+ * Retry SCM_INTERRUPTED without dropping any lock.  Only for callers that
+ * cannot sleep; the interesting path (scm_call2) releases scm_lock instead,
+ * because the secure world's pending listener request needs an SMC of its own.
+ */
+static int alioth_scm_call_retry(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4,
+				 u64 x5, u64 *r1, u64 *r2, u64 *r3)
+{
+	int ret;
+	unsigned int i;
+
+	for (i = 0; i < 8; i++) {
+		ret = __scm_call_armv8(x0, x1, x2, x3, x4, x5, r1, r2, r3);
+		if (ret != SCM_INTERRUPTED)
+			return ret;
+		udelay(1);
+	}
+
+	return -EIO;
 }
 
 struct scm_extra_arg {
@@ -166,13 +164,13 @@ bool is_scm_armv8(void)
 	scm_version = SCM_ARMV8_64;
 	ret1 = 0;
 	x0 = SCM_SIP_FNID(SCM_SVC_INFO, IS_CALL_AVAIL_CMD) | SMC_ATOMIC_MASK;
-	ret = __scm_call_armv8(x0 | SMC64_MASK, SCM_ARGS(1), x0, 0, 0, 0,
-			       &ret1, NULL, NULL);
+	ret = alioth_scm_call_retry(x0 | SMC64_MASK, SCM_ARGS(1), x0, 0, 0, 0,
+				    &ret1, NULL, NULL);
 	if (ret || !ret1) {
 		/* Try SMC32 call */
 		ret1 = 0;
-		ret = __scm_call_armv8(x0, SCM_ARGS(1), x0, 0, 0, 0,
-				       &ret1, NULL, NULL);
+		ret = alioth_scm_call_retry(x0, SCM_ARGS(1), x0, 0, 0, 0,
+					    &ret1, NULL, NULL);
 		if (ret || !ret1)
 			scm_version = SCM_LEGACY;
 		else
@@ -244,6 +242,7 @@ static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 {
 	int arglen = desc->arginfo & 0xf;
 	int ret, retry_count = 0;
+	unsigned int interrupted = 0;
 	u64 x0;
 
 	if (unlikely(!is_scm_armv8()))
@@ -276,11 +275,34 @@ static int __scm_call2(u32 fn_id, struct scm_desc *desc, bool retry)
 		if (!retry)
 			goto out;
 
+		if (ret == SCM_INTERRUPTED) {
+			/*
+			 * The secure world has asked for a listener request to be
+			 * serviced, and that needs an SMC of its own.  Retrying
+			 * while holding scm_lock blocks that thread forever (and
+			 * the secure world with it), which is exactly the "enter
+			 * without exit" observed on the listener and send-data
+			 * calls.  Drop the lock and give the sibling thread room.
+			 */
+			interrupted++;
+			if (interrupted <= 5)
+				pr_info("alioth: scm %#x interrupted, retry %u\n",
+					fn_id, interrupted);
+			if (interrupted > 16) {
+				pr_err("alioth: scm %#x interrupted %u times\n",
+					fn_id, interrupted);
+				ret = -EIO;
+				break;
+			}
+			usleep_range(1000, 2000);
+		}
+
 		if (ret == SCM_V2_EBUSY)
 			msleep(SCM_EBUSY_WAIT_MS);
 		if (retry_count == 33)
 			pr_warn("scm: secure world has been busy for 1 second!\n");
-	} while (ret == SCM_V2_EBUSY && (retry_count++ < SCM_EBUSY_MAX_RETRY));
+	} while ((ret == SCM_V2_EBUSY || ret == SCM_INTERRUPTED) &&
+		 (retry_count++ < SCM_EBUSY_MAX_RETRY));
 out:
 	if (ret < 0)
 		pr_err("scm_call failed: func id %#llx, ret: %d, syscall returns: %#llx, %#llx, %#llx\n",
@@ -355,10 +377,10 @@ int scm_call2_atomic(u32 fn_id, struct scm_desc *desc)
 
 	x0 = fn_id | BIT(SMC_ATOMIC_SYSCALL) | scm_version_mask;
 
-	ret = __scm_call_armv8(x0, desc->arginfo, desc->args[0],
-			       desc->args[1], desc->args[2],
-			       desc->x5, &desc->ret[0],
-			       &desc->ret[1], &desc->ret[2]);
+	ret = alioth_scm_call_retry(x0, desc->arginfo, desc->args[0],
+				    desc->args[1], desc->args[2],
+				    desc->x5, &desc->ret[0],
+				    &desc->ret[1], &desc->ret[2]);
 	if (ret < 0)
 		pr_err("scm_call failed: func id %#llx, ret: %d, syscall returns: %#llx, %#llx, %#llx\n",
 			x0, ret, desc->ret[0],
