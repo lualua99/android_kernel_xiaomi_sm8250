@@ -103,8 +103,18 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 			else if (!(tries % 1000000))
 				pr_info("alioth: smc %#llx still interrupted tries=%u\n",
 					x0, tries);
+			/* A retry can end up wedged in EL3; give up instead of
+			 * spinning forever so the caller fails and boot goes on. */
+			if (tries >= 8) {
+				pr_err("alioth: smc %#llx giving up after %u retries\n",
+					x0, tries);
+				break;
+			}
 		}
 	} while (res.a0 == SCM_INTERRUPTED);
+
+	if (res.a0 == SCM_INTERRUPTED)
+		return -EIO;
 
 	if (trace)
 		pr_info("alioth: smc %#llx exit %ld r=%#lx,%#lx,%#lx\n",

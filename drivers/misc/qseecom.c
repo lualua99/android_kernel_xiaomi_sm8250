@@ -1455,6 +1455,7 @@ static void qseecom_vaddr_unmap(void *vaddr, struct sg_table *sgt,
  * chain (and keymaster, which is what /data decryption needs) is unaffected.
  */
 static bool alioth_tz_skip_lsn;
+static bool alioth_tz_skip_all;
 static bool alioth_tz_keep_ops;
 static uint32_t alioth_tz_skip_ids[16];
 static unsigned int alioth_tz_skip_nr;
@@ -1472,6 +1473,18 @@ static int __init alioth_tz_keep_ops_setup(char *str)
 	return 1;
 }
 early_param("alioth_tz_keep_ops", alioth_tz_keep_ops_setup);
+
+/*
+ * 'alioth_tz_skip_all_lsn' refuses every listener registration.  Combined with
+ * alioth_tz_keep_ops only the ops listener (49152) is left, which removes every
+ * other chance of the secure world wedging inside a listener registration.
+ */
+static int __init alioth_tz_skip_all_setup(char *str)
+{
+	alioth_tz_skip_all = true;
+	return 1;
+}
+early_param("alioth_tz_skip_all_lsn", alioth_tz_skip_all_setup);
 
 static uint32_t alioth_tz_parse_id(const char **pp)
 {
@@ -1543,13 +1556,16 @@ static bool alioth_tz_skip_listener(uint32_t id)
 	/* Printed on first use so it survives in the log window. */
 	if (!alioth_tz_diag_done) {
 		alioth_tz_diag_done = true;
-		pr_info("alioth: tz skip raw='%s' listed=%u keep_ops=%d\n",
+		pr_info("alioth: tz skip raw='%s' listed=%u all=%d keep_ops=%d\n",
 			alioth_tz_skip_raw, alioth_tz_skip_nr,
-			alioth_tz_keep_ops);
+			alioth_tz_skip_all, alioth_tz_keep_ops);
 	}
 
 	if (id == 0xc000 && alioth_tz_keep_ops)
 		return false;
+
+	if (alioth_tz_skip_all)
+		return true;
 
 	if (!alioth_tz_skip_lsn)
 		return false;
