@@ -195,6 +195,35 @@ int32_t qtee_shmbridge_query(phys_addr_t paddr)
 }
 EXPORT_SYMBOL(qtee_shmbridge_query);
 
+/*
+ * Alioth: the vendor driver enables the bridge from an early_initcall, but if
+ * the secure world is not ready yet qtee_shmbridge_enable() fails and
+ * qtee_shmbridge_register() then silently returns 0 without registering
+ * anything (it bails out when !qtee_shmbridge_enabled and leaves the handle at
+ * zero).  qseecom meanwhile still hands that unregistered physical address to
+ * TZ for every command with more than four arguments, and the secure world
+ * hangs on it.  Enable the bridge lazily, and fail closed if it cannot be
+ * enabled so the command errors out instead of hanging EL3.
+ */
+static DEFINE_MUTEX(alioth_bridge_lock);
+
+static int alioth_shmbridge_enable_once(void)
+{
+	int ret;
+
+	mutex_lock(&alioth_bridge_lock);
+	if (qtee_shmbridge_enabled) {
+		ret = 0;
+		goto out;
+	}
+
+	ret = qtee_shmbridge_enable(true);
+	pr_info("alioth: shmbridge enable ret=%d\n", ret);
+out:
+	mutex_unlock(&alioth_bridge_lock);
+	return ret;
+}
+
 /* Register paddr & size as a bridge, return bridge handle */
 int32_t qtee_shmbridge_register(
 		phys_addr_t paddr,
@@ -212,8 +241,13 @@ int32_t qtee_shmbridge_register(
 	struct scm_desc desc = {0};
 	int i = 0;
 
-	if (!qtee_shmbridge_enabled)
-		return 0;
+	if (!qtee_shmbridge_enabled) {
+		ret = alioth_shmbridge_enable_once();
+		if (ret || !qtee_shmbridge_enabled) {
+			pr_err("alioth: shmbridge not enabled, refusing to register\n");
+			return -ENODEV;
+		}
+	}
 
 	if (!handle || !ns_vmid_list || !ns_vm_perm_list ||
 				ns_vmid_num > MAXSHMVMS) {
@@ -256,32 +290,23 @@ exit:
 }
 EXPORT_SYMBOL(qtee_shmbridge_register);
 
-/*
- * Alioth: the vendor driver enables the bridge from an early_initcall, but if
- * the secure world is not ready yet qtee_shmbridge_enable() fails and
- * qtee_shmbridge_register() then silently returns 0 without registering
- * anything (it bails out when !qtee_shmbridge_enabled and leaves the handle at
- * zero).  qseecom meanwhile still hands that unregistered physical address to
- * TZ for every command with more than four arguments, and the secure world
- * hangs on it.  Bring the bridge up lazily and fail closed instead.
- */
-static DEFINE_MUTEX(alioth_bridge_lock);
-
+/* Register (once) the default kernel bridge used for scm extra arguments */
 static int alioth_shmbridge_bringup(void)
 {
 	uint32_t ns_vm_ids[] = {VMID_HLOS};
 	uint32_t ns_vm_perms[] = {VM_PERM_R | VM_PERM_W};
 	int ret;
 
+	if (!default_bridge.vaddr || !default_bridge.genpool)
+		return -ENODEV;
+
+	ret = alioth_shmbridge_enable_once();
+	if (ret || !qtee_shmbridge_enabled)
+		return -ENODEV;
+
 	mutex_lock(&alioth_bridge_lock);
 	if (default_bridge.handle) {
 		ret = 0;
-		goto out;
-	}
-
-	ret = qtee_shmbridge_enable(true);
-	if (ret) {
-		pr_info("alioth: shmbridge enable failed %d\n", ret);
 		goto out;
 	}
 
@@ -428,13 +453,11 @@ static int __init qtee_shmbridge_init(void)
 	INIT_LIST_HEAD(&bridge_list_head.head);
 
 	/*
-	 * TZ is not ready this early (early_initcall), so the bridge is brought
-	 * up on first use instead; a failure there fails the command cleanly
-	 * instead of handing an unregistered address to the secure world.
+	 * TZ is not ready this early (early_initcall), so the bridge is enabled
+	 * and registered on first use instead; a failure there fails the
+	 * command cleanly instead of handing an unregistered address to the
+	 * secure world.
 	 */
-	alioth_shmbridge_bringup();
-	ret = 0;
-
 	pr_debug("qtee shmbridge registered default bridge with size %d bytes\n",
 			DEFAULT_BRIDGE_SIZE);
 
@@ -444,7 +467,6 @@ exit_destroy_pool:
 	gen_pool_destroy(default_bridge.genpool);
 exit_freebuf:
 	free_pages((long)default_bridge.vaddr, get_order(default_bridge.size));
-exit:
 	return ret;
 }
 
