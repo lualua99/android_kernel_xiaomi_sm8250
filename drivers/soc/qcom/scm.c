@@ -20,6 +20,7 @@
 #include <linux/arm-smccc.h>
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
+#include <linux/sched.h>
 
 #include <asm/cacheflush.h>
 
@@ -83,14 +84,17 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 
 	/* A function id that printed "enter" but never "exit" hung in EL3. */
 	if (trace)
-		pr_info("alioth: smc %#llx enter\n", x0);
+		pr_info("alioth: smc %#llx enter %s:%d a=%#llx,%#llx,%#llx,%#llx\n",
+			x0, current->comm, current->pid,
+			x1, x2, x3, x4);
 
 	do {
 		arm_smccc_smc(x0, x1, x2, x3, x4, x5, 0, 0, &res);
 	} while (res.a0 == SCM_INTERRUPTED);
 
 	if (trace)
-		pr_info("alioth: smc %#llx exit %ld\n", x0, (long)res.a0);
+		pr_info("alioth: smc %#llx exit %ld r=%#llx,%#llx,%#llx\n",
+			x0, (long)res.a0, res.a1, res.a2, res.a3);
 
 	if (ret1)
 		*ret1 = res.a1;

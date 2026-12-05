@@ -805,7 +805,7 @@ static void alioth_block_map(void)
  */
 #define ALIOTH_LOOP_DUMP_GATE	49
 #define ALIOTH_LOOP_DUMP_SECS	1
-#define ALIOTH_LOOP_DUMP_TIMES	30
+#define ALIOTH_LOOP_DUMP_TIMES	60
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -2218,9 +2218,48 @@ static int alioth_take_child(struct device *dev, void *data)
 	return 1;
 }
 
+/*
+ * The probe used to print every 200 ms during the first rounds, which is about
+ * 45 lines/s and evicts the kmsg history before the minidump writer reads it.
+ * Keep the same information but only when a device bound or changed state.
+ */
+static u32 alioth_probe_last_sig;
+
+static u32 alioth_probe_sig(void)
+{
+	u32 sig = 0;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(alioth_probe_paths); i++) {
+		struct device_node *np;
+		struct device *dev = NULL;
+		struct platform_device *pdev;
+		u32 v;
+
+		np = of_find_node_by_path(alioth_probe_paths[i]);
+		if (!np) {
+			sig = sig * 33 + 1;
+			continue;
+		}
+		pdev = of_find_device_by_node(np);
+		if (pdev)
+			dev = &pdev->dev;
+		v = dev ? (u32)(uintptr_t)dev->driver * 31 + dev->links.status : 7;
+		sig = sig * 33 + v;
+		of_node_put(np);
+	}
+
+	return sig;
+}
+
 static void alioth_probe_state(void)
 {
 	unsigned int i;
+	u32 sig = alioth_probe_sig();
+
+	if (sig == alioth_probe_last_sig)
+		return;
+	alioth_probe_last_sig = sig;
 
 	for (i = 0; i < ARRAY_SIZE(alioth_probe_paths); i++) {
 		const char *path = alioth_probe_paths[i];

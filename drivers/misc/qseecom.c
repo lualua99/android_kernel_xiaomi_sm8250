@@ -9,6 +9,8 @@
 #define pr_fmt(fmt) "QSEECOM: %s: " fmt, __func__
 
 #include <linux/kernel.h>
+#include <linux/string.h>
+#include <linux/init.h>
 #include <linux/slab.h>
 #include <linux/module.h>
 #include <linux/fs.h>
@@ -1446,6 +1448,66 @@ static void qseecom_vaddr_unmap(void *vaddr, struct sg_table *sgt,
 	qseecom_dmabuf_unmap(sgt, attach, dmabuf);
 }
 
+/*
+ * Alioth: registering listener 0x4000 (secureui) makes this TZ spin in EL3
+ * forever, which kills the CPU for good.  Allow skipping it from the cmdline
+ * while the secure-world side is being sorted out: the rest of the listener
+ * chain (and keymaster, which is what /data decryption needs) is unaffected.
+ */
+static bool alioth_tz_skip_lsn;
+static uint32_t alioth_tz_skip_ids[16];
+static unsigned int alioth_tz_skip_nr;
+
+/*
+ * No argument: skip every listener id >= 0x4000 (the secure-world side spins
+ * forever on those on this TZ).  With a list, for example
+ * alioth_tz_skip_lsn=0x4000,0xc000, only the listed ids are refused.
+ */
+static int __init alioth_tz_skip_lsn_setup(char *str)
+{
+	char *p = str;
+
+	alioth_tz_skip_lsn = true;
+
+	while (p && *p && alioth_tz_skip_nr < ARRAY_SIZE(alioth_tz_skip_ids)) {
+		uint32_t id;
+		char *end;
+
+		while (*p == ',' || *p == ' ')
+			p++;
+		if (!*p)
+			break;
+		id = simple_strtoul(p, &end, 0);
+		if (end == p)
+			break;
+		alioth_tz_skip_ids[alioth_tz_skip_nr++] = id;
+		p = end;
+	}
+
+	pr_info("alioth: tz skip listeners: %s (%u ids)\n",
+		alioth_tz_skip_nr ? "listed" : "all >= 0x4000",
+		alioth_tz_skip_nr);
+	return 1;
+}
+early_param("alioth_tz_skip_lsn", alioth_tz_skip_lsn_setup);
+
+static bool alioth_tz_skip_listener(uint32_t id)
+{
+	unsigned int i;
+
+	if (!alioth_tz_skip_lsn)
+		return false;
+
+	if (!alioth_tz_skip_nr)
+		return id >= 0x4000;
+
+	for (i = 0; i < alioth_tz_skip_nr; i++)
+		if (alioth_tz_skip_ids[i] == id)
+			return true;
+
+	return false;
+}
+
 static int __qseecom_set_sb_memory(struct qseecom_registered_listener_list *svc,
 				struct qseecom_dev_handle *handle,
 				struct qseecom_register_listener_req *listener)
@@ -1456,6 +1518,12 @@ static int __qseecom_set_sb_memory(struct qseecom_registered_listener_list *svc,
 	struct qseecom_command_scm_resp resp;
 	void *cmd_buf = NULL;
 	size_t cmd_len;
+
+	if (alioth_tz_skip_listener(svc->svc.listener_id)) {
+		pr_info("alioth: skipping listener %d sb registration\n",
+			svc->svc.listener_id);
+		return -EINVAL;
+	}
 
 	ret = qseecom_vaddr_map(listener->ifd_data_fd,
 				&svc->sb_phys, (void **)&svc->sb_virt,
