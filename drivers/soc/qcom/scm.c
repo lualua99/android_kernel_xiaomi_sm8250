@@ -73,14 +73,24 @@ static int scm_remap_error(int err)
  * Both the SMC32 and the SMC64 convention are encoded in the function ID,
  * so a single call helper is enough for both.
  */
+static atomic_t alioth_smc_trace = ATOMIC_INIT(0);
+
 static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 			    u64 *ret1, u64 *ret2, u64 *ret3)
 {
 	struct arm_smccc_res res;
+	bool trace = atomic_inc_return(&alioth_smc_trace) < 400;
+
+	/* A function id that printed "enter" but never "exit" hung in EL3. */
+	if (trace)
+		pr_info("alioth: smc %#llx enter\n", x0);
 
 	do {
 		arm_smccc_smc(x0, x1, x2, x3, x4, x5, 0, 0, &res);
 	} while (res.a0 == SCM_INTERRUPTED);
+
+	if (trace)
+		pr_info("alioth: smc %#llx exit %ld\n", x0, (long)res.a0);
 
 	if (ret1)
 		*ret1 = res.a1;

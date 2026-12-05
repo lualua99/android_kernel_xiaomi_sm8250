@@ -9228,11 +9228,16 @@ out:
 static int ufshcd_ioctl(struct scsi_device *dev, unsigned int cmd,
 			void __user *buffer)
 {
+	static atomic_t alioth_ufs_ioctl_trace = ATOMIC_INIT(0);
+	bool trace = atomic_inc_return(&alioth_ufs_ioctl_trace) < 200;
 	struct ufs_hba *hba = shost_priv(dev->host);
 	int err = 0;
 
 	if (!hba)
 		return -EINVAL;
+
+	if (trace)
+		pr_info("alioth: ufs ioctl %#x enter\n", cmd);
 
 	switch (cmd) {
 	case UFS_IOCTL_QUERY:
@@ -9251,6 +9256,9 @@ static int ufshcd_ioctl(struct scsi_device *dev, unsigned int cmd,
 		err = -ENOIOCTLCMD;
 		break;
 	}
+
+	if (trace)
+		pr_info("alioth: ufs ioctl %#x exit %d\n", cmd, err);
 
 	return err;
 }
