@@ -54,6 +54,16 @@ DEFINE_MUTEX(scm_lmh_lock);
 #define SMC_ATOMIC_MASK 0x80000000
 #define IS_CALL_AVAIL_CMD 1
 
+/* Force each inline-asm operand onto the matching physical register. */
+#define R0_STR "x0"
+#define R1_STR "x1"
+#define R2_STR "x2"
+#define R3_STR "x3"
+#define R4_STR "x4"
+#define R5_STR "x5"
+#define R6_STR "x6"
+#define alioth_asmeq(x, y)  ".ifnc " x "," y " ; .err ; .endif\n\t"
+
 static int scm_remap_error(int err)
 {
 	switch (err) {
@@ -76,57 +86,93 @@ static int scm_remap_error(int err)
  */
 static atomic_t alioth_smc_trace = ATOMIC_INIT(0);
 
+/*
+ * Exact copy of the vendor 4.19 legacy SCM (__scm_call_armv8_64), which is
+ * the path qseecom actually uses.  r0-r6 are bound to x0-x6 and are *both*
+ * inputs and outputs: the secure world overwrites them with its response, and
+ * on SCM_INTERRUPTED the loop re-issues the SMC with those *overwritten*
+ * registers - not with the original arguments.  That is what "resume" means
+ * here.  qcom_scm-64.c keeps desc->args[] and only swaps in cmd = a0, but
+ * qseecom does not use that driver, so copying it (as the previous attempt
+ * did) leaves the secure world waiting for registers it never gets.
+ */
 static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 			    u64 *ret1, u64 *ret2, u64 *ret3)
 {
-	struct arm_smccc_res res;
+	register u64 r0 asm("x0") = x0;
+	register u64 r1 asm("x1") = x1;
+	register u64 r2 asm("x2") = x2;
+	register u64 r3 asm("x3") = x3;
+	register u64 r4 asm("x4") = x4;
+	register u64 r5 asm("x5") = x5;
+	register u64 r6 asm("x6") = 0;
+	u64 fn = x0;			/* kept in a normal var for the trace */
 	bool trace = atomic_inc_return(&alioth_smc_trace) < 400;
 	unsigned int interrupted = 0;
-	u64 fn = x0;
 
 	if (trace)
 		pr_info("alioth: smc %#llx enter %s:%d a=%#llx,%#llx,%#llx,%#llx\n",
-			x0, current->comm, current->pid,
+			fn, current->comm, current->pid,
 			x1, x2, x3, x4);
 
-	arm_smccc_smc(fn, x1, x2, x3, x4, x5, 0, 0, &res);
-
 	/*
-	 * SCM_INTERRUPTED (1) is not an error and it is not retried by
-	 * re-issuing the command.  The secure world expects a *resume* call:
-	 * the same arguments with the function id replaced by
-	 * SCM_INTERRUPTED itself.  Both the vendor legacy SCM (x0 is a fixed
-	 * register, so the loop reuses the returned value) and qcom_scm-64
-	 * ("if (res->a0 == QCOM_SCM_INTERRUPTED) cmd = res->a0") do exactly
-	 * that.  Re-issuing the original id instead leaves EL3 wedged, which
-	 * is what every "enter without exit" in this log was.
+	 * Keep the loop body identical to the vendor: only the SMC and the
+	 * register-dependent branch.  Any pr_info() here would call out to C
+	 * and could clobber the x0-x6 contract that register-asm relies on.
 	 */
-	while (res.a0 == SCM_INTERRUPTED) {
-		interrupted++;
-		if (interrupted <= 5 || !(interrupted % 50))
-			pr_info("alioth: smc %#llx interrupted, resume %u\n",
-				x0, interrupted);
-		if (interrupted > 200) {
-			pr_err("alioth: smc %#llx interrupted %u times, giving up\n",
-				x0, interrupted);
-			return -EIO;
+	do {
+		asm volatile(
+			alioth_asmeq("%0", R0_STR)
+			alioth_asmeq("%1", R1_STR)
+			alioth_asmeq("%2", R2_STR)
+			alioth_asmeq("%3", R3_STR)
+			alioth_asmeq("%4", R4_STR)
+			alioth_asmeq("%5", R5_STR)
+			alioth_asmeq("%6", R6_STR)
+			alioth_asmeq("%7", R0_STR)
+			alioth_asmeq("%8", R1_STR)
+			alioth_asmeq("%9", R2_STR)
+			alioth_asmeq("%10", R3_STR)
+			alioth_asmeq("%11", R4_STR)
+			alioth_asmeq("%12", R5_STR)
+			alioth_asmeq("%13", R6_STR)
+			"smc #0\n"
+			: "=r" (r0), "=r" (r1), "=r" (r2), "=r" (r3),
+			  "=r" (r4), "=r" (r5), "=r" (r6)
+			: "r" (r0), "r" (r1), "r" (r2), "r" (r3),
+			  "r" (r4), "r" (r5), "r" (r6)
+			: "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+			  "x14", "x15", "x16", "x17");
+
+		if (r0 == SCM_INTERRUPTED) {
+			interrupted++;
+			/* Pure C: no call, x0-x6 stay untouched. */
+			if (interrupted > 200)
+				break;
 		}
-		fn = SCM_INTERRUPTED;
-		arm_smccc_smc(fn, x1, x2, x3, x4, x5, 0, 0, &res);
+	} while (r0 == SCM_INTERRUPTED);
+
+	/* Report the resumes after the asm loop, when C is safe again. */
+	if (interrupted)
+		pr_info("alioth: smc %#llx resumed %u times\n", fn, interrupted);
+	if (r0 == SCM_INTERRUPTED) {
+		pr_err("alioth: smc %#llx interrupted %u times, giving up\n",
+			fn, interrupted);
+		return -EIO;
 	}
 
 	if (trace)
-		pr_info("alioth: smc %#llx exit %ld r=%#lx,%#lx,%#lx\n",
-			x0, (long)res.a0, res.a1, res.a2, res.a3);
+		pr_info("alioth: smc %#llx exit %#llx r=%#llx,%#llx,%#llx\n",
+			fn, (u64)r0, (u64)r1, (u64)r2, (u64)r3);
 
 	if (ret1)
-		*ret1 = res.a1;
+		*ret1 = r1;
 	if (ret2)
-		*ret2 = res.a2;
+		*ret2 = r2;
 	if (ret3)
-		*ret3 = res.a3;
+		*ret3 = r3;
 
-	return res.a0;
+	return r0;
 }
 
 struct scm_extra_arg {
