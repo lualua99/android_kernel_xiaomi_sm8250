@@ -418,7 +418,11 @@ static long alioth_ion_ioctl(struct file *filp, unsigned int cmd,
 
 static int alioth_ion_open(struct inode *inode, struct file *file)
 {
-	pr_info("open by %s:%d\n", current->comm, current->pid);
+	/*
+	 * No log here: sscrpcd opens /dev/ion every 30 ms, which used to fill
+	 * the 128 KiB kmsg ring on its own and pushed out the interesting
+	 * userspace lines of the first 4 seconds.
+	 */
 	return 0;
 }
 

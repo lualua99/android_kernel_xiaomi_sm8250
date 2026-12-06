@@ -805,7 +805,7 @@ static void alioth_block_map(void)
  */
 #define ALIOTH_LOOP_DUMP_GATE	49
 #define ALIOTH_LOOP_DUMP_SECS	1
-#define ALIOTH_LOOP_DUMP_TIMES	60
+#define ALIOTH_LOOP_DUMP_TIMES	200
 
 struct alioth_bb_hdr {
 	u32 magic;
@@ -2937,7 +2937,7 @@ static int alioth_loop_dump_thread(void *unused)
 static char alioth_latebuf[256 * 1024];
 
 /* One 256 KiB slot per beat, so the earlier snapshots survive. */
-#define ALIOTH_LATE_BEATS	12
+#define ALIOTH_LATE_BEATS	30
 #define ALIOTH_LATE_STRIDE	0x40000
 #define ALIOTH_LATE_OFF(i)	(ALIOTH_OOPS_OFFSET + ((i) - 1) * ALIOTH_LATE_STRIDE)
 
@@ -3000,7 +3000,7 @@ static int alioth_beat_thread(void *unused)
 {
 	int i;
 
-	for (i = 1; i <= 120; i++) {
+	for (i = 1; i <= 220; i++) {
 		alioth_spin_ms(1000);
 		pr_info("alioth: hb %d t=%us\n", i,
 			(unsigned int)ktime_get_seconds());
