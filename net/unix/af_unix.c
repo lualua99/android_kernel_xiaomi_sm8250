@@ -129,7 +129,7 @@ static bool alioth_logw_interesting(const char *comm)
 	static const char *const comms[] = {
 		"vold", "qseecomd", "crash_dump", "keymaster",
 		"tombstoned", "vdc", "keystore2", "zygote",
-		"system_server",
+		"system_server", "netd", "lmkd", "per_mgr",
 	};
 	int i;
 
