@@ -130,6 +130,15 @@ static bool alioth_logw_interesting(const char *comm)
 		"vold", "qseecomd", "crash_dump", "keymaster",
 		"tombstoned", "vdc", "keystore2", "zygote",
 		"system_server", "netd", "lmkd", "per_mgr",
+		/*
+		 * The vendor composer service is truncated to 15 chars by
+		 * comm, so match the prefix that survives.  Its SDM library
+		 * logs every DRM failure ("HWInfoDRM::%s: Failed to acquire
+		 * DRMMaster instance" and friends) to logd only, which is why
+		 * four rounds of SDE property work could not see why
+		 * CreatePrimaryDisplay() dereferences a NULL interface.
+		 */
+		"vendor.qti.hard",
 	};
 	int i;
 
@@ -143,7 +152,7 @@ static bool alioth_logw_interesting(const char *comm)
 
 static void alioth_logw_capture(struct msghdr *msg, size_t len)
 {
-	static atomic_t budget = ATOMIC_INIT(4000);
+	static atomic_t budget = ATOMIC_INIT(6000);
 	char buf[300];
 	struct iov_iter it;
 	size_t n, i;

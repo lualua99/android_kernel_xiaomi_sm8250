@@ -818,9 +818,26 @@ static int _dpu_kms_drm_obj_init(struct dpu_kms *dpu_kms)
 	 * dpu_crtc_init() already did the CRTC half.
 	 */
 	drm_connector_list_iter_begin(dev, &conn_iter);
-	drm_for_each_connector_iter(connector, &conn_iter)
+	drm_for_each_connector_iter(connector, &conn_iter) {
 		alioth_sde_install_connector_props(connector);
+		/*
+		 * Alioth debug: the vendor SDM walks drmModeGetResources()
+		 * output and NULL-derefs when nothing matches the primary
+		 * display it expects.  Print exactly what userspace will see
+		 * so the dump proves whether the DSI connector is present,
+		 * whether WB_2 is in the list, and which encoder/CRTC pair it
+		 * reports.
+		 */
+		pr_info("alioth: connector id=%u type=%d name=%s status=%d enc=%d\n",
+			connector->base.id, connector->connector_type,
+			connector->name ? connector->name : "?",
+			connector->status,
+			connector->encoder ? (int)connector->encoder->base.id : -1);
+	}
 	drm_connector_list_iter_end(&conn_iter);
+
+	pr_info("alioth: drm objs crtcs=%u encoders=%u connectors ready\n",
+		priv->num_crtcs, num_encoders);
 
 	return 0;
 }

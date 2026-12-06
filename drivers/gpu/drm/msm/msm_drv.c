@@ -1102,7 +1102,26 @@ static const struct drm_driver msm_driver = {
 	.ioctls             = msm_ioctls,
 	.num_ioctls         = ARRAY_SIZE(msm_ioctls),
 	.fops               = &fops,
-	.name               = "msm",
+	/*
+	 * The vendor display userspace (libdrmutils' DRMMaster::Init()) opens
+	 * its DRM master with drmOpen("msm_drm").  libdrm's drmOpenByName()
+	 * compares that string against the DRIVER name reported by
+	 * DRM_IOCTL_VERSION, which is this field, and only then keeps the fd;
+	 * on a mismatch it closes it and returns -1.  Upstream calls the
+	 * driver "msm", so the vendor SDM got no DRM fd at all and every
+	 * HWInfoInterface/HWInfoDRM step failed.  CoreImpl::Init() then
+	 * destroyed the HWInfo object and left the interface pointer NULL,
+	 * while HWCSession::Init() ignores that return value and calls
+	 * CreatePrimaryDisplay(), which dereferences the NULL interface at
+	 * +256 (x0 = 0).  That is the SIGSEGV at CreatePrimaryDisplay+256
+	 * that survived four different SDE property implementations, because
+	 * property registration was never on the failing path.
+	 *
+	 * Use the vendor name.  Nothing in this tree keys off "msm" here:
+	 * the probe/matching name is the platform_driver below, debugfs and
+	 * the GPU print use it only for display.
+	 */
+	.name               = "msm_drm",
 	.desc               = "MSM Snapdragon DRM",
 	.date               = "20130625",
 	.major              = MSM_VERSION_MAJOR,

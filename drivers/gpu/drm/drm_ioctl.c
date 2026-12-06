@@ -904,6 +904,20 @@ long drm_ioctl(struct file *filp,
 	if (retcode)
 		DRM_DEBUG("comm=\"%s\", pid=%d, ret=%d\n", current->comm,
 			  task_pid_nr(current), retcode);
+	/*
+	 * Alioth debug: the vendor composer's SDM library drives /dev/dri/card0
+	 * through libdrm and only reports failures to logd.  Record the ioctl
+	 * name and its error code so dmesg/minidump shows which DRM object the
+	 * SDE userspace trips over.  Bounded, and only for the composer.
+	 */
+	if (retcode && !strncmp(current->comm, "vendor.qti.hard", 15)) {
+		static unsigned int drm_calls;
+
+		if (drm_calls++ < 400)
+			pr_info("alioth: drmioctl %s nr=0x%02x ret=%d\n",
+				ioctl && ioctl->name ? ioctl->name : "?",
+				nr, retcode);
+	}
 	return retcode;
 }
 EXPORT_SYMBOL(drm_ioctl);
