@@ -317,4 +317,13 @@ int alioth_sde_install_crtc_props(struct drm_crtc *crtc);
  */
 int alioth_sde_install_plane_props(struct drm_plane *plane);
 
+/**
+ * alioth_sde_install_connector_props - install vendor SDE connector names
+ * @conn: connector to attach them to
+ *
+ * CreatePrimaryDisplay() starts from the connector, so these have to be
+ * there rather than on the CRTC.
+ */
+int alioth_sde_install_connector_props(struct drm_connector *conn);
+
 #endif /* _DPU_CRTC_H_ */

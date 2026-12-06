@@ -14,6 +14,7 @@
 #include <linux/of_irq.h>
 #include <linux/pm_opp.h>
 
+#include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_file.h>
 #include <drm/drm_framebuffer.h>
@@ -735,6 +736,8 @@ static int _dpu_kms_drm_obj_init(struct dpu_kms *dpu_kms)
 	struct drm_device *dev;
 	struct drm_plane *primary_planes[MAX_PLANES], *plane;
 	struct drm_plane *cursor_planes[MAX_PLANES] = { NULL };
+	struct drm_connector_list_iter conn_iter;
+	struct drm_connector *connector;
 	struct drm_crtc *crtc;
 	struct drm_encoder *encoder;
 	unsigned int num_encoders;
@@ -807,6 +810,17 @@ static int _dpu_kms_drm_obj_init(struct dpu_kms *dpu_kms)
 	/* All CRTCs are compatible with all encoders */
 	drm_for_each_encoder(encoder, dev)
 		encoder->possible_crtcs = (1 << priv->num_crtcs) - 1;
+
+	/*
+	 * The vendor display HAL looks its connector properties up by the
+	 * names the 4.19 SDE driver used, and CreatePrimaryDisplay() starts
+	 * from the connector.  Install them once every connector exists;
+	 * dpu_crtc_init() already did the CRTC half.
+	 */
+	drm_connector_list_iter_begin(dev, &conn_iter);
+	drm_for_each_connector_iter(connector, &conn_iter)
+		alioth_sde_install_connector_props(connector);
+	drm_connector_list_iter_end(&conn_iter);
 
 	return 0;
 }

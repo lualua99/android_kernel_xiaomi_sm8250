@@ -3,53 +3,42 @@
  * SDE compatibility properties for the vendor display HAL.
  *
  * The MIUI display stack (vendor.qti.hardware.display.composer-service ->
- * libsdmcore.so -> libsdedrm.so) talks to the kernel exclusively through the
- * standard DRM atomic ioctl; it uses no private command.  What it does do is
- * look *property names* up and then dereference the result without a NULL
- * check.  The names are the ones the vendor 4.19 SDE driver installed:
- * colour-processing blocks as "<block>_V<major version>" built from the
- * catalog (alioth-4.19/techpack/display/msm/sde/sde_color_processing.c:
- * dspp_pcc_install_property()), plus a set of unversioned CRTC/plane/
- * connector properties with vendor-specific enum members.
+ * libsdmcore.so -> libsdedrm.so -> libdrmutils.so -> libdrm) talks to the
+ * kernel exclusively through the standard DRM atomic ioctl; it uses no
+ * private command.  What it does do is look *property names* up and then
+ * dereference the result without a NULL check, which is why
+ * sdm::HWCSession::CreatePrimaryDisplay() dies with fault addr 0x0 against a
+ * kernel that simply lacks those names.
  *
- * Upstream msm/dpu1 has none of them, which is what makes
- * sdm::HWCSession::CreatePrimaryDisplay() die on a NULL dereference at fault
- * address 0x0.  Installing the same names here lets libsdedrm build its
- * property table and get past that point.  The values are inert: the upstream
- * DPU path never programs vendor colour processing, so an atomic commit that
- * sets one of these is accepted and ignored instead of being rejected.
+ * The names come from the vendor 4.19 driver, and which DRM object carries
+ * them matters as much as the names themselves:
  *
- * The names were taken verbatim from the vendor binary (strings of
- * vendor/lib64/libsdedrm.so), which is the ground truth for what has to
- * exist; the enum member names matter as much as the property names, because
- * libsdedrm matches on them too.
+ *   - colour processing blocks are CRTC properties, installed by
+ *     sde_color_processing.c as "<block>_V<major version>" built from the
+ *     catalog version;
+ *   - capabilities, mode_properties, sde_drm_roi_v1, RETIRE_FENCE,
+ *     autorefresh, qsync_mode, frame_trigger_mode, topology_name,
+ *     topology_control and LP are CONNECTOR properties, installed by
+ *     sde_connector_init(); CreatePrimaryDisplay() starts from the connector,
+ *     so the same names on the CRTC do not help it at all;
+ *   - plane colour/scaler blobs live on the plane.
+ *
+ * The values are inert: the upstream DPU path does not program vendor colour
+ * processing, so an atomic commit that sets one of these is accepted and
+ * ignored rather than rejected.  Only the revision the hardware reports is
+ * installed, because libsdedrm builds the name from the version it reads back
+ * and the per-object attachment budget (DRM_OBJECT_MAX_PROPERTY, 64, shared
+ * with the DRM core and dpu1) does not allow for more.
  */
 
+#include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_property.h>
 
 #include "dpu_kms.h"
 #include "dpu_hw_catalog.h"
 
-/*
- * Colour processing blocks, named "<block>_V<major version>" exactly like
- * sde_color_processing.c builds them.  The sm8250 catalog reports
- * pcc.version = 0x40000 (sm8150_dspp_sblk), i.e. major version 4, so
- * SDE_DSPP_PCC_V4 is the one that will actually be found; the rest are
- * installed because libsdedrm probes several revisions and picks whichever
- * exists.
- */
-/*
- * Colour processing blocks, named "<block>_V<major version>" exactly like
- * sde_color_processing.c builds them.  Only the revision the hardware
- * actually reports is installed: libsdedrm reads the version back from the
- * capabilities blob and builds the name from it, so installing every
- * revision would blow the per-object property budget (DRM_OBJECT_MAX_PROPERTY
- * is 64 and the DRM core plus dpu1 already use a dozen of them) without ever
- * being looked up.
- *
- * sm8250 reports pcc.version = 0x40000 (sm8150_dspp_sblk), i.e. major 4.
- */
+/* Colour processing, CRTC.  sm8250 reports pcc.version = 0x40000 -> major 4. */
 static const char * const alioth_sde_cp_props[] = {
 	"SDE_DSPP_PCC_V4",
 	"SDE_DSPP_IGC_V4",
@@ -73,285 +62,186 @@ static const char * const alioth_sde_cp_props[] = {
 	"SDE_PP_DITHER_V2",
 };
 
-/*
- * Unversioned SDE CRTC properties.  format, max, initial: 0 is the neutral
- * value for all of them in this port, because none of them is consumed by the
- * DPU code path any more.
- */
-struct alioth_sde_plain_prop {
+struct alioth_sde_prop {
 	const char *name;
 	u32 type;
-	u64 initial;
 };
 
-/*
- * Unversioned SDE CRTC properties, trimmed to the ones libsdedrm actually
- * looks up and that dpu1 does not already provide.  Every entry costs one of
- * the 64 attachment slots, so the list stays short on purpose.
- */
-static const struct alioth_sde_plain_prop alioth_sde_crtc_plain[] = {
-	{ "dspp_caps", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 0 },
-	{ "capabilities", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 0 },
-	{ "excl_rect_v1", DRM_MODE_PROP_BLOB, 0 },
-	{ "sde_drm_roi_v1", DRM_MODE_PROP_BLOB, 0 },
-	{ "qsync_mode", DRM_MODE_PROP_RANGE, 0 },
-	{ "autorefresh", DRM_MODE_PROP_RANGE, 0 },
-	{ "frame_trigger_mode", DRM_MODE_PROP_RANGE, 0 },
+/* Connector blob/range properties, from sde_connector_init(). */
+static const struct alioth_sde_prop alioth_sde_conn_props[] = {
+	{ "capabilities", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB },
+	{ "mode_properties", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB },
+	{ "sde_drm_roi_v1", DRM_MODE_PROP_BLOB },
+	{ "RETIRE_FENCE", DRM_MODE_PROP_RANGE },
+	{ "autorefresh", DRM_MODE_PROP_RANGE },
 };
 
-/* Topology enum members, matched by name by the vendor HAL. */
-static const char * const alioth_sde_topology[] = {
-	"sde_singlepipe",
-	"sde_singlepipe_dsc",
-	"sde_dualpipe",
-	"sde_dualpipe_dsc",
-	"sde_dualpipemerge",
-	"sde_dualpipemerge_dsc",
-	"sde_dualpipe_dscmerge",
-	"sde_quadpipemerge",
-	"sde_quadpipe_dscmerge",
-	"sde_quadpipe_3dmerge_dsc",
-	"sde_ppsplit",
+/* Connector enums, member names verbatim from sde_connector.c. */
+static const char * const alioth_sde_qsync_mode[] = {
+	"none", "continuous", "one_shot",
+};
+static const char * const alioth_sde_frame_trigger[] = {
+	"default", "serialize_frame_trigger", "posted_start",
+};
+static const char * const alioth_sde_power_mode[] = {
+	"ON", "LP1", "LP2", "OFF",
+};
+static const char * const alioth_sde_topology_control[] = {
+	"reserve_lock", "reserve_clear", "dspp", "ds",
+};
+static const char * const alioth_sde_topology_name[] = {
+	"sde_singlepipe", "sde_singlepipe_dsc", "sde_dualpipe",
+	"sde_dualpipe_dsc", "sde_dualpipemerge", "sde_dualpipemerge_dsc",
+	"sde_dualpipe_dscmerge", "sde_quadpipemerge", "sde_quadpipe_dscmerge",
+	"sde_quadpipe_3dmerge_dsc", "sde_ppsplit",
 };
 
-/* Plane security-level enum members. */
+static const char * const alioth_sde_plane_blobs[] = {
+	"csc_v1", "csc_dma_v1", "scaler_v1", "scaler_v2",
+	"smart_dma_v2p5", "sspp_layout", "src_config",
+};
 static const char * const alioth_sde_security[] = {
-	"non_sec",
-	"sec_only",
-	"sec_and_non_sec",
-	"non_sec_direct_translation",
-	"sec_direct_translation",
+	"non_sec", "sec_only", "sec_and_non_sec",
+	"non_sec_direct_translation", "sec_direct_translation",
 };
 
 /*
- * DRM properties are per-object once attached, so every CRTC needs its own
- * attachment, but the property objects themselves are device wide and must
- * not be created twice under the same name.  Cache the ones made for this
- * device and attach the same objects to each CRTC.
+ * A blob property with no size still shows up in the property list and can be
+ * queried, which is all libsdedrm needs to build its table.
  */
-#define ALIOTH_SDE_MAX_PROPS	(ARRAY_SIZE(alioth_sde_cp_props) + \
-				 ARRAY_SIZE(alioth_sde_crtc_plain) + 1)
-#define ALIOTH_SDE_MAX_PLANE_PROPS	24
-
-static struct drm_property *alioth_sde_props[ALIOTH_SDE_MAX_PROPS];
-static unsigned int alioth_sde_num_props;
-static struct drm_property *alioth_sde_plane_props[ALIOTH_SDE_MAX_PLANE_PROPS];
-static unsigned int alioth_sde_num_plane_props;
-static struct drm_device *alioth_sde_dev;	/* whose tables are cached */
-static bool alioth_sde_crtc_done;
-static bool alioth_sde_plane_done;
-
-
-static int alioth_sde_add_blobs(struct drm_crtc *crtc,
-				const char * const *names, unsigned int count)
+static struct drm_property *alioth_sde_add_blob(struct drm_device *dev,
+						struct drm_mode_object *obj,
+						const char *name)
 {
-	unsigned int i;
+	struct drm_property *prop;
 
-	for (i = 0; i < count; i++) {
-		struct drm_property *prop;
-
-		if (alioth_sde_num_props >= ALIOTH_SDE_MAX_PROPS)
-			return -ENOSPC;
-
-		prop = drm_property_create(crtc->dev, DRM_MODE_PROP_BLOB,
-					   names[i], 0);
-		if (!prop)
-			continue;	/* one missing prop must not lose the rest */
-
-		alioth_sde_props[alioth_sde_num_props++] = prop;
-		drm_object_attach_property(&crtc->base, prop, 0);
+	prop = drm_property_create(dev, DRM_MODE_PROP_BLOB, name, 0);
+	if (!prop) {
+		DRM_ERROR("failed to create SDE blob '%s'\n", name);
+		return NULL;
 	}
 
-	return 0;
+	drm_object_attach_property(obj, prop, 0);
+
+	return prop;
 }
 
-static int alioth_sde_add_plain(struct drm_crtc *crtc)
+static void alioth_sde_add_plain(struct drm_device *dev,
+				 struct drm_mode_object *obj,
+				 const struct alioth_sde_prop *p)
 {
-	unsigned int i;
+	struct drm_property *prop;
 
-	for (i = 0; i < ARRAY_SIZE(alioth_sde_crtc_plain); i++) {
-		const struct alioth_sde_plain_prop *p = &alioth_sde_crtc_plain[i];
-		struct drm_property *prop;
+	if (p->type & DRM_MODE_PROP_RANGE)
+		prop = drm_property_create_range(dev, 0, p->name, 0, U32_MAX);
+	else
+		prop = drm_property_create(dev, p->type, p->name, 0);
 
-		if (alioth_sde_num_props >= ALIOTH_SDE_MAX_PROPS)
-			return -ENOSPC;
-
-		/*
-		 * Blobs take their type bits and no value; ranges need an
-		 * explicit min/max pair, which the plain creator does not
-		 * accept.
-		 */
-		if (p->type & DRM_MODE_PROP_RANGE)
-			prop = drm_property_create_range(crtc->dev,
-							 p->type & ~DRM_MODE_PROP_RANGE,
-							 p->name, 0, U32_MAX);
-		else
-			prop = drm_property_create(crtc->dev, p->type,
-						   p->name, 0);
-
-		if (!prop) {
-			DRM_ERROR("failed to create SDE prop '%s'\n", p->name);
-			continue;	/* one missing prop must not lose the rest */
-		}
-
-		alioth_sde_props[alioth_sde_num_props++] = prop;
-		drm_object_attach_property(&crtc->base, prop, p->initial);
+	if (!prop) {
+		DRM_ERROR("failed to create SDE prop '%s'\n", p->name);
+		return;
 	}
 
-	return 0;
+	drm_object_attach_property(obj, prop, 0);
 }
 
-/*
- * topology_control has to be an enum, not a plain value: libsdedrm looks up
- * the member by name and would find nothing in a range or bitmask property.
- */
-static int alioth_sde_add_topology(struct drm_crtc *crtc)
+static void alioth_sde_add_enum(struct drm_device *dev,
+				struct drm_mode_object *obj, const char *name,
+				const char * const *members, unsigned int n)
 {
 	struct drm_property *prop;
 	unsigned int i;
 
-	/*
-	 * The members are added one by one instead of through
-	 * drm_property_create_enum() so that the names match the vendor
-	 * strings byte for byte; libsdedrm matches on those strings.
-	 */
-	if (alioth_sde_num_props >= ALIOTH_SDE_MAX_PROPS)
-		return -ENOSPC;
+	prop = drm_property_create(dev, DRM_MODE_PROP_ENUM, name, n);
+	if (!prop) {
+		DRM_ERROR("failed to create SDE enum '%s'\n", name);
+		return;
+	}
 
-	prop = drm_property_create(crtc->dev, DRM_MODE_PROP_ENUM,
-				   "topology_control",
-				   ARRAY_SIZE(alioth_sde_topology));
-	if (!prop)
-		return -ENOMEM;
+	for (i = 0; i < n; i++)
+		drm_property_add_enum(prop, i, members[i]);
 
-	for (i = 0; i < ARRAY_SIZE(alioth_sde_topology); i++)
-		drm_property_add_enum(prop, i, alioth_sde_topology[i]);
-
-	alioth_sde_props[alioth_sde_num_props++] = prop;
-	drm_object_attach_property(&crtc->base, prop, 0);
-
-	return 0;
+	drm_object_attach_property(obj, prop, 0);
 }
 
 /*
- * Add the SDE-named properties the vendor HAL looks for.
+ * Colour processing on the CRTC, as sde_cp_crtc_init() does.
  *
- * Called once per CRTC from dpu_crtc_init().  Everything the vendor driver
- * installs through sde_cp_crtc_init() lives on the CRTC, including the VIG
- * (plane colour) and DGM (mixer) ones, so a single pass here is enough.
+ * Every entry is created and attached independently: a single failure must
+ * not cost the rest of the table, because the HAL dereferences whatever it
+ * looks up and the symptom of a missing entry appears far away from here.
  */
 int alioth_sde_install_crtc_props(struct drm_crtc *crtc)
 {
 	unsigned int i;
-	int ret;
 
-	/*
-	 * The property objects are device wide, the attachment is per CRTC.
-	 * Build the table on the first CRTC and just re-attach it afterwards,
-	 * so that a second CRTC does not create duplicate names.
-	 */
-	if (alioth_sde_dev && alioth_sde_dev != crtc->dev)
-		return 0;	/* a second DRM device would need its own table */
+	for (i = 0; i < ARRAY_SIZE(alioth_sde_cp_props); i++)
+		alioth_sde_add_blob(crtc->dev, &crtc->base,
+				    alioth_sde_cp_props[i]);
 
-	if (alioth_sde_crtc_done) {
-		for (i = 0; i < alioth_sde_num_props; i++)
-			drm_object_attach_property(&crtc->base,
-						   alioth_sde_props[i], 0);
-		return 0;
-	}
+	BUILD_BUG_ON(ARRAY_SIZE(alioth_sde_cp_props) > 40);
 
-	ret = alioth_sde_add_blobs(crtc, alioth_sde_cp_props,
-				   ARRAY_SIZE(alioth_sde_cp_props));
-	if (ret)
-		return ret;
-
-	ret = alioth_sde_add_plain(crtc);
-	if (ret)
-		return ret;
-
-	ret = alioth_sde_add_topology(crtc);
-	if (ret)
-		return ret;
-
-	alioth_sde_dev = crtc->dev;
-	alioth_sde_crtc_done = true;
-
-	/*
-	 * drm_object_attach_property() silently drops anything beyond
-	 * DRM_OBJECT_MAX_PROPERTY and only warns once, which cost us a boot:
-	 * topology_control never made it and the vendor HAL crashed on it.
-	 * The DRM core and dpu1 use part of the budget themselves, so make it
-	 * obvious at build time when this table grows too far.
-	 */
-	BUILD_BUG_ON(ARRAY_SIZE(alioth_sde_cp_props) +
-		     ARRAY_SIZE(alioth_sde_crtc_plain) + 1 > 40);
-
-	DRM_INFO("installed %u SDE compatibility properties for the vendor HAL\n",
-		 alioth_sde_num_props);
+	DRM_INFO("installed %zu SDE properties on crtc\n",
+		 ARRAY_SIZE(alioth_sde_cp_props));
 
 	return 0;
 }
 
 /*
- * Planes need the vendor security-level enum and the multi-rect mode, both of
- * which libsdedrm matches by name.
+ * Connector properties, as sde_connector_init() does.  CreatePrimaryDisplay()
+ * begins with the connector, so this is where it looks first.
+ */
+int alioth_sde_install_connector_props(struct drm_connector *conn)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(alioth_sde_conn_props); i++)
+		alioth_sde_add_plain(conn->dev, &conn->base,
+				     &alioth_sde_conn_props[i]);
+
+	alioth_sde_add_enum(conn->dev, &conn->base, "qsync_mode",
+			    alioth_sde_qsync_mode,
+			    ARRAY_SIZE(alioth_sde_qsync_mode));
+	alioth_sde_add_enum(conn->dev, &conn->base, "frame_trigger_mode",
+			    alioth_sde_frame_trigger,
+			    ARRAY_SIZE(alioth_sde_frame_trigger));
+	alioth_sde_add_enum(conn->dev, &conn->base, "LP",
+			    alioth_sde_power_mode,
+			    ARRAY_SIZE(alioth_sde_power_mode));
+	alioth_sde_add_enum(conn->dev, &conn->base, "topology_control",
+			    alioth_sde_topology_control,
+			    ARRAY_SIZE(alioth_sde_topology_control));
+	alioth_sde_add_enum(conn->dev, &conn->base, "topology_name",
+			    alioth_sde_topology_name,
+			    ARRAY_SIZE(alioth_sde_topology_name));
+
+	BUILD_BUG_ON(ARRAY_SIZE(alioth_sde_conn_props) + 5 > 40);
+
+	DRM_INFO("installed %zu SDE properties on connector\n",
+		 ARRAY_SIZE(alioth_sde_conn_props) + 5);
+
+	return 0;
+}
+
+/*
+ * Plane colour and scaler blobs.  dpu1 already attaches zpos, alpha,
+ * blend_mode, rotation and the damage clips, so only the vendor-specific
+ * names are added here.
  */
 int alioth_sde_install_plane_props(struct drm_plane *plane)
 {
-	/*
-	 * Trimmed like the CRTC list: dpu1 already attaches zpos, alpha,
-	 * blend_mode, rotation and the damage clips, and the plane object has
-	 * the same 64-slot budget.
-	 */
-	static const char * const blob_props[] = {
-		"csc_v1", "csc_dma_v1", "scaler_v1", "scaler_v2",
-		"smart_dma_v2p5", "sspp_layout", "src_config",
-	};
-	struct drm_property *prop;
 	unsigned int i;
 
-	/* Same object-per-device, attachment-per-plane rule as the CRTCs. */
-	if (alioth_sde_dev && alioth_sde_dev != plane->dev)
-		return 0;
+	for (i = 0; i < ARRAY_SIZE(alioth_sde_plane_blobs); i++)
+		alioth_sde_add_blob(plane->dev, &plane->base,
+				    alioth_sde_plane_blobs[i]);
 
-	if (alioth_sde_plane_done) {
-		for (i = 0; i < alioth_sde_num_plane_props; i++)
-			drm_object_attach_property(&plane->base,
-						   alioth_sde_plane_props[i], 0);
-		return 0;
-	}
-
-	for (i = 0; i < ARRAY_SIZE(blob_props); i++) {
-		if (alioth_sde_num_plane_props >= ALIOTH_SDE_MAX_PLANE_PROPS)
-			return -ENOSPC;
-
-		prop = drm_property_create(plane->dev, DRM_MODE_PROP_BLOB,
-					   blob_props[i], 0);
-		if (!prop)
-			return -ENOMEM;
-
-		alioth_sde_plane_props[alioth_sde_num_plane_props++] = prop;
-		drm_object_attach_property(&plane->base, prop, 0);
-	}
-
-	prop = drm_property_create(plane->dev, DRM_MODE_PROP_ENUM,
-				   "security_level",
-				   ARRAY_SIZE(alioth_sde_security));
-	if (!prop)
-		return -ENOMEM;
-	for (i = 0; i < ARRAY_SIZE(alioth_sde_security); i++)
-		drm_property_add_enum(prop, i, alioth_sde_security[i]);
-	alioth_sde_plane_props[alioth_sde_num_plane_props++] = prop;
-	drm_object_attach_property(&plane->base, prop, 0);
-
-	prop = drm_property_create_range(plane->dev, 0, "multirect_mode", 0, 3);
-	if (!prop)
-		return -ENOMEM;
-	alioth_sde_plane_props[alioth_sde_num_plane_props++] = prop;
-	drm_object_attach_property(&plane->base, prop, 0);
-
-	alioth_sde_dev = plane->dev;
-	alioth_sde_plane_done = true;
+	alioth_sde_add_enum(plane->dev, &plane->base, "security_level",
+			    alioth_sde_security,
+			    ARRAY_SIZE(alioth_sde_security));
+	alioth_sde_add_plain(plane->dev, &plane->base,
+			     &(const struct alioth_sde_prop){
+				     "multirect_mode", DRM_MODE_PROP_RANGE });
 
 	return 0;
 }
