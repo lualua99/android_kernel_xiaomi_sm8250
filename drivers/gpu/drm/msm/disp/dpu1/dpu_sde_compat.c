@@ -96,7 +96,7 @@ static const struct alioth_sde_plain_prop alioth_sde_crtc_plain[] = {
 	{ "sde_drm_roi_v1", DRM_MODE_PROP_BLOB, 0 },
 	{ "qsync_mode", DRM_MODE_PROP_RANGE, 0 },
 	{ "autorefresh", DRM_MODE_PROP_RANGE, 0 },
-	{ "frame_trigger_mode", 0, 0 },
+	{ "frame_trigger_mode", DRM_MODE_PROP_RANGE, 0 },
 };
 
 /* Topology enum members, matched by name by the vendor HAL. */
@@ -141,18 +141,6 @@ static struct drm_device *alioth_sde_dev;	/* whose tables are cached */
 static bool alioth_sde_crtc_done;
 static bool alioth_sde_plane_done;
 
-static struct drm_property *alioth_sde_prop_create(struct drm_device *dev,
-						   u32 flags,
-						   const char *name, int nvals)
-{
-	struct drm_property *prop;
-
-	prop = drm_property_create(dev, flags, name, nvals);
-	if (!prop)
-		DRM_ERROR("failed to create SDE prop '%s'\n", name);
-
-	return prop;
-}
 
 static int alioth_sde_add_blobs(struct drm_crtc *crtc,
 				const char * const *names, unsigned int count)
@@ -165,10 +153,10 @@ static int alioth_sde_add_blobs(struct drm_crtc *crtc,
 		if (alioth_sde_num_props >= ALIOTH_SDE_MAX_PROPS)
 			return -ENOSPC;
 
-		prop = alioth_sde_prop_create(crtc->dev, DRM_MODE_PROP_BLOB,
-					      names[i], 0);
+		prop = drm_property_create(crtc->dev, DRM_MODE_PROP_BLOB,
+					   names[i], 0);
 		if (!prop)
-			return -ENOMEM;
+			continue;	/* one missing prop must not lose the rest */
 
 		alioth_sde_props[alioth_sde_num_props++] = prop;
 		drm_object_attach_property(&crtc->base, prop, 0);
@@ -198,11 +186,13 @@ static int alioth_sde_add_plain(struct drm_crtc *crtc)
 							 p->type & ~DRM_MODE_PROP_RANGE,
 							 p->name, 0, U32_MAX);
 		else
-			prop = alioth_sde_prop_create(crtc->dev, p->type,
-						      p->name, 0);
+			prop = drm_property_create(crtc->dev, p->type,
+						   p->name, 0);
 
-		if (!prop)
-			return -ENOMEM;
+		if (!prop) {
+			DRM_ERROR("failed to create SDE prop '%s'\n", p->name);
+			continue;	/* one missing prop must not lose the rest */
+		}
 
 		alioth_sde_props[alioth_sde_num_props++] = prop;
 		drm_object_attach_property(&crtc->base, prop, p->initial);
@@ -335,8 +325,8 @@ int alioth_sde_install_plane_props(struct drm_plane *plane)
 		if (alioth_sde_num_plane_props >= ALIOTH_SDE_MAX_PLANE_PROPS)
 			return -ENOSPC;
 
-		prop = alioth_sde_prop_create(plane->dev, DRM_MODE_PROP_BLOB,
-					      blob_props[i], 0);
+		prop = drm_property_create(plane->dev, DRM_MODE_PROP_BLOB,
+					   blob_props[i], 0);
 		if (!prop)
 			return -ENOMEM;
 
