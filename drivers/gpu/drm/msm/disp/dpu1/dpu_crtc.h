@@ -300,4 +300,21 @@ static inline enum dpu_crtc_client_type dpu_crtc_get_client_type(
 	return crtc && crtc->state ? RT_CLIENT : NRT_CLIENT;
 }
 
+/**
+ * alioth_sde_install_crtc_props - install vendor SDE property names
+ * @crtc: crtc to attach them to
+ *
+ * The MIUI display HAL looks properties up by the names the vendor 4.19 SDE
+ * driver used (SDE_DSPP_PCC_V4, ...) and dereferences them without a NULL
+ * check, so they have to exist even though the upstream DPU path never
+ * programs them.  See dpu_sde_compat.c.
+ */
+int alioth_sde_install_crtc_props(struct drm_crtc *crtc);
+
+/**
+ * alioth_sde_install_plane_props - install vendor SDE plane property names
+ * @plane: plane to attach them to
+ */
+int alioth_sde_install_plane_props(struct drm_plane *plane);
+
 #endif /* _DPU_CRTC_H_ */

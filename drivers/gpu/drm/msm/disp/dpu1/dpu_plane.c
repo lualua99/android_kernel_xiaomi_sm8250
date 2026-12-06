@@ -1528,6 +1528,13 @@ struct drm_plane *dpu_plane_init(struct drm_device *dev,
 
 	drm_plane_enable_fb_damage_clips(plane);
 
+	/*
+	 * Same story as the CRTC properties: the vendor HAL finds its plane
+	 * colour-processing and multi-rect properties by name and does not
+	 * cope with them being absent.
+	 */
+	alioth_sde_install_plane_props(plane);
+
 	/* success! finalize initialization */
 	drm_plane_helper_add(plane, &dpu_plane_helper_funcs);
 

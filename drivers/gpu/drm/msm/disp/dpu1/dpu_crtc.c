@@ -1615,6 +1615,15 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
 	if (dpu_kms->catalog->dspp_count)
 		drm_crtc_enable_color_mgmt(crtc, 0, true, 0);
 
+	/*
+	 * The vendor display HAL finds its colour-processing properties by the
+	 * names the 4.19 SDE driver used.  Without them it dereferences a NULL
+	 * property in HWCSession::CreatePrimaryDisplay() and the whole display
+	 * service dies, so always install them; the DPU path itself ignores
+	 * the values.
+	 */
+	alioth_sde_install_crtc_props(crtc);
+
 	/* save user friendly CRTC name for later */
 	snprintf(dpu_crtc->name, DPU_CRTC_NAME_SIZE, "crtc%u", crtc->base.id);
 
