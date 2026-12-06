@@ -59,7 +59,9 @@ config SCSI_UFS_QCOM
 	depends on SCSI_UFSHCD_PLATFORM && ARCH_QCOM
 	depends on GENERIC_MSI_IRQ
 	depends on RESET_CONTROLLER
-	select QCOM_SCM if SCSI_UFS_CRYPTO
+	# Alioth: use legacy SCM (QCOM_SCM_LEGACY) for ICE, not the DT qcom_scm
+	# driver; selecting QCOM_SCM here would register the scm node and hard-reset
+	# the secure world (AGENTS.md pit 29).
 	help
 	  This selects the QCOM specific additions to UFSHCD platform driver.
 	  UFS host on QCOM needs some vendor specific configuration before

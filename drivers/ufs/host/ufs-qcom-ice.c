@@ -104,7 +104,10 @@ int ufs_qcom_ice_init(struct ufs_qcom_host *host)
 	      MASK_CRYPTO_SUPPORT))
 		return 0;
 
-	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ice");
+	/* Alioth (vendor 4.19 DT) names this reg "ufs_ice", not "ice". */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ufs_ice");
+	if (!res)
+		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ice");
 	if (!res) {
 		dev_warn(dev, "ICE registers not found\n");
 		goto disable;

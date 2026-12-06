@@ -258,6 +258,14 @@ config QCOM_SCM_LEGACY
 	  It also builds the qtee shared-memory bridge used to pass the
 	  extra SCM arguments.
 
+config ALIOTH_CRYPTO_QTI
+	bool "Alioth QTI inline crypto via legacy SCM"
+	depends on QCOM_SCM_LEGACY
+	help
+	  QTI ICE inline encryption operations (wrapped-key secret derivation,
+	  keyslot program/evict) from vendor 4.19 crypto-qti-tz.c, using the
+	  legacy SCM interface.  Needed for MIUI metadata-encrypted /data.
+
 config ALIOTH_BOOTLOG
 	bool "alioth: save kernel log to oops partition on stalled boot"
 	depends on ARCH_QCOM || COMPILE_TEST

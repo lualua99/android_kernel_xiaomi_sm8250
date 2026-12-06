@@ -9,6 +9,28 @@
 #undef CREATE_TRACE_POINTS
 #include <trace/hooks/ufshcd.h>
 
+/*
+ * Alioth: QTI inline-crypto operations that go through the secure world.
+ * Ported from vendor 4.19 crypto-qti-tz.c; both SCM and qtee_shmbridge are
+ * already working on this tree (AGENTS.md pit 68/69).  These let the UFS
+ * crypto profile advertise hardware-wrapped key support, which MIUI's
+ * metadata-encrypted /data (wrappedkey_v0) needs.
+ */
+int alioth_crypto_derive_sw_secret(const u8 *wrapped_key,
+				   unsigned int wrapped_key_size,
+				   u8 *secret, unsigned int secret_size);
+int alioth_crypto_keyslot_program(const u8 *key_raw, unsigned int key_size,
+				  unsigned int slot, u8 data_unit_mask);
+int alioth_crypto_keyslot_evict(unsigned int slot);
+
+static int alioth_ufs_derive_sw_secret(struct blk_crypto_profile *profile,
+				       const u8 *eph_key, size_t eph_key_size,
+				       u8 sw_secret[BLK_CRYPTO_SW_SECRET_SIZE])
+{
+	return alioth_crypto_derive_sw_secret(eph_key, eph_key_size,
+					     sw_secret, BLK_CRYPTO_SW_SECRET_SIZE);
+}
+
 /* Blk-crypto modes supported by UFS crypto */
 static const struct ufs_crypto_alg_entry {
 	enum ufs_crypto_alg ufs_alg;
@@ -66,6 +88,18 @@ static int ufshcd_crypto_keyslot_program(struct blk_crypto_profile *profile,
 	union ufs_crypto_cfg_entry cfg = {};
 	int err;
 
+	/*
+	 * Alioth: hardware-wrapped keys are installed by the secure world into
+	 * the ICE keyslot (vendor 4.19 crypto_qti_program_key path).  The
+	 * standard UFS crypto_cfg register sequence below cannot accept a
+	 * wrapped key.
+	 */
+	if (key->crypto_cfg.key_type == BLK_CRYPTO_KEY_TYPE_HW_WRAPPED) {
+		err = alioth_crypto_keyslot_program(key->raw, key->size,
+						    slot, data_unit_mask);
+		return err;
+	}
+
 	BUILD_BUG_ON(UFS_CRYPTO_KEY_SIZE_INVALID != 0);
 	for (i = 0; i < hba->crypto_capabilities.num_crypto_cap; i++) {
 		if (ccap_array[i].algorithm_id == alg->ufs_alg &&
@@ -116,6 +150,10 @@ static int ufshcd_crypto_keyslot_evict(struct blk_crypto_profile *profile,
 	struct ufs_hba *hba =
 		container_of(profile, struct ufs_hba, crypto_profile);
 
+	/* Alioth: wrapped keyslots are invalidated through TZ. */
+	if (key && key->crypto_cfg.key_type == BLK_CRYPTO_KEY_TYPE_HW_WRAPPED)
+		return alioth_crypto_keyslot_evict(slot);
+
 	return ufshcd_clear_keyslot(hba, slot);
 }
 
@@ -142,6 +180,7 @@ bool ufshcd_crypto_enable(struct ufs_hba *hba)
 static const struct blk_crypto_ll_ops ufshcd_crypto_ops = {
 	.keyslot_program	= ufshcd_crypto_keyslot_program,
 	.keyslot_evict		= ufshcd_crypto_keyslot_evict,
+	.derive_sw_secret	= alioth_ufs_derive_sw_secret,
 };
 
 static enum blk_crypto_mode_num
@@ -206,7 +245,9 @@ int ufshcd_hba_init_crypto_capabilities(struct ufs_hba *hba)
 	hba->crypto_profile.ll_ops = ufshcd_crypto_ops;
 	/* UFS only supports 8 bytes for any DUN */
 	hba->crypto_profile.max_dun_bytes_supported = 8;
-	hba->crypto_profile.key_types_supported = BLK_CRYPTO_KEY_TYPE_STANDARD;
+	/* Alioth: MIUI /data uses wrappedkey_v0; advertise HW-wrapped support */
+	hba->crypto_profile.key_types_supported =
+		BLK_CRYPTO_KEY_TYPE_STANDARD | BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
 	hba->crypto_profile.dev = hba->dev;
 
 	/*
