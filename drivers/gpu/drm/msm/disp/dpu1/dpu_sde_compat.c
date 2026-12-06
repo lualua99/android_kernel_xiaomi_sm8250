@@ -39,62 +39,37 @@
  * installed because libsdedrm probes several revisions and picks whichever
  * exists.
  */
+/*
+ * Colour processing blocks, named "<block>_V<major version>" exactly like
+ * sde_color_processing.c builds them.  Only the revision the hardware
+ * actually reports is installed: libsdedrm reads the version back from the
+ * capabilities blob and builds the name from it, so installing every
+ * revision would blow the per-object property budget (DRM_OBJECT_MAX_PROPERTY
+ * is 64 and the DRM core plus dpu1 already use a dozen of them) without ever
+ * being looked up.
+ *
+ * sm8250 reports pcc.version = 0x40000 (sm8150_dspp_sblk), i.e. major 4.
+ */
 static const char * const alioth_sde_cp_props[] = {
-	"SDE_DSPP_PCC_V1",
-	"SDE_DSPP_PCC_V3",
 	"SDE_DSPP_PCC_V4",
-	"SDE_DSPP_PCC_V5",
-	"SDE_DSPP_IGC_V2",
-	"SDE_DSPP_IGC_V3",
 	"SDE_DSPP_IGC_V4",
-	"SDE_DSPP_GAMUT_V3",
-	"SDE_DSPP_GAMUT_V4",
 	"SDE_DSPP_GAMUT_V5",
-	"SDE_DSPP_GC_V1",
 	"SDE_DSPP_GC_V2",
-	"SDE_DSPP_PA_HSIC_V1",
 	"SDE_DSPP_PA_HSIC_V2",
-	"SDE_DSPP_PA_MEMCOL_SKIN_V1",
 	"SDE_DSPP_PA_MEMCOL_SKIN_V2",
-	"SDE_DSPP_PA_MEMCOL_SKY_V1",
 	"SDE_DSPP_PA_MEMCOL_SKY_V2",
-	"SDE_DSPP_PA_MEMCOL_FOLIAGE_V1",
 	"SDE_DSPP_PA_MEMCOL_FOLIAGE_V2",
-	"SDE_DSPP_PA_MEMCOL_PROT_V1",
 	"SDE_DSPP_PA_MEMCOL_PROT_V2",
-	"SDE_DSPP_PA_SIXZONE_V1",
 	"SDE_DSPP_PA_SIXZONE_V2",
-	"SDE_DSPP_PA_DITHER_V1",
 	"SDE_DSPP_PA_DITHER_V2",
 	"SDE_DSPP_VLUT_V1",
-	"SDE_DSPP_AD_V4_ASSERTIVENESS",
-	"SDE_DSPP_AD_V4_BACKLIGHT",
-	"SDE_DSPP_AD_V4_CFG",
-	"SDE_DSPP_AD_V4_INIT",
-	"SDE_DSPP_AD_V4_INPUT",
-	"SDE_DSPP_AD_V4_MODE",
-	"SDE_DSPP_AD_V4_ROI",
-	"SDE_DSPP_AD_V4_STRENGTH",
 	"SDE_DSPP_HIST_CTRL_V1",
 	"SDE_DSPP_HIST_IRQ_V1",
 	"SDE_DSPP_RC_MASK_V1",
-	"SDE_DSPP_LTM_V1",
-	"SDE_DSPP_LTM_INIT_V1",
-	"SDE_DSPP_LTM_ROI_V1",
-	"SDE_DSPP_LTM_SET_BUF_V1",
-	"SDE_DSPP_LTM_QUEUE_BUF_V1",
-	"SDE_DSPP_LTM_QUEUE_BUF2_V1",
-	"SDE_DSPP_LTM_QUEUE_BUF3_V1",
-	"SDE_DSPP_LTM_VLUT_V1",
-	"SDE_DSPP_LTM_HIST_CTRL_V1",
-	"SDE_DSPP_LTM_HIST_THRESH_V1",
-	"SDE_VIG_1D_LUT_IGC_V5",
 	"SDE_VIG_1D_LUT_IGC_V6",
-	"SDE_VIG_3D_LUT_GAMUT_V5",
 	"SDE_VIG_3D_LUT_GAMUT_V6",
 	"SDE_DGM_1D_LUT_GC_V5",
 	"SDE_DGM_1D_LUT_IGC_V5",
-	"SDE_PP_DITHER_V1",
 	"SDE_PP_DITHER_V2",
 };
 
@@ -109,41 +84,19 @@ struct alioth_sde_plain_prop {
 	u64 initial;
 };
 
+/*
+ * Unversioned SDE CRTC properties, trimmed to the ones libsdedrm actually
+ * looks up and that dpu1 does not already provide.  Every entry costs one of
+ * the 64 attachment slots, so the list stays short on purpose.
+ */
 static const struct alioth_sde_plain_prop alioth_sde_crtc_plain[] = {
 	{ "dspp_caps", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 0 },
+	{ "capabilities", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 0 },
 	{ "excl_rect_v1", DRM_MODE_PROP_BLOB, 0 },
 	{ "sde_drm_roi_v1", DRM_MODE_PROP_BLOB, 0 },
-	{ "dest_scaler", DRM_MODE_PROP_BLOB, 0 },
-	{ "capabilities", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 0 },
-	{ "hdr_metadata", DRM_MODE_PROP_BLOB, 0 },
-	{ "hdr_properties", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 0 },
-	{ "ext_hdr_properties", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 0 },
-	{ "mode_properties", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 0 },
-	{ "topology_control", 0, 0 },
-	{ "frame_trigger_mode", 0, 0 },
 	{ "qsync_mode", DRM_MODE_PROP_RANGE, 0 },
 	{ "autorefresh", DRM_MODE_PROP_RANGE, 0 },
-	{ "core_ib", DRM_MODE_PROP_RANGE, 0 },
-	{ "core_ab", DRM_MODE_PROP_RANGE, 0 },
-	{ "dram_ib", DRM_MODE_PROP_RANGE, 0 },
-	{ "dram_ab", DRM_MODE_PROP_RANGE, 0 },
-	{ "llcc_ib", DRM_MODE_PROP_RANGE, 0 },
-	{ "llcc_ab", DRM_MODE_PROP_RANGE, 0 },
-	{ "rot_prefill_bw", DRM_MODE_PROP_RANGE, 0 },
-	{ "rot_clk", DRM_MODE_PROP_RANGE, 0 },
-	{ "core_clk", DRM_MODE_PROP_RANGE, 0 },
-	{ "idle_time", DRM_MODE_PROP_RANGE, 0 },
-	{ "idle_pc_state", DRM_MODE_PROP_RANGE, 0 },
-	{ "idle_pc_disable", 0, 0 },
-	{ "idle_pc_enable", 0, 0 },
-	{ "idle_pc_none", 0, 0 },
-	{ "capture_mode", 0, 0 },
-	{ "capture_mixer_out", 0, 0 },
-	{ "capture_pp_out", 0, 0 },
-	{ "mi_fod_sync_info", DRM_MODE_PROP_BLOB, 0 },
-	{ "mi_layer_info", DRM_MODE_PROP_BLOB, 0 },
-	{ "serilize_frame_trigger", 0, 0 },
-	{ "posted_start", DRM_MODE_PROP_RANGE, 0 },
+	{ "frame_trigger_mode", 0, 0 },
 };
 
 /* Topology enum members, matched by name by the vendor HAL. */
@@ -333,6 +286,16 @@ int alioth_sde_install_crtc_props(struct drm_crtc *crtc)
 	alioth_sde_dev = crtc->dev;
 	alioth_sde_crtc_done = true;
 
+	/*
+	 * drm_object_attach_property() silently drops anything beyond
+	 * DRM_OBJECT_MAX_PROPERTY and only warns once, which cost us a boot:
+	 * topology_control never made it and the vendor HAL crashed on it.
+	 * The DRM core and dpu1 use part of the budget themselves, so make it
+	 * obvious at build time when this table grows too far.
+	 */
+	BUILD_BUG_ON(ARRAY_SIZE(alioth_sde_cp_props) +
+		     ARRAY_SIZE(alioth_sde_crtc_plain) + 1 > 40);
+
 	DRM_INFO("installed %u SDE compatibility properties for the vendor HAL\n",
 		 alioth_sde_num_props);
 
@@ -345,11 +308,14 @@ int alioth_sde_install_crtc_props(struct drm_crtc *crtc)
  */
 int alioth_sde_install_plane_props(struct drm_plane *plane)
 {
+	/*
+	 * Trimmed like the CRTC list: dpu1 already attaches zpos, alpha,
+	 * blend_mode, rotation and the damage clips, and the plane object has
+	 * the same 64-slot budget.
+	 */
 	static const char * const blob_props[] = {
 		"csc_v1", "csc_dma_v1", "scaler_v1", "scaler_v2",
-		"smart_dma_v1", "smart_dma_v2", "smart_dma_v2p5",
-		"rot_caps_v1", "dim_layer_v1", "sspp_layout", "src_config",
-		"qseed2", "qseed3", "qseed3lite",
+		"smart_dma_v2p5", "sspp_layout", "src_config",
 	};
 	struct drm_property *prop;
 	unsigned int i;
