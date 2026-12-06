@@ -1045,8 +1045,19 @@ EXPORT_SYMBOL(qcom_scm_ocmem_unlock);
  * Return: true iff the SCM calls wrapped by qcom_scm_ice_invalidate_key() and
  *	   qcom_scm_ice_set_key() are available.
  */
+/* Alioth: legacy-SCM fallback when the DT scm node is absent (__scm == NULL).
+ * Weak defaults keep the tree linkable when ALIOTH_CRYPTO_QTI is not enabled;
+ * alioth_crypto_qti.c provides the real (strong) implementations.
+ */
+bool __weak alioth_crypto_ice_available(void) { return false; }
+int __weak alioth_crypto_ice_invalidate_key(u32 index) { return -ENODEV; }
+int __weak alioth_crypto_ice_set_key(u32 index, const u8 *key, u32 key_size,
+				     u32 data_unit_size) { return -ENODEV; }
+
 bool qcom_scm_ice_available(void)
 {
+	if (unlikely(!__scm))
+		return alioth_crypto_ice_available();
 	return __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
 					    QCOM_SCM_ES_INVALIDATE_ICE_KEY) &&
 		__qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
@@ -1068,6 +1079,9 @@ EXPORT_SYMBOL(qcom_scm_ice_available);
  */
 int qcom_scm_ice_invalidate_key(u32 index)
 {
+	if (unlikely(!__scm))
+		return alioth_crypto_ice_invalidate_key(index);
+
 	struct qcom_scm_desc desc = {
 		.svc = QCOM_SCM_SVC_ES,
 		.cmd = QCOM_SCM_ES_INVALIDATE_ICE_KEY,
@@ -1104,6 +1118,10 @@ EXPORT_SYMBOL(qcom_scm_ice_invalidate_key);
 int qcom_scm_ice_set_key(u32 index, const u8 *key, u32 key_size,
 			 enum qcom_scm_ice_cipher cipher, u32 data_unit_size)
 {
+	if (unlikely(!__scm))
+		return alioth_crypto_ice_set_key(index, key, key_size,
+						 data_unit_size);
+
 	struct qcom_scm_desc desc = {
 		.svc = QCOM_SCM_SVC_ES,
 		.cmd = QCOM_SCM_ES_CONFIG_SET_ICE_KEY,

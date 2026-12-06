@@ -23,7 +23,6 @@
 #include <soc/qcom/scm.h>
 #include <soc/qcom/qtee_shmbridge.h>
 #include <soc/qcom/qseecomi.h>
-#include <linux/qcom_scm.h>
 
 /* from vendor 4.19 drivers/soc/qcom/crypto-qti-tz.h */
 #define TZ_ES_CONFIG_SET_ICE_KEY_CE_TYPE	0x5
@@ -186,32 +185,32 @@ int alioth_crypto_keyslot_evict(unsigned int slot)
 EXPORT_SYMBOL_GPL(alioth_crypto_keyslot_evict);
 
 /*
- * CONFIG_QCOM_SCM (the DT qcom_scm driver) is disabled on this tree because
- * registering its node makes the secure world hard-reset (AGENTS.md pit 29).
- * 6.1's ufs-qcom-ice.c still calls qcom_scm_ice_*(); provide those symbols with
- * the legacy SCM implementation so it links and actually works.  Cipher value
- * 3 = AES-256-XTS matches QCOM_SCM_ICE_CIPHER_AES_256_XTS.
+ * Fallback entry points used by qcom_scm.c when the DT scm node is absent
+ * (__scm == NULL) on this tree.  We must not redefine qcom_scm_ice_*() here:
+ * qcom_scm.c is built (CONFIG_QCOM_SCM is selected by DRM_MSM, pinctrl, etc.),
+ * so those symbols already exist there.  Instead qcom_scm.c calls into these
+ * when __scm is NULL.  Cipher value 3 = AES-256-XTS matches QCOM_SCM_ICE_CIPHER_AES_256_XTS.
  */
-bool qcom_scm_ice_available(void)
+bool alioth_crypto_ice_available(void)
 {
 	return true;
 }
-EXPORT_SYMBOL(qcom_scm_ice_available);
+EXPORT_SYMBOL_GPL(alioth_crypto_ice_available);
 
-int qcom_scm_ice_invalidate_key(u32 index)
+int alioth_crypto_ice_invalidate_key(u32 index)
 {
 	return alioth_crypto_keyslot_evict(index);
 }
-EXPORT_SYMBOL(qcom_scm_ice_invalidate_key);
+EXPORT_SYMBOL_GPL(alioth_crypto_ice_invalidate_key);
 
-int qcom_scm_ice_set_key(u32 index, const u8 *key, u32 key_size,
-			 enum qcom_scm_ice_cipher cipher, u32 data_unit_size)
+int alioth_crypto_ice_set_key(u32 index, const u8 *key, u32 key_size,
+			      u32 data_unit_size)
 {
 	/* data_unit_size here is in 512-byte units, same as our data_unit_mask */
 	return alioth_crypto_keyslot_program(key, key_size, index,
 					     (u8)data_unit_size);
 }
-EXPORT_SYMBOL(qcom_scm_ice_set_key);
+EXPORT_SYMBOL_GPL(alioth_crypto_ice_set_key);
 
 static int __init alioth_crypto_qti_init(void)
 {
