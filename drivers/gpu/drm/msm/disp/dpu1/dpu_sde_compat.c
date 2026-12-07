@@ -69,8 +69,8 @@ struct alioth_sde_prop {
 
 /* Connector blob/range properties, from sde_connector_init(). */
 static const struct alioth_sde_prop alioth_sde_conn_props[] = {
-	{ "capabilities", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB },
-	{ "mode_properties", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB },
+	{ "capabilities", DRM_MODE_PROP_BLOB },
+	{ "mode_properties", DRM_MODE_PROP_BLOB },
 	{ "sde_drm_roi_v1", DRM_MODE_PROP_BLOB },
 	{ "RETIRE_FENCE", DRM_MODE_PROP_RANGE },
 	{ "autorefresh", DRM_MODE_PROP_RANGE },
@@ -106,8 +106,28 @@ static const char * const alioth_sde_security[] = {
 };
 
 /*
+ * Every bridge property is IMMUTABLE on purpose.
+ *
+ * 6.1's __drm_object_property_get_value() routes every non-immutable property
+ * of an atomic driver through drm_atomic_get_property() -> the object's
+ * .atomic_get_property callback.  Vendor 4.19 SDE implements that callback on
+ * connector/crtc/plane (sde_connector_atomic_get_property, ...); dpu1 does not,
+ * so the DRM core's fallback returns -EINVAL for each of these properties.
+ * The vendor composer then fails GETCONNECTOR / OBJ_GETPROPERTIES with -22 and
+ * HWInfoDRM::GetDisplaysStatus() reports -19 before it ever sees the panel.
+ *
+ * IMMUTABLE makes the core read obj->properties->values[] directly instead,
+ * which is exactly these inert placeholders' only backing store.  Vendor 4.19
+ * already marks capabilities, mode_properties and topology_name IMMUTABLE;
+ * marking the rest as well is the smallest change that keeps these names
+ * queryable without growing a full SDE property-state machine in dpu1.
+ */
+#define ALIOTH_SDE_FLAGS (DRM_MODE_PROP_IMMUTABLE)
+
+/*
  * A blob property with no size still shows up in the property list and can be
- * queried, which is all libsdedrm needs to build its table.
+ * queried, which is all libsdedrm needs to build its table.  -1 matches vendor
+ * 4.19's msm_property_install_blob() default ("no blob attached").
  */
 static struct drm_property *alioth_sde_add_blob(struct drm_device *dev,
 						struct drm_mode_object *obj,
@@ -115,13 +135,14 @@ static struct drm_property *alioth_sde_add_blob(struct drm_device *dev,
 {
 	struct drm_property *prop;
 
-	prop = drm_property_create(dev, DRM_MODE_PROP_BLOB, name, 0);
+	prop = drm_property_create(dev, ALIOTH_SDE_FLAGS | DRM_MODE_PROP_BLOB,
+				   name, 0);
 	if (!prop) {
 		DRM_ERROR("failed to create SDE blob '%s'\n", name);
 		return NULL;
 	}
 
-	drm_object_attach_property(obj, prop, 0);
+	drm_object_attach_property(obj, prop, ~0ULL);
 
 	return prop;
 }
@@ -133,9 +154,11 @@ static void alioth_sde_add_plain(struct drm_device *dev,
 	struct drm_property *prop;
 
 	if (p->type & DRM_MODE_PROP_RANGE)
-		prop = drm_property_create_range(dev, 0, p->name, 0, U32_MAX);
+		prop = drm_property_create_range(dev, ALIOTH_SDE_FLAGS,
+						 p->name, 0, U32_MAX);
 	else
-		prop = drm_property_create(dev, p->type, p->name, 0);
+		prop = drm_property_create(dev, ALIOTH_SDE_FLAGS | p->type,
+					   p->name, 0);
 
 	if (!prop) {
 		DRM_ERROR("failed to create SDE prop '%s'\n", p->name);
@@ -152,7 +175,8 @@ static void alioth_sde_add_enum(struct drm_device *dev,
 	struct drm_property *prop;
 	unsigned int i;
 
-	prop = drm_property_create(dev, DRM_MODE_PROP_ENUM, name, n);
+	prop = drm_property_create(dev, ALIOTH_SDE_FLAGS | DRM_MODE_PROP_ENUM,
+				   name, n);
 	if (!prop) {
 		DRM_ERROR("failed to create SDE enum '%s'\n", name);
 		return;
