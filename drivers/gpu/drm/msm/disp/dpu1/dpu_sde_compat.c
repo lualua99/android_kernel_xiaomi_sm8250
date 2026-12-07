@@ -31,12 +31,17 @@
  * with the DRM core and dpu1) does not allow for more.
  */
 
+#include <linux/string.h>
+
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_property.h>
 
 #include "dpu_kms.h"
 #include "dpu_hw_catalog.h"
+
+/* All bridge properties are read-only placeholders (see rationale below). */
+#define ALIOTH_SDE_FLAGS (DRM_MODE_PROP_IMMUTABLE)
 
 /* Colour processing, CRTC.  sm8250 reports pcc.version = 0x40000 -> major 4. */
 static const char * const alioth_sde_cp_props[] = {
@@ -105,6 +110,53 @@ static const char * const alioth_sde_security[] = {
 	"non_sec_direct_translation", "sec_direct_translation",
 };
 
+/* Vendor 4.19 e_multirect_mode: SDE_SSPP_MULTIRECT_NONE/PARALLEL/TIME_MX. */
+static const char * const alioth_sde_multirect_mode[] = {
+	"none", "parallel", "serial",
+};
+
+/*
+ * Vendor 4.19 sde_kms_info is a text blob of "key=value\n" lines.  The
+ * composer's DRMPlane::GetTypeInfo()/ParseProperties() reads the plane's
+ * "capabilities" blob with drmModeGetPropertyBlob() and looks up keys such as
+ * scaler_step_ver/max_linewidth/max_per_pipe_bw.  A missing or empty blob
+ * makes it dereference NULL (fault addr 0x28).  Emit the keys dpu1 can supply
+ * so the HAL finds real values instead of crashing.
+ */
+static void alioth_sde_add_plane_capabilities(struct drm_plane *plane)
+{
+	struct drm_property_blob *blob;
+	char buf[1024];
+	int len = 0;
+
+	/* sm8250 SSPP limits; the HAL only uses these to pick pipe types. */
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_linewidth=%u\n", 4096);
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_upscale=%u\n", 20);
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_downscale=%u\n", 4);
+	len += scnprintf(buf + len, sizeof(buf) - len,
+			 "max_per_pipe_bw=%llu\n", 8000000000ULL);
+	len += scnprintf(buf + len, sizeof(buf) - len,
+			 "scaler_step_ver=%u\n", 4);
+
+	blob = drm_property_create_blob(plane->dev, len, buf);
+	if (IS_ERR(blob)) {
+		DRM_ERROR("failed to create plane capabilities blob\n");
+		return;
+	}
+
+	/* Attach with the real blob id so drmModeGetPropertyBlob() succeeds. */
+	{
+		struct drm_property *prop;
+
+		prop = drm_property_create(plane->dev,
+					   ALIOTH_SDE_FLAGS | DRM_MODE_PROP_BLOB,
+					   "capabilities", 0);
+		if (prop)
+			drm_object_attach_property(&plane->base, prop,
+						   blob->base.id);
+	}
+}
+
 /*
  * Every bridge property is IMMUTABLE on purpose.
  *
@@ -122,7 +174,6 @@ static const char * const alioth_sde_security[] = {
  * marking the rest as well is the smallest change that keeps these names
  * queryable without growing a full SDE property-state machine in dpu1.
  */
-#define ALIOTH_SDE_FLAGS (DRM_MODE_PROP_IMMUTABLE)
 
 /*
  * A blob property with no size still shows up in the property list and can be
@@ -260,12 +311,16 @@ int alioth_sde_install_plane_props(struct drm_plane *plane)
 		alioth_sde_add_blob(plane->dev, &plane->base,
 				    alioth_sde_plane_blobs[i]);
 
+	/* Vendor installs "capabilities" first, with a real kms_info blob. */
+	alioth_sde_add_plane_capabilities(plane);
+
 	alioth_sde_add_enum(plane->dev, &plane->base, "security_level",
 			    alioth_sde_security,
 			    ARRAY_SIZE(alioth_sde_security));
-	alioth_sde_add_plain(plane->dev, &plane->base,
-			     &(const struct alioth_sde_prop){
-				     "multirect_mode", DRM_MODE_PROP_RANGE });
+	/* Vendor 4.19 uses an ENUM (none/parallel/serial), not a RANGE. */
+	alioth_sde_add_enum(plane->dev, &plane->base, "multirect_mode",
+			    alioth_sde_multirect_mode,
+			    ARRAY_SIZE(alioth_sde_multirect_mode));
 
 	return 0;
 }
