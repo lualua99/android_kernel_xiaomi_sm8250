@@ -314,8 +314,12 @@ int alioth_sde_install_crtc_props(struct drm_crtc *crtc);
 /**
  * alioth_sde_install_plane_props - install vendor SDE plane property names
  * @plane: plane to attach them to
+ * @catalog: dpu catalog, for the SSPP capability values in the blob
+ * @sblk: this plane's SSPP sub-block, or NULL if unknown
  */
-int alioth_sde_install_plane_props(struct drm_plane *plane);
+int alioth_sde_install_plane_props(struct drm_plane *plane,
+				   const struct dpu_mdss_cfg *catalog,
+				   const struct dpu_sspp_sub_blks *sblk);
 
 /**
  * alioth_sde_install_connector_props - install vendor SDE connector names

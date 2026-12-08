@@ -1533,7 +1533,8 @@ struct drm_plane *dpu_plane_init(struct drm_device *dev,
 	 * colour-processing and multi-rect properties by name and does not
 	 * cope with them being absent.
 	 */
-	alioth_sde_install_plane_props(plane);
+	alioth_sde_install_plane_props(plane, kms->catalog,
+				       pdpu->pipe_hw->cap->sblk);
 
 	/* success! finalize initialization */
 	drm_plane_helper_add(plane, &dpu_plane_helper_funcs);

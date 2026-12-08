@@ -110,33 +110,76 @@ static const char * const alioth_sde_security[] = {
 	"non_sec_direct_translation", "sec_direct_translation",
 };
 
+/* Vendor 4.19 e_fb_translation_mode, from _sde_plane_install_properties(). */
+static const char * const alioth_sde_fb_translation[] = {
+	"non_sec", "sec", "non_sec_direct_translation",
+	"sec_direct_translation",
+};
+
+/*
+ * Vendor 4.19 installs the scaler LUT blobs next to the QSEED3 range.  They
+ * are containers for userspace LUT data; an empty placeholder is enough for
+ * the HAL to find the name.
+ */
+static const char * const alioth_sde_scaler_luts[] = {
+	"lut_ed", "lut_cir", "lut_sep",
+};
+
 /* Vendor 4.19 e_multirect_mode: SDE_SSPP_MULTIRECT_NONE/PARALLEL/TIME_MX. */
 static const char * const alioth_sde_multirect_mode[] = {
 	"none", "parallel", "serial",
 };
 
 /*
- * Vendor 4.19 sde_kms_info is a text blob of "key=value\n" lines.  The
- * composer's DRMPlane::GetTypeInfo()/ParseProperties() reads the plane's
- * "capabilities" blob with drmModeGetPropertyBlob() and looks up keys such as
- * scaler_step_ver/max_linewidth/max_per_pipe_bw.  A missing or empty blob
- * makes it dereference NULL (fault addr 0x28).  Emit the keys dpu1 can supply
- * so the HAL finds real values instead of crashing.
+ * Vendor 4.19 sde_kms_info is a text blob of "key=value\n" lines, built by
+ * sde_kms_info_add_keyint().  libsdedrm reads the plane's "capabilities" blob
+ * with drmModeGetPropertyBlob() and parses these keys; it looks up
+ * max_linewidth/max_upscale/max_downscale/max_horizontal_deci/
+ * max_vertical_deci/max_per_pipe_bw/max_per_pipe_bw_high/scaler_step_ver.
+ *
+ * The values come from the dpu1 catalog rather than a hardcoded table, so
+ * they track what this tree actually advertises.  Vendor scales the bandwidth
+ * fields by 1000 (sde_hw_catalog.c: sblk->max_per_pipe_bw * 1000LL) and uses
+ * DEFAULT_MAX_PER_PIPE_BW = 2400000 kBps when the DT has no override.
  */
-static void alioth_sde_add_plane_capabilities(struct drm_plane *plane)
+#define ALIOTH_MAX_PER_PIPE_BW_KBPS	2400000ULL
+
+static void alioth_sde_add_plane_capabilities(struct drm_plane *plane,
+					      const struct dpu_mdss_cfg *catalog,
+					      const struct dpu_sspp_sub_blks *sblk)
 {
+	const struct dpu_caps *caps;
 	struct drm_property_blob *blob;
+	struct drm_property *prop;
 	char buf[1024];
+	u32 bw_kbps;
+	u32 scaler_ver = 0;
 	int len = 0;
 
-	/* sm8250 SSPP limits; the HAL only uses these to pick pipe types. */
-	len += scnprintf(buf + len, sizeof(buf) - len, "max_linewidth=%u\n", 4096);
-	len += scnprintf(buf + len, sizeof(buf) - len, "max_upscale=%u\n", 20);
-	len += scnprintf(buf + len, sizeof(buf) - len, "max_downscale=%u\n", 4);
+	caps = catalog ? catalog->caps : NULL;
+
+	if (sblk && sblk->scaler_blk.len)
+		scaler_ver = sblk->scaler_blk.version >> 16;
+
+	bw_kbps = (sblk && sblk->max_per_pipe_bw) ?
+		   sblk->max_per_pipe_bw : ALIOTH_MAX_PER_PIPE_BW_KBPS;
+
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_linewidth=%u\n",
+			 caps ? caps->max_linewidth : 4096);
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_upscale=%u\n",
+			 sblk ? sblk->maxupscale : 20);
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_downscale=%u\n",
+			 sblk ? sblk->maxdwnscale : 4);
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_horizontal_deci=%u\n",
+			 caps ? caps->max_hdeci_exp : 4);
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_vertical_deci=%u\n",
+			 caps ? caps->max_vdeci_exp : 4);
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_per_pipe_bw=%llu\n",
+			 (u64)bw_kbps * 1000ULL);
 	len += scnprintf(buf + len, sizeof(buf) - len,
-			 "max_per_pipe_bw=%llu\n", 8000000000ULL);
-	len += scnprintf(buf + len, sizeof(buf) - len,
-			 "scaler_step_ver=%u\n", 4);
+			 "max_per_pipe_bw_high=%llu\n", (u64)bw_kbps * 1000ULL);
+	len += scnprintf(buf + len, sizeof(buf) - len, "scaler_step_ver=%u\n",
+			 scaler_ver ? scaler_ver : 4);
 
 	blob = drm_property_create_blob(plane->dev, len, buf);
 	if (IS_ERR(blob)) {
@@ -145,16 +188,15 @@ static void alioth_sde_add_plane_capabilities(struct drm_plane *plane)
 	}
 
 	/* Attach with the real blob id so drmModeGetPropertyBlob() succeeds. */
-	{
-		struct drm_property *prop;
-
-		prop = drm_property_create(plane->dev,
-					   ALIOTH_SDE_FLAGS | DRM_MODE_PROP_BLOB,
-					   "capabilities", 0);
-		if (prop)
-			drm_object_attach_property(&plane->base, prop,
-						   blob->base.id);
+	prop = drm_property_create(plane->dev,
+				   ALIOTH_SDE_FLAGS | DRM_MODE_PROP_BLOB,
+				   "capabilities", 0);
+	if (!prop) {
+		DRM_ERROR("failed to create plane capabilities property\n");
+		return;
 	}
+
+	drm_object_attach_property(&plane->base, prop, blob->base.id);
 }
 
 /*
@@ -240,6 +282,27 @@ static void alioth_sde_add_enum(struct drm_device *dev,
 }
 
 /*
+ * Range property with the vendor's own bounds and default, as
+ * msm_property_install_range() does.  The generic alioth_sde_add_plain()
+ * always uses 0..U32_MAX, which is wrong for the fields whose legal range
+ * the HAL checks against (input_fence, the decimation exponents).
+ */
+static void alioth_sde_add_range(struct drm_device *dev,
+				 struct drm_mode_object *obj, const char *name,
+				 u64 min, u64 max, u64 init)
+{
+	struct drm_property *prop;
+
+	prop = drm_property_create_range(dev, ALIOTH_SDE_FLAGS, name, min, max);
+	if (!prop) {
+		DRM_ERROR("failed to create SDE range '%s'\n", name);
+		return;
+	}
+
+	drm_object_attach_property(obj, prop, init);
+}
+
+/*
  * Colour processing on the CRTC, as sde_cp_crtc_init() does.
  *
  * Every entry is created and attached independently: a single failure must
@@ -299,26 +362,69 @@ int alioth_sde_install_connector_props(struct drm_connector *conn)
 }
 
 /*
- * Plane colour and scaler blobs.  dpu1 already attaches zpos, alpha,
- * blend_mode, rotation and the damage clips, so only the vendor-specific
- * names are added here.
+ * Plane properties, as _sde_plane_install_properties() installs them in
+ * vendor 4.19.
+ *
+ * libsdedrm collects the plane property set into a
+ * std::map<DRMProperty, tuple<uint64_t, drmModeProperty*>>.  It calls
+ * drmModeGetProperty() for each name it knows about and stores the result
+ * *without* a NULL check, then dereferences the stored pointer while parsing
+ * (DRMPlane::ParseProperties -> DRMPlane::GetTypeInfo, fault addr 0x28 which
+ * is the offset of drmModeProperty::count).  A single name that the kernel
+ * does not expose is therefore fatal, and the crash reports the same pc no
+ * matter which name is missing - which is why several rounds of guessing at
+ * blob *contents* could not move it.
+ *
+ * Order matters for diagnosis, not correctness: the first name in vendor's
+ * install sequence that we fail to expose is the one that crashes.
  */
-int alioth_sde_install_plane_props(struct drm_plane *plane)
+int alioth_sde_install_plane_props(struct drm_plane *plane,
+				   const struct dpu_mdss_cfg *catalog,
+				   const struct dpu_sspp_sub_blks *sblk)
 {
+	struct drm_device *dev = plane->dev;
 	unsigned int i;
 
+	/*
+	 * excl_rect_v1 is installed unconditionally by vendor 4.19 when the
+	 * SSPP has SDE_SSPP_EXCL_RECT.  This is the first name in libsdedrm's
+	 * plane table, so it is the one the current crash is stuck on.
+	 */
+	alioth_sde_add_range(dev, &plane->base, "excl_rect_v1", 0, ~0ULL, 0);
+
+	/* Vendor bounds these by the SSPP's decimation exponent. */
+	alioth_sde_add_range(dev, &plane->base, "h_decimate", 0,
+			     (catalog && catalog->caps) ?
+			     catalog->caps->max_hdeci_exp : 4, 0);
+	alioth_sde_add_range(dev, &plane->base, "v_decimate", 0,
+			     (catalog && catalog->caps) ?
+			     catalog->caps->max_vdeci_exp : 4, 0);
+
+	/* Vendor: msm_property_install_range(..., 0, INR_OPEN_MAX, 0, ...). */
+	alioth_sde_add_range(dev, &plane->base, "input_fence", 0, 4096, 0);
+
+	/* Vendor: the QSEED3 scaler LUT blobs. */
+	for (i = 0; i < ARRAY_SIZE(alioth_sde_scaler_luts); i++)
+		alioth_sde_add_blob(dev, &plane->base,
+				    alioth_sde_scaler_luts[i]);
+
+	/* Vendor: the rest of the colour/scaler/multirect blobs. */
 	for (i = 0; i < ARRAY_SIZE(alioth_sde_plane_blobs); i++)
-		alioth_sde_add_blob(plane->dev, &plane->base,
+		alioth_sde_add_blob(dev, &plane->base,
 				    alioth_sde_plane_blobs[i]);
 
-	/* Vendor installs "capabilities" first, with a real kms_info blob. */
-	alioth_sde_add_plane_capabilities(plane);
+	alioth_sde_add_plane_capabilities(plane, catalog, sblk);
 
-	alioth_sde_add_enum(plane->dev, &plane->base, "security_level",
+	alioth_sde_add_enum(dev, &plane->base, "security_level",
 			    alioth_sde_security,
 			    ARRAY_SIZE(alioth_sde_security));
+
+	alioth_sde_add_enum(dev, &plane->base, "fb_translation_mode",
+			    alioth_sde_fb_translation,
+			    ARRAY_SIZE(alioth_sde_fb_translation));
+
 	/* Vendor 4.19 uses an ENUM (none/parallel/serial), not a RANGE. */
-	alioth_sde_add_enum(plane->dev, &plane->base, "multirect_mode",
+	alioth_sde_add_enum(dev, &plane->base, "multirect_mode",
 			    alioth_sde_multirect_mode,
 			    ARRAY_SIZE(alioth_sde_multirect_mode));
 
