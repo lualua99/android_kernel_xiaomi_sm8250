@@ -47,6 +47,7 @@
 #include <asm/scs.h>
 #include <asm/sections.h>
 #include <asm/setup.h>
+#include <asm/alioth_dtb.h>
 #include <asm/smp_plat.h>
 #include <asm/cacheflush.h>
 #include <asm/tlbflush.h>
@@ -189,12 +190,27 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
+	void *fdt = dt_virt;
 	const char *name;
 
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
 
-	if (!dt_virt || !early_init_dt_scan(dt_virt)) {
+	/*
+	 * alioth boots from the tree built into the image, keeping only
+	 * /memory and /chosen from the bootloader's tree.  The bootloader's
+	 * blob stays mapped read-write here because it is what /memory,
+	 * /chosen and the DRM panel selection are read from; the fixmap is made
+	 * read-only again below.
+	 */
+	if (dt_virt) {
+		void *builtin = alioth_dt_assemble(dt_virt);
+
+		if (builtin)
+			fdt = builtin;
+	}
+
+	if (!fdt || !early_init_dt_scan(fdt)) {
 		pr_crit("\n"
 			"Error: invalid device tree blob at physical address %pa (virtual address 0x%px)\n"
 			"The dtb must be 8-byte aligned and must not exceed 2 MB in size\n"

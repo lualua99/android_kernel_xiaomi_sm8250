@@ -31,3 +31,30 @@ config MACH_XIAOMI_ALIOTH
 	default y
 	help
 	  Build the alioth device trees from arch/arm64/boot/dts/vendor/qcom.
+
+config ALIOTH_BUILTIN_DTB
+	bool "Boot alioth from a device tree built into the kernel"
+	depends on ARM64 && ARCH_QCOM && OF_FLATTREE && LIBFDT
+	depends on MACH_XIAOMI_ALIOTH
+	default y
+	help
+	  The alioth bootloader passes a device tree that describes the vendor
+	  display stack: compatible "qcom,sde-kms", a flat
+	  "qcom,mdss_mdp@ae00000" node with 345 qcom,* properties,
+	  "qcom,dsi-ctrl-hw-v2.4" and "qcom,dsi-phy-v4.1", with the panel as a
+	  child of the mdss node.
+
+	  This kernel runs the upstream dpu1 driver instead, which binds to
+	  "qcom,sm8250-mdss", a nested "qcom,sm8250-dpu", "qcom,mdss-dsi-ctrl"
+	  and a panel compatible with "xiaomi,k11a-38-08-0a".  It cannot use the
+	  vendor tree, and making the vendor tree work would require porting
+	  the whole vendor display stack.
+
+	  Enabling this builds the tree from arch/arm64/boot/dts/vendor/qcom
+	  (kona.dts + alioth-sm8250-overlay.dts, the same sources `make dtbs`
+	  uses), embeds it in the image, and boots from it.  Only /memory (the
+	  real DRAM layout) and /chosen (bootargs, initrd, rng-seed, kaslr-seed)
+	  are taken from the tree the bootloader passes.
+
+	  With this enabled, only boot has to be flashed: vendor_boot and dtbo
+	  stay stock.  If unsure, say Y.

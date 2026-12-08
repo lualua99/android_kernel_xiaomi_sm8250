@@ -99,6 +99,27 @@ obj-y					+= probes/
 obj-y					+= head.o
 extra-y					+= vmlinux.lds
 
+# alioth: boot from a device tree built into the image.
+#
+# The bootloader's tree describes the vendor display stack, which the upstream
+# dpu1 driver here cannot bind to; see arch/arm64/kernel/alioth_dtb.c.  The
+# tree is rebuilt from the same kona.dts + alioth-sm8250-overlay.dts sources
+# `make dtbs` uses, then wrapped into .dtb.init.rodata by the generic dt_S_dtb
+# rule, so the symbols are __dtb_alioth_builtin_{begin,end}.  Only /memory and
+# /chosen are taken from the bootloader tree at run time.
+alioth_dtssrc := $(srctree)/arch/arm64/boot/dts/vendor/qcom
+
+ifeq ($(CONFIG_ALIOTH_BUILTIN_DTB),y)
+$(obj)/alioth-builtin.dtb: \
+		$(alioth_dtssrc)/kona.dts \
+		$(alioth_dtssrc)/alioth-sm8250-overlay.dts \
+		$(srctree)/scripts/alioth_builtin_dtb.sh FORCE
+	$(Q)sh $(srctree)/scripts/alioth_builtin_dtb.sh $(srctree) $@
+
+obj-y					+= alioth-builtin.dtb.o
+obj-y					+= alioth_dtb.o
+endif
+
 ifeq ($(CONFIG_DEBUG_EFI),y)
 AFLAGS_head.o += -DVMLINUX_PATH="\"$(realpath $(objtree)/vmlinux)\""
 endif
