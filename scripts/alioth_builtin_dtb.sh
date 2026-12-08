@@ -17,10 +17,23 @@ set -eu
 srctree=$1
 out=$2
 
+# dtc and fdtoverlay are host programs that kbuild builds into the *build*
+# tree (scripts_dtc), not into the source tree; with O= they are different
+# paths.  kbuild runs recipes from the top of the build tree, so objtree
+# defaults to the current directory.  DTC/FDTOVERLAY can be overridden.
+objtree=${objtree:-.}
 HOSTCC=${HOSTCC:-cc}
-DTC=${DTC:-$srctree/scripts/dtc/dtc}
-FDTOVERLAY=${FDTOVERLAY:-$srctree/scripts/dtc/fdtoverlay}
+DTC=${DTC:-$objtree/scripts/dtc/dtc}
+FDTOVERLAY=${FDTOVERLAY:-$objtree/scripts/dtc/fdtoverlay}
 HOSTCFLAGS=${HOSTCFLAGS:-}
+
+for tool in "$DTC" "$FDTOVERLAY"; do
+	if ! command -v "$tool" >/dev/null 2>&1; then
+		echo "alioth: host tool not found: $tool" >&2
+		echo "alioth: build it first (make scripts_dtc) or set DTC/FDTOVERLAY=" >&2
+		exit 1
+	fi
+done
 
 dtsdir=$srctree/arch/arm64/boot/dts/vendor/qcom
 

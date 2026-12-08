@@ -109,12 +109,20 @@ extra-y					+= vmlinux.lds
 # /chosen are taken from the bootloader tree at run time.
 alioth_dtssrc := $(srctree)/arch/arm64/boot/dts/vendor/qcom
 
+# dtc/fdtoverlay are kbuild host programs built by scripts_dtc into the build
+# tree, not the source tree.  $(objtree) is where recipes run, and it is '.'
+# even with O=, so these relative paths are always valid for the shell.
+alioth_dtc := $(objtree)/scripts/dtc/dtc
+alioth_fdtoverlay := $(objtree)/scripts/dtc/fdtoverlay
+
 ifeq ($(CONFIG_ALIOTH_BUILTIN_DTB),y)
 $(obj)/alioth-builtin.dtb: \
 		$(alioth_dtssrc)/kona.dts \
 		$(alioth_dtssrc)/alioth-sm8250-overlay.dts \
-		$(srctree)/scripts/alioth_builtin_dtb.sh FORCE
-	$(Q)sh $(srctree)/scripts/alioth_builtin_dtb.sh $(srctree) $@
+		$(srctree)/scripts/alioth_builtin_dtb.sh \
+		$(alioth_dtc) $(alioth_fdtoverlay) FORCE
+	$(Q)HOSTCC="$(HOSTCC)" DTC="$(alioth_dtc)" FDTOVERLAY="$(alioth_fdtoverlay)" \
+		sh $(srctree)/scripts/alioth_builtin_dtb.sh $(srctree) $@
 
 obj-y					+= alioth-builtin.dtb.o
 obj-y					+= alioth_dtb.o
