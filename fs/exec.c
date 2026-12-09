@@ -82,6 +82,9 @@
 
 static int bprm_creds_from_file(struct linux_binprm *bprm);
 
+/* Alioth debug: bounded exec tracer, see begin_new_exec(). */
+static atomic_t alioth_exec_budget = ATOMIC_INIT(700);
+
 int suid_dumpable = 0;
 
 static LIST_HEAD(formats);
@@ -1406,6 +1409,17 @@ int begin_new_exec(struct linux_binprm * bprm)
 
 	perf_event_exec();
 	__set_task_comm(me, kbasename(bprm->filename), true);
+
+	/*
+	 * Debug: init only reports the services it starts, and a vendor HAL
+	 * that dies or blocks before its first log line leaves no trace at
+	 * all.  Record every exec so the dump can answer "did this process
+	 * ever run" without guessing.  Bounded, the interesting part of a
+	 * boot execs a few hundred times and the kmsg ring is only 2 MiB.
+	 */
+	if (atomic_dec_if_positive(&alioth_exec_budget) >= 0)
+		pr_info("alioth: exec %s pid=%d\n", me->comm,
+			task_pid_nr(me));
 
 	/* An exec changes our domain. We are no longer part of the thread
 	   group */
