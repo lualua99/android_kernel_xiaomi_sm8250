@@ -62,6 +62,7 @@
 
 #include "../../base/base.h"	/* device_private: deferred_probe_reason */
 #include "alioth_font8x8.h"
+#include "alioth_splash_logo.h"
 
 #define ALIOTH_BOOTLOG_TIMEOUT	40
 #define ALIOTH_WRITE_BUDGET	20
@@ -2814,14 +2815,21 @@ static void alioth_fb_fill(u32 color)
 /*
  * Gate 46/48/49 are used on a phone that must keep looking like a phone.
  * The panel goes black the moment the display driver takes over, so seed
- * the fbdev buffer with the frame the bootloader left in
- * cont_splash_region@9c000000: the first commit then puts the official
- * logo back on the panel instead of a black screen.
+ * the fbdev buffer with a logo and force a first commit.
+ *
+ * The vendor 4.19 kernel does NOT read a full-screen framebuffer out of
+ * cont_splash_region: it keeps a 113x124 BGR888 charging logo in splash.h
+ * and paints it through an MDP pipe at the centre of the panel.  Reading
+ * 0x9c000000 as a linear ARGB framebuffer (the previous approach) produced
+ * an all-0xFFFFFFFF frame, i.e. a white screen.  Reproduce the vendor logo
+ * in the fbdev buffer instead, and keep a scan of the splash region as a
+ * probe so a later run can tell whether ABL ever left a full-screen logo
+ * there.
  */
 void alioth_fbdev_splash(struct fb_info *fbi)
 {
 	u32 *src = (u32 *)__va(ALIOTH_SPLASH_PHYS);
-	unsigned int w, h, y;
+	unsigned int w, h;
 	unsigned long start, bytes;
 
 	if (alioth_paint_enabled())
@@ -2832,13 +2840,7 @@ void alioth_fbdev_splash(struct fb_info *fbi)
 	w = min_t(unsigned int, fbi->var.xres, ALIOTH_SCREEN_W);
 	h = min_t(unsigned int, fbi->var.yres, ALIOTH_SCREEN_H);
 
-	/*
-	 * The ABL may have cleared the region after handing off, or the
-	 * visible frame may be the second of two buffers.  Log what is
-	 * actually there before copying: a black screen with a non-zero
-	 * frame here would mean the copy/commit is at fault, all zeros
-	 * means the logo is somewhere else in the region.
-	 */
+	/* Probe: is there any non-white content in the ABL splash region? */
 	{
 		u32 *f = src;
 		unsigned int frame = (unsigned int)ALIOTH_SCREEN_W * ALIOTH_SCREEN_H;
@@ -2853,22 +2855,64 @@ void alioth_fbdev_splash(struct fb_info *fbi)
 			f[0], f[1], f[frame - 1], nz, frame / 4096);
 		pr_info("alioth: splash frame1 %08x | frame2 %08x | frame3 %08x\n",
 			f[frame], f[2 * frame], f[3 * frame]);
+
+		/* 64 KiB scan over the whole 35 MiB region for a non-0xFF pixel. */
+		{
+			u32 *p = src;
+			unsigned int words = ALIOTH_SPLASH_BYTES / sizeof(u32);
+			unsigned int found = 0;
+
+			for (i = 0; i < words; i += 16384) {
+				if (p[i] != 0xffffffffU) {
+					pr_info("alioth: splash scan off=0x%lx val=%08x\n",
+						(unsigned long)i * sizeof(u32), p[i]);
+					found++;
+					if (found >= 8)
+						break;
+				}
+			}
+			if (!found)
+				pr_info("alioth: splash scan all-white\n");
+		}
 	}
 
-	for (y = 0; y < h; y++) {
-		u32 *dst = (u32 *)(fbi->screen_buffer +
-				   (size_t)y * fbi->fix.line_length);
+	/* Background black, then the vendor logo centred (BGR888 -> ARGB8888). */
+	{
+		u32 *fb = (u32 *)fbi->screen_buffer;
+		unsigned int stride = fbi->fix.line_length / sizeof(u32);
+		unsigned int x0, y0, lx, ly, lw, lh;
+		unsigned int x, y;
 
-		memcpy(dst, src + (size_t)y * ALIOTH_SCREEN_W,
-		       (size_t)w * sizeof(u32));
+		for (y = 0; y < h; y++) {
+			u32 *dst = fb + (size_t)y * stride;
+			for (x = 0; x < w; x++)
+				dst[x] = 0xff000000U;	/* ARGB: opaque black */
+		}
+
+		lw = min_t(unsigned int, ALIOTH_LOGO_W, w);
+		lh = min_t(unsigned int, ALIOTH_LOGO_H, h);
+		x0 = (w - lw) / 2;
+		y0 = (h - lh) / 2;
+		for (ly = 0; ly < lh; ly++) {
+			u32 *dst = fb + (size_t)(y0 + ly) * stride + x0;
+			const u8 *row = alioth_splash_logo +
+					(size_t)ly * ALIOTH_LOGO_W * 3;
+			for (lx = 0; lx < lw; lx++) {
+				u8 b = row[lx * 3 + 0];
+				u8 g = row[lx * 3 + 1];
+				u8 r = row[lx * 3 + 2];
+				dst[lx] = 0xff000000U | ((u32)r << 16) |
+					  ((u32)g << 8) | (u32)b;
+			}
+		}
 	}
 
 	start = (unsigned long)fbi->screen_buffer;
 	bytes = (size_t)fbi->fix.line_length * h;
 	dcache_clean_inval_poc(start, start + bytes);
 
-	pr_info("alioth: fbdev seeded with the bootloader splash %ux%u\n",
-		w, h);
+	pr_info("alioth: fbdev seeded with vendor logo %ux%u on %ux%u\n",
+		ALIOTH_LOGO_W, ALIOTH_LOGO_H, w, h);
 }
 
 static void alioth_fb_bars(void)
@@ -3132,7 +3176,10 @@ static int alioth_late_dump_thread(void *unused)
  * getService() for vendor.display.config@2.0 forever.  Whether that is a
  * userspace deadlock or a syscall that never returns cannot be told from the
  * log alone, so print the kernel stack of every vendor display task a few
- * times around the time composer is known to start (~70 s).
+ * times around the time composer starts.  Composer used to start at ~70 s,
+ * but with a clean /data (fsck version 4.19) it now starts at ~9.8 s, freezes
+ * at ~10.3 s, and the machine reboots at ~20 s.  Sample 9..30 s so both the
+ * fast and the slow timeline are covered.
  */
 static void alioth_show_tasks(void)
 {
@@ -3162,6 +3209,7 @@ static void alioth_show_tasks(void)
 static int alioth_taskdump_thread(void *unused)
 {
 	static const unsigned int when[] = {
+		9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 25, 30,
 		68, 70, 71, 72, 73, 74, 75, 76, 78, 80, 82, 84, 86, 88,
 	};
 	unsigned int next = 0;
