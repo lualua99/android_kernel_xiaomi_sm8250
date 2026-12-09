@@ -3170,16 +3170,26 @@ static int alioth_late_dump_thread(void *unused)
 	return 0;
 }
 
+/* Wall-clock second at which the display composer exec'd; 0 until then.
+ * Set from the exec tracer (fs/exec.c) through alioth_note_exec(). */
+static unsigned int alioth_display_exec_t;
+
+void alioth_note_exec(const char *file)
+{
+	if (file && strstr(file, "composer-service"))
+		WRITE_ONCE(alioth_display_exec_t,
+			   (unsigned int)ktime_get_seconds());
+}
+
 /*
  * The composer service stops logging in the middle of HWCSession::Init and
  * never registers any of the five HALs it provides, so SurfaceFlinger sits in
  * getService() for vendor.display.config@2.0 forever.  Whether that is a
  * userspace deadlock or a syscall that never returns cannot be told from the
  * log alone, so print the kernel stack of every vendor display task a few
- * times around the time composer starts.  Composer used to start at ~70 s,
- * but with a clean /data (fsck version 4.19) it now starts at ~9.8 s, freezes
- * at ~10.3 s, and the machine reboots at ~20 s.  Sample 9..30 s so both the
- * fast and the slow timeline are covered.
+ * times after composer starts.  Userland start shifts with /data fsck: ~10 s
+ * on a clean fs, ~102 s on a dirty one (fsck.f2fs 93 s).  Absolute time
+ * windows therefore miss it; sample relative to the exec marker instead.
  */
 static void alioth_show_tasks(void)
 {
@@ -3208,24 +3218,48 @@ static void alioth_show_tasks(void)
 
 static int alioth_taskdump_thread(void *unused)
 {
-	static const unsigned int when[] = {
-		9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 25, 30,
-		68, 70, 71, 72, 73, 74, 75, 76, 78, 80, 82, 84, 86, 88,
+	/* Seconds after composer exec to dump the display tasks. */
+	static const unsigned int after[] = {
+		1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25,
+	};
+	/* Fallback absolute times if the exec marker never appears. */
+	static const unsigned int fallback[] = {
+		12, 20, 75, 105, 110, 115,
 	};
 	unsigned int next = 0;
+	unsigned int base = 0;
 	unsigned int i;
 
-	for (i = 0; i < 220; i++) {
-		unsigned int t;
+	for (i = 0; i < 260; i++) {
+		unsigned int t, exec_t;
 
 		alioth_spin_ms(500);
 		t = (unsigned int)ktime_get_seconds();
-		while (next < ARRAY_SIZE(when) && t >= when[next]) {
-			alioth_show_tasks();
-			next++;
+		exec_t = READ_ONCE(alioth_display_exec_t);
+
+		if (!base && exec_t) {
+			base = exec_t;
+			pr_info("alioth: composer exec at t=%us, sampling relative\n",
+				base);
 		}
-		if (next >= ARRAY_SIZE(when))
-			break;
+
+		if (base) {
+			while (next < ARRAY_SIZE(after) &&
+			       t >= base + after[next]) {
+				alioth_show_tasks();
+				next++;
+			}
+			if (next >= ARRAY_SIZE(after))
+				break;
+		} else if (t >= 150) {
+			/* Exec marker never seen: use absolute fallback. */
+			static unsigned int fb_next;
+			while (fb_next < ARRAY_SIZE(fallback) &&
+			       t >= fallback[fb_next]) {
+				alioth_show_tasks();
+				fb_next++;
+			}
+		}
 	}
 
 	return 0;

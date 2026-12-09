@@ -1417,9 +1417,11 @@ int begin_new_exec(struct linux_binprm * bprm)
 	 * ever run" without guessing.  Bounded, the interesting part of a
 	 * boot execs a few hundred times and the kmsg ring is only 2 MiB.
 	 */
-	if (atomic_dec_if_positive(&alioth_exec_budget) >= 0)
+	if (atomic_dec_if_positive(&alioth_exec_budget) >= 0) {
 		pr_info("alioth: exec %s pid=%d file=%s\n", me->comm,
 			task_pid_nr(me), bprm->filename);
+		ALIOTH_NOTE_EXEC(bprm->filename);
+	}
 
 	/* An exec changes our domain. We are no longer part of the thread
 	   group */
