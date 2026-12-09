@@ -7,6 +7,7 @@
 #define __KGSL_H
 
 #include <linux/cdev.h>
+#include <linux/interrupt.h>	/* irq_handler_t (4.19 got it indirectly) */
 #include <linux/kthread.h>
 #include <linux/mm.h>
 #include <linux/uaccess.h>

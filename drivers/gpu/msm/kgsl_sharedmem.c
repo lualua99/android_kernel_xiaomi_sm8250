@@ -678,20 +678,17 @@ static int kgsl_contiguous_vmfault(struct kgsl_memdesc *memdesc,
 				struct vm_fault *vmf)
 {
 	unsigned long offset, pfn;
-	int ret;
 
 	offset = ((unsigned long) vmf->address - vma->vm_start) >>
 		PAGE_SHIFT;
 
 	pfn = (memdesc->physaddr >> PAGE_SHIFT) + offset;
-	ret = vm_insert_pfn(vma, (unsigned long) vmf->address, pfn);
-
-	if (ret == -ENOMEM || ret == -EAGAIN)
-		return VM_FAULT_OOM;
-	else if (ret == -EFAULT)
-		return VM_FAULT_SIGBUS;
-
-	return VM_FAULT_NOPAGE;
+	/*
+	 * 6.1: vm_insert_pfn() became vmf_insert_pfn(), which returns a
+	 * vm_fault_t (VM_FAULT_NOPAGE on success) instead of an errno, so the
+	 * translation below is gone.  The vma argument stayed the same.
+	 */
+	return vmf_insert_pfn(vma, (unsigned long) vmf->address, pfn);
 }
 
 static void kgsl_cma_coherent_free(struct kgsl_memdesc *memdesc)
@@ -713,7 +710,7 @@ static void kgsl_cma_coherent_free(struct kgsl_memdesc *memdesc)
 				&kgsl_driver.stats.coherent);
 
 		mod_node_page_state(page_pgdat(phys_to_page(memdesc->physaddr)),
-			NR_UNRECLAIMABLE_PAGES, -(memdesc->size >> PAGE_SHIFT));
+			NR_UNEVICTABLE, -(memdesc->size >> PAGE_SHIFT));
 
 		dma_free_attrs(memdesc->dev, (size_t) memdesc->size,
 			memdesc->hostptr, memdesc->physaddr, attrs);
@@ -766,13 +763,13 @@ static inline void _cache_op(unsigned int op,
 	 */
 	switch (_fixup_cache_range_op(op)) {
 	case KGSL_CACHE_OP_FLUSH:
-		dmac_flush_range(start, end);
+		dcache_clean_inval_poc((unsigned long)start, (unsigned long)end);
 		break;
 	case KGSL_CACHE_OP_CLEAN:
-		dmac_clean_range(start, end);
+		dcache_clean_poc((unsigned long)start, (unsigned long)end);
 		break;
 	case KGSL_CACHE_OP_INV:
-		dmac_inv_range(start, end);
+		dcache_inval_poc((unsigned long)start, (unsigned long)end);
 		break;
 	}
 }
@@ -1542,7 +1539,7 @@ int kgsl_sharedmem_alloc_contig(struct kgsl_device *device,
 		&kgsl_driver.stats.coherent_max);
 
 	mod_node_page_state(page_pgdat(phys_to_page(memdesc->physaddr)),
-			NR_UNRECLAIMABLE_PAGES, (size >> PAGE_SHIFT));
+			NR_UNEVICTABLE, (size >> PAGE_SHIFT));
 err:
 	if (result)
 		kgsl_sharedmem_free(memdesc);
@@ -1574,7 +1571,8 @@ static int scm_lock_chunk(struct kgsl_memdesc *memdesc, int lock)
 		return -ENOMEM;
 
 	chunk_list[0] = memdesc->physaddr;
-	dmac_flush_range((void *)chunk_list, (void *)chunk_list + 1);
+	dcache_clean_inval_poc((unsigned long)chunk_list,
+				   (unsigned long)(chunk_list + 1));
 
 	request.chunks.chunk_list = virt_to_phys(chunk_list);
 	/*
@@ -1591,7 +1589,8 @@ static int scm_lock_chunk(struct kgsl_memdesc *memdesc, int lock)
 	desc.arginfo = SCM_ARGS(6, SCM_RW, SCM_VAL, SCM_VAL, SCM_VAL, SCM_VAL,
 				SCM_VAL);
 	kmap_flush_unused();
-	kmap_atomic_flush_unused();
+	/* 6.1: vendor kmap_atomic_flush_unused() has no upstream counterpart;
+	 * kmap_flush_unused() above already drains unused kmaps. */
 	/*
 	 * scm_call2 now supports both 32 and 64 bit calls
 	 * so we dont need scm_call separately.
@@ -1631,7 +1630,7 @@ static int kgsl_cma_alloc_secure(struct kgsl_device *device,
 	memdesc->ops = &kgsl_cma_ops;
 	memdesc->dev = iommu->ctx[KGSL_IOMMU_CONTEXT_SECURE].dev;
 
-	memdesc->attrs |= DMA_ATTR_STRONGLY_ORDERED;
+	/* 6.1: DMA_ATTR_STRONGLY_ORDERED is vendor-only; dropped. */
 
 	memdesc->hostptr = dma_alloc_attrs(memdesc->dev, aligned,
 		&memdesc->physaddr, GFP_KERNEL, memdesc->attrs);
@@ -1657,7 +1656,7 @@ static int kgsl_cma_alloc_secure(struct kgsl_device *device,
 	       &kgsl_driver.stats.secure_max);
 
 	mod_node_page_state(page_pgdat(phys_to_page(memdesc->physaddr)),
-			NR_UNRECLAIMABLE_PAGES, (aligned >> PAGE_SHIFT));
+			NR_UNEVICTABLE, (aligned >> PAGE_SHIFT));
 err:
 	if (result)
 		kgsl_sharedmem_free(memdesc);
@@ -1696,7 +1695,8 @@ void kgsl_zero_page(struct page *p, unsigned int order)
 		void *addr = kmap_atomic(page);
 
 		memset(addr, 0, PAGE_SIZE);
-		dmac_flush_range(addr, addr + PAGE_SIZE);
+		dcache_clean_inval_poc((unsigned long)addr,
+				     (unsigned long)addr + PAGE_SIZE);
 		kunmap_atomic(addr);
 	}
 }
@@ -1705,7 +1705,8 @@ void kgsl_flush_page(struct page *page)
 {
 	void *addr = kmap_atomic(page);
 
-	dmac_flush_range(addr, addr + PAGE_SIZE);
+	dcache_clean_inval_poc((unsigned long)addr,
+				     (unsigned long)addr + PAGE_SIZE);
 	kunmap_atomic(addr);
 }
 

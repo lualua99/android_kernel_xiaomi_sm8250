@@ -8,8 +8,12 @@
 
 #undef TRACE_SYSTEM
 #define TRACE_SYSTEM kgsl
+/* 6.1 out-of-tree (O=) builds do not put this directory on the compiler
+ * include path, so define_trace.h cannot find "./<file>.h"; spell the
+ * path relative to <src>/include/trace/ instead.
+ */
 #undef TRACE_INCLUDE_PATH
-#define TRACE_INCLUDE_PATH .
+#define TRACE_INCLUDE_PATH ../../drivers/gpu/msm
 #undef TRACE_INCLUDE_FILE
 #define TRACE_INCLUDE_FILE kgsl_trace
 

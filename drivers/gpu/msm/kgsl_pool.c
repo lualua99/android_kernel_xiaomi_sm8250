@@ -215,7 +215,7 @@ void kgsl_pool_free_pages(struct page **pages, unsigned int pcount)
 	if (pages == NULL || pcount == 0)
 		return;
 
-	if (WARN(!kern_addr_valid((unsigned long)pages),
+	if (WARN(!virt_addr_valid((unsigned long)pages),
 		"Address of pages=%pK is not valid\n", pages))
 		return;
 
@@ -225,7 +225,7 @@ void kgsl_pool_free_pages(struct page **pages, unsigned int pcount)
 		 */
 		struct page *p = pages[i];
 
-		if (WARN(!kern_addr_valid((unsigned long)p),
+		if (WARN(!virt_addr_valid((unsigned long)p),
 			"Address of page=%pK is not valid\n", p))
 			return;
 
@@ -355,7 +355,7 @@ done:
 		pcount++;
 	}
 
-	mod_node_page_state(page_pgdat(page), NR_UNRECLAIMABLE_PAGES,
+	mod_node_page_state(page_pgdat(page), NR_UNEVICTABLE,
 					(1 << order));
 	return pcount;
 
@@ -376,7 +376,7 @@ void kgsl_pool_free_page(struct page *page)
 
 	page_order = compound_order(page);
 
-	mod_node_page_state(page_pgdat(page), NR_UNRECLAIMABLE_PAGES,
+	mod_node_page_state(page_pgdat(page), NR_UNEVICTABLE,
 					-(1 << page_order));
 
 	if (!kgsl_pool_max_pages ||
@@ -532,7 +532,7 @@ static void kgsl_of_get_mempools(struct device_node *parent)
 	 * low memory configuration is not specified
 	 * then fallback to default pool configuration.
 	 */
-	if (totalram_pages < (SZ_2G >> PAGE_SHIFT))
+	if (totalram_pages() < (SZ_2G >> PAGE_SHIFT))
 		node = of_find_compatible_node(parent, NULL,
 				"qcom,gpu-mempools-lowmem");
 
@@ -560,7 +560,8 @@ void kgsl_init_page_pools(struct kgsl_device *device)
 	kgsl_pool_reserve_pages();
 
 	/* Initialize shrinker */
-	register_shrinker(&kgsl_pool_shrinker);
+	/* 6.1: register_shrinker() now takes a name. */
+	register_shrinker(&kgsl_pool_shrinker, "kgsl-page-pool");
 }
 
 void kgsl_exit_page_pools(void)

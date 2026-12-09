@@ -749,6 +749,35 @@ void kgsl_pwrctrl_set_constraint(struct kgsl_device *device,
 }
 EXPORT_SYMBOL(kgsl_pwrctrl_set_constraint);
 
+/*
+ * 6.1: 4.19 厂商的 pm_qos_update_request_timeout() (kernel/power/qos.c) 是
+ * "cancel_delayed_work_sync() + 更新投票 + schedule_delayed_work(timeout_us)"，
+ * 到期回调 pm_qos_work_fn() 把该请求复位成 PM_QOS_DEFAULT_VALUE。上游 5.7
+ * (67b06ba01857 "PM: QoS: Drop pm_qos_update_request_timeout()") 把这一整套
+ * 删掉，cpu_latency_qos_* 没有带超时的等价接口，struct pm_qos_request 里
+ * 也不再带 delayed_work。这里用本文件的 delayed_work 复刻同一语义：
+ * 同样是 system_wq / 进程上下文，同样到点回落默认值，所以 latency 投票
+ * 不会永不过期（否则 GPU 空闲后仍压着 CPU latency，功耗明显回退）。
+ *
+ * 状态只能放本文件：kgsl_pwrctrl.h 由别的 agent 负责，本文件不能改。l2pc
+ * 投票只针对 KGSL_DEVICE_3D0（调用点只有 adreno 的唤醒/提交路径），
+ * 所以用文件级单例。用静态初始化而不是 kgsl_pwrctrl_init() 里 INIT：
+ * kgsl_pwrctrl_init() 失败早退时 kgsl_pwrctrl_close() 仍会 cancel 它。
+ */
+static void l2pc_qos_work_fn(struct work_struct *work)
+{
+	struct kgsl_device *device = kgsl_get_device(KGSL_DEVICE_3D0);
+
+	if (IS_ERR_OR_NULL(device))
+		return;
+
+	/* 超时到点，等价于 4.19 的 pm_qos_work_fn() */
+	cpu_latency_qos_update_request(&device->pwrctrl.l2pc_cpus_qos,
+					PM_QOS_DEFAULT_VALUE);
+}
+
+static DECLARE_DELAYED_WORK(l2pc_qos_work, l2pc_qos_work_fn);
+
 /**
  * kgsl_pwrctrl_update_l2pc() - Update existing qos request
  * @device: Pointer to the kgsl_device struct
@@ -770,10 +799,17 @@ void kgsl_pwrctrl_update_l2pc(struct kgsl_device *device,
 	put_cpu();
 
 	if ((1 << cpu) & device->pwrctrl.l2pc_cpus_mask) {
-		pm_qos_update_request_timeout(
+		/*
+		 * 6.1: 三个动作与 4.19 的 pm_qos_update_request_timeout() 一一
+		 * 对应（先撤销上一次定时器，再投票，再按 timeout_us 重新定时），
+		 * 到期由 l2pc_qos_work_fn() 回落默认值。
+		 */
+		cancel_delayed_work_sync(&l2pc_qos_work);
+		cpu_latency_qos_update_request(
 				&device->pwrctrl.l2pc_cpus_qos,
-				device->pwrctrl.pm_qos_cpu_mask_latency,
-				timeout_us);
+				device->pwrctrl.pm_qos_cpu_mask_latency);
+		schedule_delayed_work(&l2pc_qos_work,
+				usecs_to_jiffies(timeout_us));
 	}
 }
 EXPORT_SYMBOL(kgsl_pwrctrl_update_l2pc);
@@ -2265,9 +2301,19 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 	struct device_node *gpubw_dev_node = NULL;
 	struct platform_device *p2dev;
 
+	/*
+	 * 6.1: <linux/msm-bus.h> 现在是 bring-up shim，
+	 * msm_bus_pdata_from_node()/msm_bus_cl_get_pdata() 恒返回 NULL，
+	 * msm_bus_scale_*() 不投票只返回成功。4.19 把"取不到 bus pdata"当作
+	 * 致命错误 (-EINVAL)，在 6.1 上会让 kgsl_pwrctrl_init() 永远失败，
+	 * 所以这里降级为"不投票继续走"：bus_scale_table == NULL 时跳过下面
+	 * 整段 bus 表解析，pwr->bus_ib 保持 NULL，pwr->pcl 保持 0
+	 * （kgsl_bus_scale_request() 里 `else if (pwr->pcl)` 自然不投票）。
+	 */
 	bus_scale_table = kgsl_get_bus_scale_table(device);
 	if (bus_scale_table == NULL)
-		return -EINVAL;
+		dev_info(device->dev,
+			"6.1: no msm_bus pdata, running without bus votes\n");
 
 	result = _get_clocks(device);
 	if (result)
@@ -2335,13 +2381,23 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 		of_find_node_by_name(device->pdev->dev.of_node,
 			"qcom,cpu-to-gpu-cfg-path");
 	if (gpu_cfg_node) {
+		/*
+		 * 6.1: msm_bus_pdata_from_node() 的 shim 形参是
+		 * (struct device_node *np, const char *name)，与 4.19 的
+		 * (struct platform_device *, struct device_node *) 不同，
+		 * 且恒返回 NULL —— 没有 pdata 就没有 client 可注册。
+		 * 4.19 在注册失败时返回 -EINVAL 让 probe 失败；这里只有
+		 * "确实拿到了 pdata 却注册失败"才算错，否则 gpu_cfg 保持 0
+		 * （adreno.c 与 _close_gpu_cfg() 都判 gpu_cfg 非 0 才投票）。
+		 */
 		gpu_cfg_table =
-			msm_bus_pdata_from_node(device->pdev, gpu_cfg_node);
+			msm_bus_pdata_from_node(gpu_cfg_node,
+				"qcom,cpu-to-gpu-cfg-path");
 		if (gpu_cfg_table)
 			pwr->gpu_cfg =
 				msm_bus_scale_register_client(gpu_cfg_table);
 
-		if (!pwr->gpu_cfg) {
+		if (gpu_cfg_table && !pwr->gpu_cfg) {
 			result = -EINVAL;
 			goto error_disable_pm;
 		}
@@ -2363,7 +2419,7 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 		p2dev = of_find_device_by_node(gpubw_dev_node);
 		if (p2dev)
 			pwr->devbw = &p2dev->dev;
-	} else {
+	} else if (bus_scale_table) {
 		/*
 		 * Register for gpu bus scaling if governor support
 		 * is not enabled and gpu bus voting is to be done
@@ -2375,6 +2431,13 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 			goto error_cleanup_gpu_cfg;
 		}
 	}
+
+	/*
+	 * 6.1: 没有 bus pdata（见函数开头）就没有 usecase 表可解析，
+	 * 跳过下面整段，pwr->bus_ib 保持 NULL、pwr->bus_index 保持 0。
+	 */
+	if (bus_scale_table == NULL)
+		goto no_bus_table;
 
 	pwr->bus_ib = kzalloc(bus_scale_table->num_usecases *
 		sizeof(*pwr->bus_ib), GFP_KERNEL);
@@ -2423,6 +2486,7 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 		}
 	}
 
+no_bus_table:
 	INIT_LIST_HEAD(&pwr->limits);
 	spin_lock_init(&pwr->limits_lock);
 
@@ -2466,6 +2530,13 @@ void kgsl_pwrctrl_close(struct kgsl_device *device)
 {
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	int i;
+
+	/*
+	 * 6.1: l2pc 投票的延迟回落 work 必须先撤销，否则它可能在
+	 * kgsl.c 把 cpu_latency 请求移除之后再跑，对已移除的请求
+	 * 调用 cpu_latency_qos_update_request() 会 WARN。
+	 */
+	cancel_delayed_work_sync(&l2pc_qos_work);
 
 	kgsl_pwr_limits_del(pwr->cx_ipeak_pwr_limit);
 	pwr->cx_ipeak_pwr_limit = NULL;
@@ -2709,15 +2780,21 @@ static int _init(struct kgsl_device *device)
 	case KGSL_STATE_NAP:
 		/* Force power on to do the stop */
 		status = kgsl_pwrctrl_enable(device);
+		/*
+		 * 6.1: 注释式的 "fall through" 不再被 clang 识别，CONFIG_WERROR=y
+		 * 把 -Wimplicit-fallthrough 变成 error，改用 fallthrough; 语句。
+		 * 只换写法，落穿语义不变。
+		 */
+		fallthrough;
 	case KGSL_STATE_ACTIVE:
 		kgsl_pwrctrl_irq(device, KGSL_PWRFLAGS_OFF);
 		del_timer_sync(&device->idle_timer);
 		kgsl_pwrscale_midframe_timer_cancel(device);
 		device->ftbl->stop(device);
-		/* fall through */
+		fallthrough;
 	case KGSL_STATE_AWARE:
 		kgsl_pwrctrl_disable(device);
-		/* fall through */
+		fallthrough;
 	case KGSL_STATE_SLUMBER:
 	case KGSL_STATE_NONE:
 		kgsl_pwrctrl_set_state(device, KGSL_STATE_INIT);
@@ -2743,7 +2820,7 @@ static int _wake(struct kgsl_device *device)
 		complete_all(&device->hwaccess_gate);
 		/* Call the GPU specific resume function */
 		device->ftbl->resume(device);
-		/* fall through */
+		fallthrough;
 	case KGSL_STATE_SLUMBER:
 		kgsl_pwrctrl_clk_set_options(device, true);
 		status = device->ftbl->start(device,
@@ -2758,7 +2835,7 @@ static int _wake(struct kgsl_device *device)
 		kgsl_pwrctrl_axi(device, KGSL_PWRFLAGS_ON);
 		kgsl_pwrscale_wake(device);
 		kgsl_pwrctrl_irq(device, KGSL_PWRFLAGS_ON);
-		/* fall through */
+		fallthrough;
 	case KGSL_STATE_NAP:
 		/* Turn on the core clocks */
 		kgsl_pwrctrl_clk(device, KGSL_PWRFLAGS_ON, KGSL_STATE_ACTIVE);
@@ -2830,6 +2907,7 @@ _aware(struct kgsl_device *device)
 	/* The following 3 cases shouldn't occur, but don't panic. */
 	case KGSL_STATE_NAP:
 		status = _wake(device);
+		fallthrough;
 	case KGSL_STATE_ACTIVE:
 		kgsl_pwrctrl_irq(device, KGSL_PWRFLAGS_OFF);
 		del_timer_sync(&device->idle_timer);
@@ -2883,14 +2961,14 @@ _nap(struct kgsl_device *device)
 
 		kgsl_pwrctrl_clk(device, KGSL_PWRFLAGS_OFF, KGSL_STATE_NAP);
 		kgsl_pwrctrl_set_state(device, KGSL_STATE_NAP);
-		/* fallthrough */
+		fallthrough;
 	case KGSL_STATE_SLUMBER:
 	case KGSL_STATE_RESET:
 		break;
 	case KGSL_STATE_AWARE:
 		dev_warn(device->dev,
 			"transition AWARE -> NAP is not permitted\n");
-		/* fallthrough */
+		fallthrough;
 	default:
 		kgsl_pwrctrl_request_state(device, KGSL_STATE_NONE);
 		break;
@@ -2909,7 +2987,7 @@ _slumber(struct kgsl_device *device)
 			kgsl_pwrctrl_request_state(device, KGSL_STATE_NONE);
 			return -EBUSY;
 		}
-		/* fall through */
+		fallthrough;
 	case KGSL_STATE_NAP:
 		del_timer_sync(&device->idle_timer);
 		kgsl_pwrscale_midframe_timer_cancel(device);
@@ -2927,10 +3005,11 @@ _slumber(struct kgsl_device *device)
 		kgsl_pwrscale_sleep(device);
 		trace_gpu_frequency(0, 0);
 		kgsl_pwrctrl_set_state(device, KGSL_STATE_SLUMBER);
-		pm_qos_update_request(&device->pwrctrl.pm_qos_req_dma,
+		/* 6.1: pm_qos_update_request() -> cpu_latency_qos_update_request() */
+		cpu_latency_qos_update_request(&device->pwrctrl.pm_qos_req_dma,
 						PM_QOS_DEFAULT_VALUE);
 		if (device->pwrctrl.l2pc_cpus_mask)
-			pm_qos_update_request(
+			cpu_latency_qos_update_request(
 					&device->pwrctrl.l2pc_cpus_qos,
 					PM_QOS_DEFAULT_VALUE);
 		break;

@@ -8,6 +8,19 @@
 
 #include "adreno.h"
 
+/*
+ * 6.1: adreno.h supplies static-inline stubs for every entry point of this
+ * file when CONFIG_CORESIGHT_ADRENO is disabled, and the vendor Makefile only
+ * builds this object in the other case:
+ *	msm_adreno-$(CONFIG_CORESIGHT_ADRENO) += adreno_coresight.o
+ * Compiling the real implementations while the stubs are active therefore
+ * collides on every symbol ("redefinition of ..."). Honour the same condition
+ * here so the file is self-consistent in both configurations. Nothing outside
+ * this file references these symbols when the config is off: the
+ * ADRENO_CORESIGHT_ATTR() macro expands to __ATTR_NULL in that case.
+ */
+#ifdef CONFIG_CORESIGHT_ADRENO
+
 #define TO_ADRENO_CORESIGHT_ATTR(_attr) \
 	container_of(_attr, struct adreno_coresight_attr, attr)
 
@@ -424,12 +437,39 @@ int adreno_coresight_init(struct adreno_device *adreno_dev)
 
 	for_each_child_of_node(node, child) {
 		memset(&desc, 0, sizeof(desc));
-		desc.pdata = of_get_coresight_platform_data(&device->pdev->dev,
-				child);
-		if (IS_ERR(desc.pdata)) {
-			ret = PTR_ERR(desc.pdata);
+		/*
+		 * 6.1: of_get_coresight_platform_data() is gone. Vendor 4.19
+		 * exported it from drivers/hwtracing/coresight/of_coresight.c;
+		 * upstream made it static in coresight-platform.c and changed its
+		 * signature to fill a caller-provided pdata. The only public
+		 * replacement, coresight_get_platform_data(), derives the node
+		 * from dev->of_node, so it cannot describe the child node we are
+		 * registering here.
+		 *
+		 * These GPU sources are software sources with no CoreSight
+		 * graph ports, which is exactly
+		 * the early-return path of the 4.19 helper: it set nr_inport and
+		 * nr_outport to 0 and skipped endpoint parsing. A zeroed
+		 * descriptor is therefore equivalent. It must stay non-NULL
+		 * though: 6.1 coresight core dereferences csdev->pdata
+		 * unconditionally (e.g. coresight-core.c:1476).
+		 */
+		desc.pdata = devm_kzalloc(&device->pdev->dev,
+				sizeof(*desc.pdata), GFP_KERNEL);
+		if (!desc.pdata) {
+			ret = -ENOMEM;
 			goto err;
 		}
+		/*
+		 * 6.1: the coresight device name is taken from desc.name;
+		 * struct coresight_platform_data lost the "name" member that
+		 * 4.19 filled from the "coresight-name" DT property. Keep reading
+		 * the same property so adreno_coresight_identify() still matches
+		 * "coresight-gfx"/"coresight-gfx-cx" via dev_name(&csdev->dev).
+		 */
+		if (of_property_read_string(child, "coresight-name",
+				&desc.name))
+			desc.name = dev_name(&device->pdev->dev);
 		if (gpudev->coresight[i] == NULL) {
 			ret = -ENODEV;
 			goto err;
@@ -465,3 +505,5 @@ err:
 	of_node_put(node);
 	return ret;
 }
+
+#endif /* CONFIG_CORESIGHT_ADRENO */

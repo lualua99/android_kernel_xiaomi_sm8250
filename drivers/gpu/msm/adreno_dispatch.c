@@ -2859,9 +2859,12 @@ static const struct sysfs_ops dispatcher_sysfs_ops = {
 	.store = dispatcher_sysfs_store
 };
 
+/* 6.1: kobj_type.default_attrs was removed upstream, use default_groups */
+ATTRIBUTE_GROUPS(dispatcher);
+
 static struct kobj_type ktype_dispatcher = {
 	.sysfs_ops = &dispatcher_sysfs_ops,
-	.default_attrs = dispatcher_attrs,
+	.default_groups = dispatcher_groups,
 };
 
 /**
@@ -2929,9 +2932,16 @@ int adreno_dispatcher_idle(struct adreno_device *adreno_dev)
 	/*
 	 * Ensure that this function is not called when dispatcher
 	 * mutex is held and device is started
+	 *
+	 * 6.1: __mutex_owner() is gone.  struct mutex.owner is an atomic_long_t
+	 * carrying the owner pointer in the upper bits and the
+	 * WAITERS/HANDOFF/PICKUP flags in the low three (MUTEX_FLAGS, private to
+	 * kernel/locking/mutex.c), so decode it here - same semantics as the
+	 * vendor code, only without the helper.
 	 */
 	if (mutex_is_locked(&dispatcher->mutex) &&
-		(__mutex_owner(&dispatcher->mutex) == current))
+		((struct task_struct *)(atomic_long_read(&dispatcher->mutex.owner)
+			& ~0x7UL) == current))
 		return -EDEADLK;
 
 	adreno_get_gpu_halt(adreno_dev);

@@ -9,6 +9,13 @@
 #include <linux/msm_adreno_devfreq.h>
 #include "kgsl_pwrctrl.h"
 
+/*
+ * 6.1 has no DEVFREQ_NAME_LEN in <linux/devfreq.h> (it moved to the private
+ * drivers/devfreq/governor.h); keep the 4.19 value so kgsl still sizes its
+ * copy of the devfreq governor name the way the vendor driver did.
+ */
+#define DEVFREQ_NAME_LEN	16
+
 /* devfreq governor call window in usec */
 #define KGSL_GOVERNOR_CALL_INTERVAL 10000
 

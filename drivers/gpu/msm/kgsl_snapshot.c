@@ -112,7 +112,7 @@ static size_t snapshot_os(struct kgsl_device *device,
 			sizeof(header->version));
 
 	/* Get the Unix time for the timestamp */
-	header->seconds = get_seconds();
+	header->seconds = ktime_get_real_seconds();
 
 	/* Remember the power information */
 	header->power_flags = pwr->power_flags;
@@ -200,7 +200,7 @@ static size_t snapshot_os_no_ctxt(struct kgsl_device *device,
 			sizeof(header->version));
 
 	/* Get the Unix time for the timestamp */
-	header->seconds = get_seconds();
+	header->seconds = ktime_get_real_seconds();
 
 	/* Remember the power information */
 	header->power_flags = pwr->power_flags;
@@ -653,7 +653,7 @@ void kgsl_device_snapshot(struct kgsl_device *device,
 {
 	struct kgsl_snapshot_header *header = device->snapshot_memory.ptr;
 	struct kgsl_snapshot *snapshot;
-	struct timespec boot;
+	struct timespec64 boot;
 	phys_addr_t pa;
 
 	set_isdb_breakpoint_registers(device);
@@ -744,8 +744,9 @@ void kgsl_device_snapshot(struct kgsl_device *device,
 	 * the kernel log
 	 */
 
-	getboottime(&boot);
-	snapshot->timestamp = get_seconds() - boot.tv_sec;
+	/* 6.1: getboottime()/ktime_get_real_seconds() -> timespec64 helpers. */
+	ktime_get_boottime_ts64(&boot);
+	snapshot->timestamp = ktime_get_real_seconds() - boot.tv_sec;
 
 	/* Store the instance in the device until it gets dumped */
 	device->snapshot = snapshot;

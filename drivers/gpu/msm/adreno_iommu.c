@@ -13,6 +13,18 @@
 #include "adreno_pm4types.h"
 
 /*
+ * 6.1: adreno_iommu.h supplies static-inline stubs for the three entry points
+ * of this file when CONFIG_QCOM_KGSL_IOMMU is disabled, and the vendor
+ * Makefile only builds this object in the other case:
+ *	msm_adreno-$(CONFIG_QCOM_KGSL_IOMMU) += adreno_iommu.o
+ * Compiling the real implementations while the stubs are active therefore
+ * collides on every symbol ("redefinition of ..."). Honour the same condition
+ * here so the file is self-consistent in both configurations; every external
+ * caller (adreno.c, adreno_drawctxt.c) goes through the header stubs.
+ */
+#ifdef CONFIG_QCOM_KGSL_IOMMU
+
+/*
  * a3xx_wait_reg() - make CP poll on a register
  * @cmds:	Pointer to memory where commands are to be added
  * @addr:	Register address to poll for
@@ -474,3 +486,5 @@ int adreno_iommu_set_pt_ctx(struct adreno_ringbuffer *rb,
 	return result;
 
 }
+
+#endif /* CONFIG_QCOM_KGSL_IOMMU */

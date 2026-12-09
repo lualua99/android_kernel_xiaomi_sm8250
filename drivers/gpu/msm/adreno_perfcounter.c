@@ -912,6 +912,8 @@ static int adreno_perfcounter_enable(struct adreno_device *adreno_dev,
 		if (adreno_is_a540(adreno_dev))
 			if (countable == A5XX_RBBM_ALWAYS_COUNT)
 				return -EINVAL;
+		/* 6.1: explicit fallthrough (-Wimplicit-fallthrough=5) */
+		fallthrough;
 	default:
 		return _perfcounter_enable_default(adreno_dev, counters, group,
 				counter, countable);

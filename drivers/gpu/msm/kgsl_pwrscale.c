@@ -934,10 +934,16 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 	struct kgsl_pwrscale *pwrscale;
 	struct kgsl_pwrctrl *pwr;
 	struct devfreq *devfreq;
-	struct devfreq *bus_devfreq = NULL;
 	struct msm_adreno_extended_profile *gpu_profile;
 	struct devfreq_dev_profile *profile;
+#if 0
+	/*
+	 * 6.1: 厂商 devfreq governor（msm-adreno-tz / gpubw_mon）没有移植，
+	 * 这两条声明只被下面 #if 0 掉的 tz / bus 初始化用到。
+	 */
+	struct devfreq *bus_devfreq = NULL;
 	struct devfreq_msm_adreno_tz_data *data;
+#endif
 	int i, out = 0;
 	int ret;
 
@@ -977,6 +983,23 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 	if (profile->max_state == 1)
 		governor = "performance";
 
+	/*
+	 * 6.1: 厂商 governor msm-adreno-tz(DEVFREQ_GOV_QCOM_ADRENO_TZ) 与
+	 * gpubw_mon(DEVFREQ_GOV_QCOM_GPUBW_MON) 在 6.1 不存在（Kconfig 里的
+	 * select 已删除）。devfreq_add_device() 对未知 governor 会先
+	 * request_module("governor_<name>")，失败后返回 -ENODEV，会直接让
+	 * GPU probe 失败。这里不伪造 governor 实现，统一降级到 6.1 自带的
+	 * simple_ondemand。
+	 */
+	if (!strcmp(governor, "msm-adreno-tz") ||
+			!strcmp(governor, "gpubw_mon")) {
+		dev_warn(device->dev,
+			"6.1: governor %s not ported, falling back to %s\n",
+			governor, DEVFREQ_GOV_SIMPLE_ONDEMAND);
+		governor = DEVFREQ_GOV_SIMPLE_ONDEMAND;
+	}
+
+#if 0
 	/* initialize msm-adreno-tz governor specific data here */
 	data = gpu_profile->private_data;
 
@@ -990,6 +1013,7 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 		data->bin.ctxt_aware_busy_penalty =
 			pwrscale->ctxt_aware_busy_penalty;
 	}
+#endif
 
 	if (of_property_read_bool(device->pdev->dev.of_node,
 			"qcom,enable-midframe-timer")) {
@@ -1011,6 +1035,14 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 	 * independent modification to its voltage through
 	 * the bus bandwidth vote.
 	 */
+#if 0
+	/*
+	 * 6.1: 这段只是给 msm-adreno-tz / gpubw_mon 准备 bus 数据
+	 * (data->bus.*)，两个 governor 都没移植；加上 msm-bus shim 没有
+	 * pdata（kgsl_pwrctrl_init() 里 bus_scale_table == NULL，pwr->bus_ib
+	 * 恒为 NULL），这里既没有消费者也会解引用 NULL。保留原样停用，
+	 * governor 移植回来后再打开。
+	 */
 	if (pwr->bus_control) {
 		out = 0;
 		while (pwr->bus_ib[out] && out <= pwr->pwrlevels[0].bus_max) {
@@ -1027,6 +1059,7 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 			data->bus.floating = false;
 	} else
 		data->bus.num = 0;
+#endif
 
 	pwrscale->devfreq_wq = create_freezable_workqueue("kgsl_devfreq_wq");
 	if (!pwrscale->devfreq_wq) {
@@ -1035,8 +1068,18 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 		return -ENOMEM;
 	}
 
+	/*
+	 * 6.1: msm-adreno-tz 不在了，simple_ondemand 的 data 是
+	 * struct devfreq_simple_ondemand_data，而 pwrscale->gpu_profile.
+	 * private_data 指向 struct devfreq_msm_adreno_tz_data。把后者当
+	 * simple_ondemand_data 传进去，upthreshold/downdifferential 会读到
+	 * notifier_block 指针的低 32 位；6.1 的 simple_ondemand 只在
+	 * upthreshold > 100 || < downdifferential 时返回 -EINVAL（不像后来的
+	 * 版本会回落到默认值），于是 update_devfreq() 每次都失败、频率永不变化。
+	 * 因此这里传 NULL，让 simple_ondemand 用自带默认值(90/5)。
+	 */
 	devfreq = devfreq_add_device(dev, &pwrscale->gpu_profile.profile,
-			governor, pwrscale->gpu_profile.private_data);
+			governor, NULL);
 	if (IS_ERR(devfreq)) {
 		device->pwrscale.enabled = false;
 		return PTR_ERR(devfreq);
@@ -1049,6 +1092,13 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 		pwrscale->cooling_dev = NULL;
 
 	pwrscale->gpu_profile.bus_devfreq = NULL;
+	/*
+	 * 6.1: bus devfreq 用厂商 governor "gpubw_mon"，6.1 不存在，注册必然
+	 * 返回 -ENODEV；而且没有 msm-bus pdata 时 data->bus.num 恒为 0。
+	 * 保留名字与注册流程以便以后接回来，先整体停用（bus_devfreq 保持 NULL，
+	 * 所有使用点都判空）。
+	 */
+#if 0
 	if (data->bus.num) {
 		pwrscale->bus_profile.profile.max_state
 					= pwr->num_pwrlevels - 1;
@@ -1077,6 +1127,7 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 		else
 			pwrscale->gpu_profile.bus_devfreq = bus_devfreq;
 	}
+#endif
 
 	ret = sysfs_create_link(&device->dev->kobj,
 			&devfreq->dev.kobj, "devfreq");

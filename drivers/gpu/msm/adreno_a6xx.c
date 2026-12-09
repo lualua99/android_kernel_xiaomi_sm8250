@@ -4,6 +4,7 @@
  */
 
 #include <linux/firmware.h>
+#include <linux/libfdt.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
 #include <soc/qcom/subsystem_restart.h>
@@ -150,6 +151,63 @@ static void _update_always_on_regs(struct adreno_device *adreno_dev)
 		A6XX_CP_ALWAYS_ON_COUNTER_HI;
 }
 
+/*
+ * 6.1: of_fdt_get_ddrtype() / of_fdt_get_ddrhbb() were vendor-private helpers
+ * exported by drivers/of/fdt.c and have no upstream equivalent, so they are
+ * reimplemented here as file-static helpers on top of the in-kernel libfdt +
+ * initial_boot_params, exactly like the vendor ones (read the DDR properties
+ * the bootloader left on /memory, -ENOENT when absent).
+ *
+ * Deliberately static: kgsl.c needs the very same lookups and is expected to
+ * provide the shared symbol, so nothing global is added from this file.
+ *
+ * 6.1 note: of_get_flat_dt_subnode_by_name()/of_get_flat_dt_prop() cannot be
+ * used instead - both are marked __init and this runs from a6xx_init().
+ *
+ * Caveat for the built-in-DT port (arch/arm64/kernel/alioth_dtb.c): only
+ * /memory:reg and :device_type are carried over from the bootloader tree, so
+ * ddr_device_type / ddr_device_hbb_chN_rankM are not visible here and both
+ * helpers return -ENOENT.  The callers then keep the GPU DT value of
+ * qcom,highest-bank-bit (13 when the property is absent, clamped to 13..16
+ * otherwise) - i.e. DDR type detection is missing and the timings use the
+ * default; no bank-bit value is guessed.
+ */
+static int a6xx_fdt_ddr_u32(const char *name)
+{
+	const fdt32_t *prop;
+	int memory, len;
+
+	/* the vendor helper dereferenced initial_boot_params unconditionally */
+	if (!initial_boot_params)
+		return -ENOENT;
+
+	memory = fdt_path_offset(initial_boot_params, "/memory");
+	if (memory > 0)
+		prop = fdt_getprop(initial_boot_params, memory, name, &len);
+	else
+		prop = NULL;
+
+	if (!prop || len != sizeof(u32))
+		return -ENOENT;
+
+	return fdt32_to_cpu(*prop);
+}
+
+static int a6xx_fdt_get_ddrtype(void)
+{
+	return a6xx_fdt_ddr_u32("ddr_device_type");
+}
+
+static int a6xx_fdt_get_ddrhbb(int channel, int rank)
+{
+	char pname[sizeof("ddr_device_hbb_ch0_rank0")];
+
+	snprintf(pname, sizeof(pname), "ddr_device_hbb_ch%d_rank%d",
+		 channel, rank);
+
+	return a6xx_fdt_ddr_u32(pname);
+}
+
 static void a6xx_init(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
@@ -166,17 +224,17 @@ static void a6xx_init(struct adreno_device *adreno_dev)
 				13, 16);
 
 	/* LP DDR4 highest bank bit is different and needs to be overridden */
-	if (adreno_is_a650(adreno_dev) && of_fdt_get_ddrtype() == 0x7)
+	if (adreno_is_a650(adreno_dev) && a6xx_fdt_get_ddrtype() == 0x7)
 		adreno_dev->highest_bank_bit = 15;
 	else if ((adreno_is_a610(adreno_dev) || adreno_is_a702(adreno_dev))
-			&& of_fdt_get_ddrtype() == 0x5) {
+			&& a6xx_fdt_get_ddrtype() == 0x5) {
 		/*
 		 * LPDDR3 has multiple different highest bank bit value
 		 * based on different DDR density. Query this value from
 		 * FDT, in case FDT returns error fallback to value in GPU
 		 * DT node.
 		 */
-		int hbb = of_fdt_get_ddrhbb(0, 0);
+		int hbb = a6xx_fdt_get_ddrhbb(0, 0);
 
 		if (hbb > 0)
 			adreno_dev->highest_bank_bit = hbb;
@@ -670,6 +728,21 @@ static int a6xx_zap_load(struct adreno_device *adreno_dev)
 		if (IS_ERR_OR_NULL(zap)) {
 			ret = (zap == NULL) ? -ENODEV : PTR_ERR(zap);
 			zap = NULL;
+			/*
+			 * alioth 6.1: the vendor PIL stack (subsystem_restart) is
+			 * not ported, so subsystem_get() reports -ENODEV for every
+			 * request.  Keep going without the zap shader instead of
+			 * failing GPU start: adreno_set_unsecured_mode() then takes
+			 * the RBBM_SECVID_TRUST_CONTROL = 0 path, the same fallback
+			 * the vendor driver uses when no zap name is configured.
+			 *
+			 * TODO: load the zap shader through qcom_scm PAS (upstream
+			 * adreno route) once qcom_scm is usable on this tree.
+			 * Risk: if TZ write-protects TRUST_CONTROL the CP stays
+			 * secure and the first ringbuffer submit faults.
+			 */
+			if (ret == -ENODEV)
+				ret = 0;
 		} else
 			adreno_dev->zap_loaded = 1;
 	}

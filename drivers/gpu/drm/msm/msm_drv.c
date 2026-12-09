@@ -1220,7 +1220,11 @@ static const struct of_device_id msm_gpu_match[] = {
 	{ .compatible = "qcom,adreno" },
 	{ .compatible = "qcom,adreno-3xx" },
 	{ .compatible = "amd,imageon" },
-	{ .compatible = "qcom,kgsl-3d0" },
+	/*
+	 * alioth: no "qcom,kgsl-3d0" here.  That node belongs to the vendor kgsl
+	 * driver (a plain platform driver, not a DRM component), so adding it to
+	 * the component match would make msm_drm wait forever and kill display.
+	 */
 	{ },
 };
 

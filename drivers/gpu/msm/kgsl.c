@@ -17,6 +17,7 @@
 #include <linux/msm-bus.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
+#include <linux/libfdt.h>
 #include <linux/pm_runtime.h>
 #include <linux/security.h>
 #include <linux/sort.h>
@@ -1404,6 +1405,31 @@ static inline void kgsl_mem_entry_unset_pend(struct kgsl_mem_entry *entry)
 	spin_unlock(&entry->priv->mem_lock);
 }
 
+/**
+ * kgsl_get_ddr_type - Return the DDR type (4/5/...) of the current device
+ *
+ * 6.1: of_fdt_get_ddrtype() 是 4.19 厂商 drivers/of/fdt.c 的私有函数，上游
+ * 6.1 没有。这里把 4.19 的实现原样搬成 kgsl 本地 helper（同样从
+ * initial_boot_params 的 /memory:ddr_device_type 读取），行为与 4.19 一致：
+ * 属性缺失或长度不对时返回 -ENOENT，调用方退回默认属性/默认时序。
+ * 只读，所以用 fdt_getprop() 而不是 4.19 的 fdt_getprop_w()。
+ */
+static int kgsl_get_ddr_type(void)
+{
+	int memory, len;
+	const fdt32_t *prop = NULL;
+
+	memory = fdt_path_offset(initial_boot_params, "/memory");
+	if (memory > 0)
+		prop = fdt_getprop(initial_boot_params, memory,
+				"ddr_device_type", &len);
+
+	if (!prop || len != sizeof(u32))
+		return -ENOENT;
+
+	return fdt32_to_cpu(*prop);
+}
+
 struct msm_bus_scale_pdata *kgsl_get_bus_scale_table(struct kgsl_device *device)
 {
 	struct device_node *child = NULL, *parent;
@@ -1412,7 +1438,7 @@ struct msm_bus_scale_pdata *kgsl_get_bus_scale_table(struct kgsl_device *device)
 	parent = device->pdev->dev.of_node;
 
 	snprintf(str, sizeof(str), "qcom,gpu-bus-table-ddr%d",
-		of_fdt_get_ddrtype());
+		kgsl_get_ddr_type());
 
 	child = of_find_compatible_node(parent, NULL, str);
 
@@ -1422,8 +1448,13 @@ struct msm_bus_scale_pdata *kgsl_get_bus_scale_table(struct kgsl_device *device)
 			"qcom,gpu-bus-table");
 
 	if (child) {
+		/*
+		 * 6.1: msm-bus 由 include/linux/msm-bus.h 的 alioth bring-up
+		 * shim 提供，签名从 4.19 的 (pdev, of_node) 变成 (np, name)，
+		 * 且恒返回 NULL（不投票）。这里按新签名传 bus table 节点名。
+		 */
 		struct msm_bus_scale_pdata *data = msm_bus_pdata_from_node(
-					device->pdev, child);
+					child, str);
 		of_node_put(child);
 		return data;
 	}
@@ -4688,7 +4719,8 @@ kgsl_mmap_memstore(struct kgsl_device *device, struct vm_area_struct *vma)
 	if (vma->vm_flags & VM_WRITE)
 		return -EPERM;
 
-	vma->vm_flags &= ~VM_MAYWRITE;
+	/* 6.1: vm_flags 是 const，只能经 vm_flags_clear() 修改 */
+	vm_flags_clear(vma, VM_MAYWRITE);
 
 	if (memdesc->size  !=  vma_size) {
 		dev_err(device->dev,
@@ -5111,7 +5143,8 @@ static int kgsl_mmap(struct file *file, struct vm_area_struct *vma)
 	if (ret)
 		return ret;
 
-	vma->vm_flags |= entry->memdesc.ops->vmflags;
+	/* 6.1: vm_flags 是 const，只能经 vm_flags_set() 修改 */
+	vm_flags_set(vma, entry->memdesc.ops->vmflags);
 
 	vma->vm_private_data = entry;
 
@@ -5246,7 +5279,12 @@ static void _unregister_device(struct kgsl_device *device)
 
 static int _register_device(struct kgsl_device *device)
 {
-	static u64 dma_mask = DMA_BIT_MASK(64);
+	/*
+	 * 6.1: clang 对 DMA_BIT_MASK(64) 里的死分支 "1ULL << 64" 报
+	 * -Wshift-count-overflow（4.19 用 gcc 编没暴露）。DMA_BIT_MASK(64) 展开
+	 * 就是 64 位全 1，这里直接写等价值，dma_mask 的取值与 4.19 相同。
+	 */
+	static u64 dma_mask = ~0ULL;
 	int minor, ret;
 	dev_t dev;
 
@@ -5283,7 +5321,12 @@ static int _register_device(struct kgsl_device *device)
 	}
 
 	device->dev->dma_mask = &dma_mask;
-	arch_setup_dma_ops(device->dev, 0, 0, NULL, false);
+	/*
+	 * 6.1: arch_setup_dma_ops() 已被上游删除，DMA ops 由
+	 * of_dma_configure()（platform bus 在 of_device_add/of_dma_configure 阶段
+	 * 自动调用）设置，这里不再需要手工补齐。原先传的 (0, 0, NULL, false)
+	 * 只是给非 DT 设备兜底，本驱动 probe 时 of_node 一定存在。
+	 */
 
 	dev_set_drvdata(&device->pdev->dev, device);
 	return 0;
@@ -5311,9 +5354,9 @@ int kgsl_of_property_read_ddrtype(struct device_node *node, const char *base,
 		u32 *ptr)
 {
 	char str[32];
-	int ddr = of_fdt_get_ddrtype();
+	int ddr = kgsl_get_ddr_type();
 
-	/* of_fdt_get_ddrtype returns error if the DDR type isn't determined */
+	/* kgsl_get_ddr_type returns error if the DDR type isn't determined */
 	if (ddr >= 0) {
 		int ret;
 
@@ -5336,7 +5379,6 @@ int kgsl_of_property_read_ddrtype(struct device_node *node, const char *base,
 int kgsl_device_platform_probe(struct kgsl_device *device)
 {
 	int status = -EINVAL;
-	int cpu;
 
 	status = _register_device(device);
 	if (status)
@@ -5403,7 +5445,14 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	device->dev->dma_parms =
 		kzalloc(sizeof(*device->dev->dma_parms), GFP_KERNEL);
 
-	dma_set_max_seg_size(device->dev, KGSL_DMA_BIT_MASK);
+	/*
+	 * 6.1: KGSL_DMA_BIT_MASK 展开成 "((32) == 64) ? ~0ULL : ((1ULL<<32)-1)"，
+	 * 整个表达式的类型是 unsigned long long（取值 0xffffffff 本身装得下
+	 * unsigned int），clang-14 对这条 u64 -> unsigned int 的隐式转换报
+	 * -Wconstant-conversion（4.19 用 gcc 编没暴露）。显式 cast 消除告警，
+	 * max_seg_size 的取值不变，仍是 0xffffffff。
+	 */
+	dma_set_max_seg_size(device->dev, (unsigned int)KGSL_DMA_BIT_MASK);
 
 	/* Initialize the memory pools */
 	kgsl_init_page_pools(device);
@@ -5416,36 +5465,24 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	spin_lock_init(&device->timelines_lock);
 
 	/*
-	 * The default request type PM_QOS_REQ_ALL_CORES is
-	 * applicable to all CPU cores that are online and
-	 * would have a power impact when there are more
-	 * number of CPUs. PM_QOS_REQ_AFFINE_IRQ request
-	 * type shall update/apply the vote only to that CPU to
-	 * which IRQ's affinity is set to.
+	 * 6.1: 上游把 PM QoS 收敛成 cpu_latency_qos_*，并删掉了 4.19 厂商那套
+	 * "把一个 latency 请求只绑定到某个 CPU 核 / 某个 IRQ" 的能力
+	 * （PM_QOS_REQ_AFFINE_IRQ / PM_QOS_REQ_AFFINE_CORES 以及
+	 * struct pm_qos_request 里的 type/irq/cpus_affine 成员都没有了）。
+	 * 因此这里只保留 latency 投票本身，投票语义降级为
+	 * "对所有在线 CPU 生效"：影响的是功耗优化
+	 * （4.19 只在 GPU IRQ 的那个核上压 latency），不影响 GPU 功能/正确性。
 	 */
-#ifdef CONFIG_SMP
-
-	device->pwrctrl.pm_qos_req_dma.type = PM_QOS_REQ_AFFINE_IRQ;
-	device->pwrctrl.pm_qos_req_dma.irq = device->pwrctrl.interrupt_num;
-
-#endif
-	pm_qos_add_request(&device->pwrctrl.pm_qos_req_dma,
-				PM_QOS_CPU_DMA_LATENCY,
+	cpu_latency_qos_add_request(&device->pwrctrl.pm_qos_req_dma,
 				PM_QOS_DEFAULT_VALUE);
 
 	if (device->pwrctrl.l2pc_cpus_mask) {
-		struct pm_qos_request *qos = &device->pwrctrl.l2pc_cpus_qos;
-
-		qos->type = PM_QOS_REQ_AFFINE_CORES;
-
-		cpumask_empty(&qos->cpus_affine);
-		for_each_possible_cpu(cpu) {
-			if ((1 << cpu) & device->pwrctrl.l2pc_cpus_mask)
-				cpumask_set_cpu(cpu, &qos->cpus_affine);
-		}
-
-		pm_qos_add_request(&device->pwrctrl.l2pc_cpus_qos,
-				PM_QOS_CPU_DMA_LATENCY,
+		/*
+		 * 6.1: 同上，l2pc_cpus_qos 原本用 PM_QOS_REQ_AFFINE_CORES 只对
+		 * l2pc_cpus_mask 里的核投票，6.1 无法表达，降级为全局 CPU
+		 * latency 投票（同样只影响 L2PC 功耗优化）。
+		 */
+		cpu_latency_qos_add_request(&device->pwrctrl.l2pc_cpus_qos,
 				PM_QOS_DEFAULT_VALUE);
 	}
 
@@ -5484,9 +5521,10 @@ void kgsl_device_platform_remove(struct kgsl_device *device)
 
 	kgsl_pwrctrl_uninit_sysfs(device);
 
-	pm_qos_remove_request(&device->pwrctrl.pm_qos_req_dma);
+	/* 6.1: pm_qos_remove_request -> cpu_latency_qos_remove_request */
+	cpu_latency_qos_remove_request(&device->pwrctrl.pm_qos_req_dma);
 	if (device->pwrctrl.l2pc_cpus_mask)
-		pm_qos_remove_request(&device->pwrctrl.l2pc_cpus_qos);
+		cpu_latency_qos_remove_request(&device->pwrctrl.l2pc_cpus_qos);
 
 	idr_destroy(&device->context_idr);
 	idr_destroy(&device->timelines);

@@ -4,6 +4,13 @@
  */
 
 #include <linux/delay.h>
+/*
+ * 6.1: this file uses struct tasklet_struct / irqreturn_t / IRQ_HANDLED and
+ * tasklet_hi_schedule() directly; 4.19 got them through an implicit include
+ * chain that no longer exists.  kgsl_hfi.h imports <linux/interrupt.h> too,
+ * but it is owned by another change, so do not depend on it silently.
+ */
+#include <linux/interrupt.h>
 
 #include "adreno.h"
 #include "adreno_a6xx.h"
@@ -861,6 +868,13 @@ irqreturn_t hfi_irq_handler(int irq, void *data)
 	adreno_write_gmureg(ADRENO_DEVICE(device),
 			ADRENO_REG_GMU_GMU2HOST_INTR_CLR, HFI_IRQ_MASK);
 
+	/*
+	 * 6.1: kept on purpose instead of the tasklet_schedule()
+	 * downgrade - tasklet_hi_schedule() is NOT removed in 6.1.193
+	 * (include/linux/interrupt.h:739, __tasklet_hi_schedule() in
+	 * kernel/softirq.c:835), so HFI debug-queue processing keeps the
+	 * vendor HI_SOFTIRQ priority and the wakeup ordering is unchanged.
+	 */
 	if (status & HFI_IRQ_DBGQ_MASK)
 		tasklet_hi_schedule(&hfi->tasklet);
 	if (status & HFI_IRQ_CM3_FAULT_MASK)

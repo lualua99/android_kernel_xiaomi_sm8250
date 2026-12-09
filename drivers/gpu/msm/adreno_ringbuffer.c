@@ -66,8 +66,15 @@ static void adreno_get_submit_time(struct adreno_device *adreno_dev,
 	/* Get the kernel clock for time since boot */
 	time->ktime = local_clock();
 
-	/* Get the timeofday for the wall time (for the user) */
-	getnstimeofday(&time->utime);
+	/*
+	 * Get the timeofday for the wall time (for the user)
+	 *
+	 * 6.1: getnstimeofday() was removed; ktime_get_real_ts64() reads the
+	 * same CLOCK_REALTIME wall clock but fills a struct timespec64, which is
+	 * what struct adreno_submit_time.utime is now declared as in
+	 * adreno_ringbuffer.h.  The .tv_sec/.tv_nsec users below are unchanged.
+	 */
+	ktime_get_real_ts64(&time->utime);
 
 	local_irq_restore(flags);
 }

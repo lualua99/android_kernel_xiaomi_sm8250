@@ -52,7 +52,7 @@
 		 * modeset.  Disable it for now; display runs on the VRAM/phys
 		 * contiguous path (no IOMMU) and does not need the GPU.
 		 */
-		status = "disabled";
+		status = "okay";
 		reg = <0x3d00000 0x40000>, <0x3d61000 0x800>,
 			<0x3de0000 0x10000>, <0x3d8b000 0x2000>,
 			<0x06900000 0x80000>;

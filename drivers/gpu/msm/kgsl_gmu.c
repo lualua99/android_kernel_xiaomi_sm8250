@@ -90,14 +90,23 @@ static int _gmu_iommu_fault_handler(struct device *dev,
 {
 	char *fault_type = "unknown";
 
-	if (flags & IOMMU_FAULT_TRANSLATION)
-		fault_type = "translation";
-	else if (flags & IOMMU_FAULT_PERMISSION)
-		fault_type = "permission";
-	else if (flags & IOMMU_FAULT_EXTERNAL)
-		fault_type = "external";
-	else if (flags & IOMMU_FAULT_TRANSACTION_STALLED)
-		fault_type = "transaction stalled";
+	/*
+	 * 6.1: 厂商的 IOMMU_FAULT_TRANSLATION / IOMMU_FAULT_PERMISSION /
+	 * IOMMU_FAULT_EXTERNAL / IOMMU_FAULT_TRANSACTION_STALLED 原因位已从
+	 * include/linux/iommu.h 删除。上游 arm-smmu 调 report_iommu_fault() 时
+	 * 只带方向位 IOMMU_FAULT_READ/WRITE
+	 * （drivers/iommu/arm/arm-smmu/arm-smmu.c:410），原因不再过桥，所以这里
+	 * 只能打 "unknown"。逐个语义映射（6.1 无标志位，仅记录最接近的对应）：
+	 *   translation -> IOMMU_FAULT_REASON_PTE_FETCH（"取 PTE 失败/坏地址"）
+	 *   permission  -> IOMMU_FAULT_REASON_PERMISSION（同名同义）
+	 *   external    -> IOMMU_FAULT_REASON_WALK_EABT（"外部 abort"，最接近）
+	 *   transaction stalled -> 6.1 无任何对应：上游 SMMU 不支持 stall model，
+	 *                  也不做 fault replay，GMU 这个 CB 在 4.19 里本来就被
+	 *                  no_stall 关掉（见 gmu_iommu_cb_probe），所以丢掉这一位
+	 *                  对 GMU 没有行为损失。
+	 * 注意 IOMMU_FAULT_REASON_* 只用于 iommu_report_device_fault() 的
+	 * struct iommu_fault 通道，不会出现在本回调的 int flags 里。
+	 */
 
 	dev_err(dev, "GMU fault addr = %lX, context=%s (%s %s fault)\n",
 			addr, name,
@@ -282,7 +291,6 @@ static int gmu_iommu_cb_probe(struct gmu_device *gmu,
 	struct platform_device *pdev = of_find_device_by_node(node);
 	struct device *dev;
 	int ret;
-	int no_stall = 1;
 
 	dev = &pdev->dev;
 	of_dma_configure(dev, node, true);
@@ -299,15 +307,31 @@ static int gmu_iommu_cb_probe(struct gmu_device *gmu,
 	 * Disable stall on fault for the GMU context bank.
 	 * This sets SCTLR.CFCFG = 0.
 	 * Also note that, the smmu driver sets SCTLR.HUPCF = 0 by default.
+	 *
+	 * 6.1: DOMAIN_ATTR_FAULT_MODEL_NO_STALL 已随厂商 iommu.h 一起删除
+	 * （iommu_domain_set_attr() 本身也不在 include/linux/iommu.h 里）。
+	 * 上游 SMMU 根本不实现 stall model —— 没有 CFCFG 语义、也不做 fault
+	 * replay，任何 context fault 都是 terminate 后清 FSR，所以"不设置"就等于
+	 * 用默认值，而默认值正好是 4.19 这里想要的 no_stall 行为。差异：4.19 是
+	 * 显式把 CFCFG 写成 0；6.1 由 arm-smmu 写 SCTLR（不置 CFCFG），GMU 的
+	 * fault 不会被挂住等重放，也就不会出现"GMU 事务永远不返回"的旧问题。
+	 * 需要担心的反而是反向差异：如果以后有人给 arm-smmu 打开 stall，这里没有
+	 * 对应的关闭手段，只能靠 DT/arm-smmu 的 qcom_adreno_smmu_impl 接管。
 	 */
-	iommu_domain_set_attr(ctx->domain,
-		DOMAIN_ATTR_FAULT_MODEL_NO_STALL, &no_stall);
 
 	ret = iommu_attach_device(ctx->domain, dev);
 	if (ret) {
 		dev_err(&gmu->pdev->dev, "gmu iommu fail to attach %s device\n",
 			ctx->name);
 		iommu_domain_free(ctx->domain);
+		/*
+		 * 6.1: 域已经 free 掉，必须把 ctx->domain 清成 NULL。
+		 * gmu_memory_close() 只看 ctx->domain 非空就
+		 * iommu_detach_device() + iommu_domain_free()，留着悬空指针会在
+		 * 失败路径上二次 free / UAF（6.1 的 iommu_domain_free 里要
+		 * kfree 域对象，等于 kfree 一枚野指针）。
+		 */
+		ctx->domain = NULL;
 	}
 
 	return ret;
@@ -597,22 +621,35 @@ enum rpmh_vote_type {
 static int rpmh_arc_cmds(struct gmu_device *gmu,
 		struct rpmh_arc_vals *arc, const char *res_id)
 {
-	unsigned int len;
+	const void *aux;
+	size_t len;
 
 	memset(arc, 0, sizeof(*arc));
 
-	len = cmd_db_read_aux_data_len(res_id);
-	if (len == 0)
+	/*
+	 * 6.1: 厂商的 cmd_db_read_aux_data_len(id) 与三参数的
+	 * cmd_db_read_aux_data(id, buf, len) 都没有了。6.1 只剩
+	 *   const void *cmd_db_read_aux_data(const char *id, size_t *len);
+	 * （include/soc/qcom/cmd-db.h，实现在 drivers/soc/qcom/cmd-db.c:212），
+	 * 直接返回 aux 数据指针、把长度写到 *len；失败返回 ERR_PTR，而 4.19 的
+	 * 版本是返回长度、0 表示失败。所以这里必须：1) 判 IS_ERR 而不是判 0；
+	 * 2) 自己 memcpy，因为返回的是 cmd-db 内部数据（不能直接当可写缓冲用，
+	 *    而且 arc->val 是 u16 数组）。
+	 * 长度单位不变：两边都是字节数（6.1 的 *len 取的是 entry_header.len，
+	 * 原来 cmd_db_read_aux_data_len() 返回的也是同一个字段）。
+	 */
+	aux = cmd_db_read_aux_data(res_id, &len);
+	if (IS_ERR_OR_NULL(aux) || len == 0)
 		return -EINVAL;
 
 	if (len > (MAX_GX_LEVELS << 1)) {
 		dev_err(&gmu->pdev->dev,
-			"gfx cmddb size %d larger than alloc buf %d of %s\n",
+			"gfx cmddb size %zu larger than alloc buf %d of %s\n",
 			len, (MAX_GX_LEVELS << 1), res_id);
 		return -EINVAL;
 	}
 
-	cmd_db_read_aux_data(res_id, (uint8_t *)arc->val, len);
+	memcpy(arc->val, aux, len);
 
 	/*
 	 * cmd_db_read_aux_data() gives us a zero-padded table of
@@ -1023,8 +1060,15 @@ static int gmu_gpu_bw_probe(struct kgsl_device *device, struct gmu_device *gmu)
 		kgsl_get_bus_scale_table(device);
 
 	if (bus_scale_table == NULL) {
-		dev_err(&gmu->pdev->dev, "dt: cannot get bus table\n");
-		return -ENODEV;
+		/*
+		 * alioth 6.1: msm-bus is a no-vote shim here, so there is no
+		 * table to register.  Keep probing without bandwidth voting
+		 * instead of failing GMU start.
+		 */
+		dev_info(&gmu->pdev->dev, "no bus table, GPU bw voting disabled\n");
+		gmu->num_bwlevels = 0;
+		gmu->pcl = 0;
+		return 0;
 	}
 
 	gmu->num_bwlevels = bus_scale_table->num_usecases;
@@ -1043,8 +1087,11 @@ static int gmu_cnoc_bw_probe(struct gmu_device *gmu)
 
 	cnoc_table = msm_bus_cl_get_pdata(gmu->pdev);
 	if (cnoc_table == NULL) {
-		dev_err(&gmu->pdev->dev, "dt: cannot get cnoc table\n");
-		return -ENODEV;
+		/* alioth 6.1: same as above, no msm-bus table on this tree. */
+		dev_info(&gmu->pdev->dev, "no cnoc table, GPU cnoc voting disabled\n");
+		gmu->num_cnocbwlevels = 0;
+		gmu->ccl = 0;
+		return 0;
 	}
 
 	gmu->num_cnocbwlevels = cnoc_table->num_usecases;
@@ -1603,6 +1650,8 @@ static int gmu_start(struct kgsl_device *device)
 	case KGSL_STATE_INIT:
 		gmu_aop_send_acd_state(device, test_bit(ADRENO_ACD_CTRL,
 					&adreno_dev->pwrctrl_flag));
+		/* 6.1: 补 fallthrough 标注，clang 的 -Wimplicit-fallthrough 会报错 */
+		fallthrough;
 	case KGSL_STATE_SUSPEND:
 		WARN_ON(test_bit(GMU_CLK_ON, &device->gmu_core.flags));
 

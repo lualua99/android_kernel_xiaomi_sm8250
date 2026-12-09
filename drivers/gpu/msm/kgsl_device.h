@@ -6,12 +6,22 @@
 #ifndef __KGSL_DEVICE_H
 #define __KGSL_DEVICE_H
 
+#include <linux/interrupt.h>	/* irqreturn_t (4.19 got it indirectly) */
 #include <linux/sched/mm.h>
 #include <linux/sched/task.h>
 
 #include "kgsl.h"
 #include "kgsl_drawobj.h"
 #include "kgsl_mmu.h"
+
+/*
+ * 6.1 has no MM_UNRECLAIMABLE: the vendor 4.19 kernel added a 5th counter
+ * ("Unreclaimable pages, e.g. shared with HW") to enum mm_counter, but 6.1's
+ * mm->rss_stat has exactly NR_MM_COUNTERS (4) slots, so a 5th index would
+ * run off the end of the array.  Book kgsl memory as shared pages instead --
+ * the closest upstream slot, since GPU/dma-buf memory is shmem-like.
+ */
+#define MM_UNRECLAIMABLE	MM_SHMEMPAGES
 
 #define KGSL_IOCTL_FUNC(_cmd, _func) \
 	[_IOC_NR((_cmd))] = \

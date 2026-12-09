@@ -428,6 +428,8 @@ static int rgmu_start(struct kgsl_device *device)
 		ret = rgmu_suspend(device);
 		if (ret)
 			goto error_rgmu;
+		/* 6.1: explicit fallthrough (-Wimplicit-fallthrough=5) */
+		fallthrough;
 	case KGSL_STATE_INIT:
 	case KGSL_STATE_SUSPEND:
 	case KGSL_STATE_SLUMBER:

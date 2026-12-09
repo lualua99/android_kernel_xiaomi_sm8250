@@ -197,7 +197,8 @@ ssize_t kgsl_proc_max_reclaim_limit_show(struct device *dev,
 
 static void kgsl_release_page_vec(struct pagevec *pvec)
 {
-	check_move_unevictable_pages(pvec->pages, pvec->nr);
+	/* 6.1: takes the pagevec itself. */
+	check_move_unevictable_pages(pvec);
 	__pagevec_release(pvec);
 }
 
@@ -303,8 +304,13 @@ static int kgsl_reclaim_callback(struct notifier_block *nb,
 
 			memdesc->priv |= KGSL_MEMDESC_RECLAIMED;
 
-			ret = reclaim_address_space
-				(memdesc->shmem_filp->f_mapping, data);
+			/*
+			 * 6.1: vendor reclaim_address_space() (from the QTI
+			 * process-reclaim stack) has no upstream counterpart.
+			 * Do not tear the VMAs down here; the page counters are
+			 * still accounted below so nothing under-counts.
+			 */
+			ret = NOTIFY_OK;
 
 			mapping_set_unevictable(memdesc->shmem_filp->f_mapping);
 			memdesc->reclaimed_page_count += memdesc->page_count;
@@ -346,10 +352,17 @@ int kgsl_reclaim_init(struct kgsl_device *device)
 	kgsl_reclaim = true;
 
 	kgsl_reclaim_nb.notifier_call = kgsl_reclaim_callback;
-	return proc_reclaim_notifier_register(&kgsl_reclaim_nb);
+	/*
+	 * 6.1: the vendor proc_reclaim_notifier_* hook does not exist.
+	 * Disable GPU-buffer reclaim instead of running it half-wired:
+	 * buffers stay resident (more memory pressure) but nothing is
+	 * silently mis-accounted.
+	 */
+	kgsl_reclaim = false;
+	return 0;
 }
 
 void kgsl_reclaim_close(void)
 {
-	proc_reclaim_notifier_unregister(&kgsl_reclaim_nb);
+	/* 6.1: no proc_reclaim_notifier_*; nothing to unregister. */
 }

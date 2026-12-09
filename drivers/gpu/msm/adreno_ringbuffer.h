@@ -5,6 +5,8 @@
 #ifndef __ADRENO_RINGBUFFER_H
 #define __ADRENO_RINGBUFFER_H
 
+#include <linux/time64.h>	/* struct timespec64 */
+
 /* Given a ringbuffer, return the adreno device that owns it */
 
 #define _RB_OFFSET(_id) (offsetof(struct adreno_device, ringbuffers) + \
@@ -36,7 +38,7 @@ struct kgsl_device_private;
 struct adreno_submit_time {
 	uint64_t ticks;
 	u64 ktime;
-	struct timespec utime;
+	struct timespec64 utime;
 	struct kgsl_drawobj *drawobj;
 };
 

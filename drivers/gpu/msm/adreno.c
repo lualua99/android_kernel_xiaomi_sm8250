@@ -29,6 +29,17 @@
 /* Include the master list of GPU cores that are supported */
 #include "adreno-gpulist.h"
 
+/*
+ * 6.1: CONFIG_QCOM_ADRENO_DEFAULT_GOVERNOR is declared in the kgsl Kconfig
+ * only "depends on QCOM_KGSL", so when the driver is configured off (the
+ * scaffold state of this port) the symbol does not exist at all and the
+ * pwrscale init below would not compile.  Fall back to the Kconfig default
+ * here; Kconfig/Makefile are owned elsewhere and stay untouched.
+ */
+#ifndef CONFIG_QCOM_ADRENO_DEFAULT_GOVERNOR
+#define CONFIG_QCOM_ADRENO_DEFAULT_GOVERNOR "simple_ondemand"
+#endif
+
 static void adreno_input_work(struct work_struct *work);
 static unsigned int counter_delta(struct kgsl_device *device,
 	unsigned int reg, unsigned int *counter);
@@ -2184,7 +2195,16 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 	kgsl_pwrctrl_update_l2pc(&adreno_dev->dev,
 			KGSL_L2PC_WAKEUP_TIMEOUT);
 
-	pm_qos_update_request(&device->pwrctrl.pm_qos_req_dma,
+	/*
+	 * 6.1: pm_qos_update_request() (PM_QOS_CPU_DMA_LATENCY) is gone, the
+	 * upstream replacement is cpu_latency_qos_update_request(); only the
+	 * latency vote survives.  The vendor request also carried a
+	 * type/irq/cpu-affinity (PM_QOS_REQ_AFFINE_IRQ, set up in kgsl.c) which
+	 * upstream deleted - the vote now applies to all CPUs instead of the
+	 * GPU interrupt's CPU.  Downgrade, kept deliberately: the latency value
+	 * and the wakeup-vote -> active-vote ordering are unchanged.
+	 */
+	cpu_latency_qos_update_request(&device->pwrctrl.pm_qos_req_dma,
 			pmqos_wakeup_vote);
 
 	regulator_left_on = regulators_left_on(device);
@@ -2416,8 +2436,9 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 
 	set_bit(ADRENO_DEVICE_STARTED, &adreno_dev->priv);
 
+	/* 6.1: see _adreno_start() - pm_qos_* -> cpu_latency_qos_* */
 	if (pmqos_active_vote != pmqos_wakeup_vote)
-		pm_qos_update_request(&device->pwrctrl.pm_qos_req_dma,
+		cpu_latency_qos_update_request(&device->pwrctrl.pm_qos_req_dma,
 				pmqos_active_vote);
 
 	/* Send OOB request to allow IFPC */
@@ -2452,8 +2473,9 @@ error_pwr_off:
 	/* set the state back to original state */
 	kgsl_pwrctrl_change_state(device, state);
 
+	/* 6.1: see _adreno_start() - pm_qos_* -> cpu_latency_qos_* */
 	if (pmqos_active_vote != pmqos_wakeup_vote)
-		pm_qos_update_request(&device->pwrctrl.pm_qos_req_dma,
+		cpu_latency_qos_update_request(&device->pwrctrl.pm_qos_req_dma,
 				pmqos_active_vote);
 
 	if (device->pwrctrl.gpu_cfg)

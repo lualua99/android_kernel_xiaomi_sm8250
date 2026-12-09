@@ -5,6 +5,11 @@
 #ifndef __KGSL_HFI_H
 #define __KGSL_HFI_H
 
+/* irqreturn_t/IRQ_HANDLED and struct tasklet_struct; 4.19 pulled these in
+ * indirectly through <linux/mm.h>, 6.1 does not.
+ */
+#include <linux/interrupt.h>
+
 #define HFI_QUEUE_SIZE			SZ_4K /* bytes, must be base 4dw */
 #define MAX_RCVD_PAYLOAD_SIZE		16		/* dwords */
 #define MAX_RCVD_SIZE			(MAX_RCVD_PAYLOAD_SIZE + 3) /* dwords */

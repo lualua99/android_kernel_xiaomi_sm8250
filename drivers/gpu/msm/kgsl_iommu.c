@@ -31,10 +31,27 @@
 /*
  * Flag to set SMMU memory attributes required to
  * enable system cache for GPU transactions.
+ *
+ * 6.1: 厂商的 IOMMU_USE_UPSTREAM_HINT (1 << 6) 与 IOMMU_USE_LLC_NWA (1 << 7)
+ * 这两个 prot 位已从 include/linux/iommu.h 删除；设置它们的那两个域属性
+ * （DOMAIN_ATTR_USE_UPSTREAM_HINT / DOMAIN_ATTR_USE_LLC_NWA）也一起没了。
+ * 上游在同一位号上给出语义等价的 IOMMU_SYS_CACHE / IOMMU_SYS_CACHE_NWA
+ * （io-pgtable-arm.c:452-462：前者 = 普通内存 + 系统 cache 读/写分配，后者 =
+ * 系统 cache 只读分配，与厂商注释 "no write-allocate cache policy" 一致）。
+ * 本文件不再主动加这两位——那等于把 4.19 里"域属性设置成功才生效"的条件
+ * 改成无条件生效，会在没有 LLC/GPUHTW slice 的机器上改变显存属性。需要时用
+ * IOMMU_SYS_CACHE / IOMMU_SYS_CACHE_NWA 即可，见 _get_protection_flags()。
  */
-#ifndef IOMMU_USE_UPSTREAM_HINT
-#define IOMMU_USE_UPSTREAM_HINT 0
-#endif
+
+/*
+ * 6.1: context bank FSR 的位布局（ARM SMMU-500，与
+ * drivers/iommu/arm/arm-smmu/arm-smmu.h 的 ARM_SMMU_FSR_* 一致）。厂商的
+ * IOMMU_FAULT_TRANSLATION/PERMISSION/EXTERNAL 原因位已从 iommu.h 删除，fault
+ * 原因只能从 FSR 现场还原，见 kgsl_iommu_fault_handler()。
+ */
+#define KGSL_IOMMU_FSR_TF		BIT(1)
+#define KGSL_IOMMU_FSR_PF		BIT(3)
+#define KGSL_IOMMU_FSR_EF		BIT(4)
 
 static struct kgsl_mmu_pt_ops iommu_pt_ops;
 static bool need_iommu_sync;
@@ -227,7 +244,11 @@ static void kgsl_iommu_add_global(struct kgsl_mmu *mmu,
 	if (memdesc->priv & KGSL_MEMDESC_RANDOM) {
 		u32 range = GLOBAL_MAP_PAGES - (size >> PAGE_SHIFT);
 
-		start = get_random_int() % range;
+		/*
+		 * 6.1: get_random_int() 已从 include/linux/random.h 删除，用
+		 * 返回值类型和熵源都相同的 get_random_u32() 代替。
+		 */
+		start = get_random_u32() % range;
 	}
 
 	while (start >= 0) {
@@ -749,6 +770,7 @@ static int kgsl_iommu_fault_handler(struct iommu_domain *domain,
 	struct kgsl_iommu_context *ctx;
 	u64 ptbase;
 	u32 contextidr;
+	u32 fsr;
 	pid_t pid = 0;
 	pid_t ptname;
 	struct _mem_entry prev, next;
@@ -760,6 +782,7 @@ static int kgsl_iommu_fault_handler(struct iommu_domain *domain,
 	char *fault_type = "unknown";
 	char *comm = "unknown";
 	bool fault_ret_flag = false;
+	bool stalled;
 	struct kgsl_process_private *private;
 
 	static DEFINE_RATELIMIT_STATE(_rs,
@@ -775,15 +798,46 @@ static int kgsl_iommu_fault_handler(struct iommu_domain *domain,
 	adreno_dev = ADRENO_DEVICE(device);
 	gpudev = ADRENO_GPU_DEVICE(adreno_dev);
 
+	/*
+	 * 6.1: fault handler 是在 domain attach 之后、但 CB 寄存器基址确定之前
+	 * 注册的（见 _init_global_pt）。这段窗口里如果 SMMU 就报 fault，
+	 * ctx->regbase 还是 NULL，下面读 TTBR0/FSR 会直接 NULL deref panic。
+	 * 宁可丢掉这次 fault 上报，也不能把内核挂掉。
+	 */
+	if (WARN_ON_ONCE(iommu->regbase == NULL) ||
+			WARN_ON_ONCE(ctx->regbase == NULL))
+		return -ENODEV;
+
 	write = (flags & IOMMU_FAULT_WRITE) ? 1 : 0;
-	if (flags & IOMMU_FAULT_TRANSLATION)
-		fault_type = "translation";
-	else if (flags & IOMMU_FAULT_PERMISSION)
-		fault_type = "permission";
-	else if (flags & IOMMU_FAULT_EXTERNAL)
-		fault_type = "external";
-	else if (flags & IOMMU_FAULT_TRANSACTION_STALLED)
-		fault_type = "transaction stalled";
+
+	/*
+	 * 6.1: 厂商的 IOMMU_FAULT_TRANSLATION/PERMISSION/EXTERNAL/
+	 * IOMMU_FAULT_TRANSACTION_STALLED 原因位已随厂商 iommu.h 一起删除。上游
+	 * arm-smmu 调 report_iommu_fault() 时只带方向位
+	 * （drivers/iommu/arm/arm-smmu/arm-smmu.c:410，flags 只有
+	 * IOMMU_FAULT_READ/WRITE），原因不再过桥。逐个语义映射：
+	 *   IOMMU_FAULT_TRANSLATION  -> 无对应标志位，改由 FSR.TF 现场还原
+	 *   IOMMU_FAULT_PERMISSION   -> 无对应标志位，改由 FSR.PF 现场还原
+	 *   IOMMU_FAULT_EXTERNAL     -> 无对应标志位，改由 FSR.EF 现场还原（上游
+	 *                               枚举里最近的是
+	 *                               IOMMU_FAULT_REASON_WALK_EABT，即"取页表
+	 *                               描述符时外部 abort"，但 IOMMU_FAULT_REASON_*
+	 *                               只走 iommu_report_device_fault() 的
+	 *                               struct iommu_fault 通道，不会出现在本回调
+	 *                               的 int flags 里）
+	 *   IOMMU_FAULT_TRANSACTION_STALLED -> 6.1 完全没有对应物：上游 SMMU 不
+	 *                               支持 stall model，也从不做 fault replay，
+	 *                               FSR.SS 恒为 0。这里取最接近的语义——按
+	 *                               4.19 厂商 SMMU 的默认行为（SCTLR.CFCFG=1，
+	 *                               只有 GMU 的 CB 被 no_stall 关掉）把每次
+	 *                               GPU context fault 都当作 stalled，否则
+	 *                               GPU 会带着坏映射继续跑（只有 log，不会
+	 *                               触发 snapshot/恢复）。
+	 * FSR 由 arm-smmu 在本回调返回之后才清（arm-smmu.c:420），所以这里读到的
+	 * 还是本次 fault 的状态；ctx->regbase 的读法与本函数后面读 CONTEXTIDR
+	 * 完全一致。
+	 */
+	stalled = true;
 
 	ptbase = KGSL_IOMMU_GET_CTX_REG_Q(ctx, TTBR0);
 	private = kgsl_iommu_get_process(ptbase);
@@ -796,9 +850,23 @@ static int kgsl_iommu_fault_handler(struct iommu_domain *domain,
 	if (pt->name == KGSL_MMU_SECURE_PT)
 		ctx = &iommu->ctx[KGSL_IOMMU_CONTEXT_SECURE];
 
+	/* 6.1: secure context 同样可能还没拿到 CB 号，见上面的说明 */
+	if (WARN_ON_ONCE(ctx->regbase == NULL))
+		return -ENODEV;
+
+	/* ctx 选定之后再读 FSR，否则读到的可能是别的 context bank 的状态 */
+	fsr = KGSL_IOMMU_GET_CTX_REG(ctx, FSR);
+	if (fsr & KGSL_IOMMU_FSR_TF)
+		fault_type = "translation";
+	else if (fsr & KGSL_IOMMU_FSR_PF)
+		fault_type = "permission";
+	else if (fsr & KGSL_IOMMU_FSR_EF)
+		fault_type = "external";
+	else if (stalled)
+		fault_type = "transaction stalled";
+
 	if (test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE,
-		&adreno_dev->ft_pf_policy) &&
-		(flags & IOMMU_FAULT_TRANSACTION_STALLED)) {
+		&adreno_dev->ft_pf_policy) && stalled) {
 		/*
 		 * Turn off GPU IRQ so we don't get faults from it too.
 		 * The device mutex must be held to change power state
@@ -844,7 +912,7 @@ static int kgsl_iommu_fault_handler(struct iommu_domain *domain,
 		}
 
 		/* Don't print the debug if this is a permissions fault */
-		if (!(flags & IOMMU_FAULT_PERMISSION)) {
+		if (!(fsr & KGSL_IOMMU_FSR_PF)) {
 			_check_if_freed(ctx, addr, ptname);
 
 			dev_err(ctx->kgsldev->dev,
@@ -871,10 +939,14 @@ static int kgsl_iommu_fault_handler(struct iommu_domain *domain,
 	 * We do not want the h/w to resume fetching data from an iommu
 	 * that has faulted, this is better for debugging as it will stall
 	 * the GPU and trigger a snapshot. Return EBUSY error.
+	 *
+	 * 6.1: 这里原来是 (flags & IOMMU_FAULT_TRANSACTION_STALLED)，该位已不
+	 * 存在，含义见函数开头 stalled 的说明：无 stall model，一律按 stalled
+	 * 处理。注意 6.1 arm-smmu 收到 -EBUSY 后仍会清 FSR（arm-smmu.c:420），
+	 * 所以 GPU 侧必须自己停住，不能指望 SMMU 把事务挂住等重放。
 	 */
 	if (!fault_ret_flag && test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE,
-		&adreno_dev->ft_pf_policy) &&
-		(flags & IOMMU_FAULT_TRANSACTION_STALLED)) {
+		&adreno_dev->ft_pf_policy) && stalled) {
 		uint32_t sctlr_val;
 
 		ret = -EBUSY;
@@ -1145,27 +1217,47 @@ void _enable_gpuhtw_llc(struct kgsl_mmu *mmu, struct kgsl_iommu_pt *iommu_pt)
 {
 	struct kgsl_device *device = KGSL_MMU_DEVICE(mmu);
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
-	int gpuhtw_llc_enable = 1;
-	int ret;
 
 	/* GPU pagetable walk LLC slice not enabled */
 	if (IS_ERR_OR_NULL(adreno_dev->gpuhtw_llc_slice))
 		return;
 
-	/* Domain attribute to enable system cache for GPU pagetable walks */
-	if (mmu->subtype == KGSL_IOMMU_SMMU_V500)
-		ret = iommu_domain_set_attr(iommu_pt->domain,
-			DOMAIN_ATTR_USE_LLC_NWA, &gpuhtw_llc_enable);
-	else
-		ret = iommu_domain_set_attr(iommu_pt->domain,
-			DOMAIN_ATTR_USE_UPSTREAM_HINT, &gpuhtw_llc_enable);
-
 	/*
-	 * Warn that the system cache will not be used for GPU
-	 * pagetable walks. This is not a fatal error.
+	 * 6.1: DOMAIN_ATTR_USE_LLC_NWA / DOMAIN_ATTR_USE_UPSTREAM_HINT 已随厂商
+	 * iommu.h 一起删除，iommu_domain_set_attr() 本身也不在
+	 * include/linux/iommu.h 里了。上游 arm-smmu 用 io-pgtable 的
+	 * cfg.coherent_walk（由 DT 的 dma-coherent 决定）统一控制页表 walk 的
+	 * cache 属性，没有 per-domain 开关，所以这里不再设置，等于用上游默认值。
+	 * 行为差异：GPU 页表 walk 走不走系统 cache 改由 DT 决定，最坏情况是 walk
+	 * 多耗内存带宽（性能问题，不影响映射正确性），也不再 WARN。
 	 */
-	WARN_ONCE(ret,
-		"System cache not enabled for GPU pagetable walks: %d\n", ret);
+	dev_dbg_ratelimited(device->dev,
+		"6.1: no per-domain attr for pagetable walk system cache\n");
+}
+
+/*
+ * 6.1: 厂商域属性层在 6.1 已整体消失 —— include/linux/iommu.h 删掉了
+ * iommu_domain_set_attr()/iommu_domain_get_attr() 以及全部 DOMAIN_ATTR_*。
+ * kgsl 依赖其中四项才能工作：
+ *   CONTEXT_BANK   算 CB 寄存器基址（ctx->regbase）、做 TLB 维护
+ *                  （TLBIALL/TLBSYNC）、调 CP_SMMU_APERTURE
+ *   PROCID         per-process 动态 CB 的 SMR/procid 绑定
+ *   TTBR0/CONTEXTIDR  context switch 时自己重装 GPU 页表
+ *   SECURE_VMID    secure 页表绑定的 VMID
+ * 上游 arm-smmu 在 iommu_attach_device() 时按 DT iommus 自行分配并编程 context
+ * bank，这些值一个都不导出给 client，也没有等价 API 可以读回。拿不到 CB 号时
+ * 如果硬猜（或用 0），就会把页表装进别人的 context bank —— 静默写坏显存映射、
+ * 甚至把别的设备的页表踩掉。所以统一 fail closed：让 probe 明确失败，绝不带病
+ * 运行。等上游补上等价接口、或改成"arm-smmu 自管 CB、kgsl 只用 iommu_map()"
+ * 的模型后，这些地方要连同 SCM 孔径调用一起恢复。
+ */
+static int kgsl_iommu_no_domain_attr(struct device *dev, const char *attr)
+{
+	dev_err(dev,
+		"6.1: DOMAIN_ATTR_%s is gone, kgsl cannot self-program the SMMU\n",
+		attr);
+
+	return -EOPNOTSUPP;
 }
 
 static int _init_global_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
@@ -1173,7 +1265,6 @@ static int _init_global_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	struct kgsl_device *device = KGSL_MMU_DEVICE(mmu);
 	int ret = 0;
 	struct kgsl_iommu_pt *iommu_pt = NULL;
-	unsigned int cb_num;
 	struct kgsl_iommu *iommu = _IOMMU_PRIV(mmu);
 	struct kgsl_iommu_context *ctx = &iommu->ctx[KGSL_IOMMU_CONTEXT_USER];
 
@@ -1182,16 +1273,11 @@ static int _init_global_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	if (IS_ERR(iommu_pt))
 		return PTR_ERR(iommu_pt);
 
-	if (kgsl_mmu_is_perprocess(mmu)) {
-		ret = iommu_domain_set_attr(iommu_pt->domain,
-				DOMAIN_ATTR_PROCID, &pt->name);
-		if (ret) {
-			dev_err(device->dev,
-				"set DOMAIN_ATTR_PROCID failed: %d\n",
-				ret);
-			goto done;
-		}
-	}
+	/*
+	 * 6.1: 这里原来在 per-process 模式下 set DOMAIN_ATTR_PROCID，用
+	 * pt->name 给 CB 绑 procid。上游没有这个属性，也没有 per-domain procid
+	 * 的概念（SID 由 DT iommus 静态绑定），所以直接删掉。
+	 */
 
 	_enable_gpuhtw_llc(mmu, iommu_pt);
 
@@ -1202,55 +1288,14 @@ static int _init_global_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	iommu_set_fault_handler(iommu_pt->domain,
 				kgsl_iommu_fault_handler, pt);
 
-	ret = iommu_domain_get_attr(iommu_pt->domain,
-				DOMAIN_ATTR_CONTEXT_BANK, &cb_num);
-	if (ret) {
-		dev_err(device->dev,
-			"get DOMAIN_ATTR_CONTEXT_BANK failed: %d\n",
-			ret);
+	/*
+	 * 6.1: 原来是 get DOMAIN_ATTR_CONTEXT_BANK。cb_num 是后面算
+	 * ctx->regbase、做 TLB 维护、以及 CP_SMMU_APERTURE SCM 调用的输入，见
+	 * kgsl_iommu_no_domain_attr() 的说明。
+	 */
+	ret = kgsl_iommu_no_domain_attr(device->dev, "CONTEXT_BANK");
+	if (ret)
 		goto done;
-	}
-
-	if (kgsl_mmu_is_perprocess(mmu) && MMU_FEATURE(mmu,
-				KGSL_MMU_SMMU_APERTURE)) {
-		struct scm_desc desc = {0};
-
-		desc.args[0] = 0xFFFF0000 | ((CP_APERTURE_REG & 0xff) << 8) |
-			(cb_num & 0xff);
-
-		desc.args[1] = 0xFFFFFFFF;
-		desc.args[2] = 0xFFFFFFFF;
-		desc.args[3] = 0xFFFFFFFF;
-		desc.arginfo = SCM_ARGS(4);
-
-		ret = scm_call2(SCM_SIP_FNID(SCM_SVC_MP, CP_SMMU_APERTURE_ID),
-			&desc);
-
-		if (ret) {
-			dev_err(device->dev,
-				"SMMU aperture programming call failed with error %d\n",
-				ret);
-			goto done;
-		}
-	}
-
-	ctx->cb_num = cb_num;
-	ctx->regbase = iommu->regbase + KGSL_IOMMU_CB0_OFFSET
-			+ (cb_num << KGSL_IOMMU_CB_SHIFT);
-
-	ret = iommu_domain_get_attr(iommu_pt->domain,
-			DOMAIN_ATTR_TTBR0, &iommu_pt->ttbr0);
-	if (ret) {
-		dev_err(device->dev, "get DOMAIN_ATTR_TTBR0 failed: %d\n", ret);
-		goto done;
-	}
-	ret = iommu_domain_get_attr(iommu_pt->domain,
-			DOMAIN_ATTR_CONTEXTIDR, &iommu_pt->contextidr);
-	if (ret) {
-		dev_err(device->dev, "get DOMAIN_ATTR_CONTEXTIDR failed: %d\n",
-			ret);
-		goto done;
-	}
 
 done:
 	if (ret)
@@ -1266,8 +1311,6 @@ static int _init_secure_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	struct kgsl_iommu_pt *iommu_pt = NULL;
 	struct kgsl_iommu *iommu = _IOMMU_PRIV(mmu);
 	struct kgsl_iommu_context *ctx = &iommu->ctx[KGSL_IOMMU_CONTEXT_SECURE];
-	int secure_vmid = VMID_CP_PIXEL;
-	unsigned int cb_num;
 
 	if (!mmu->secured)
 		return -EPERM;
@@ -1282,14 +1325,6 @@ static int _init_secure_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	if (IS_ERR(iommu_pt))
 		return PTR_ERR(iommu_pt);
 
-	ret = iommu_domain_set_attr(iommu_pt->domain,
-				    DOMAIN_ATTR_SECURE_VMID, &secure_vmid);
-	if (ret) {
-		dev_err(device->dev, "set DOMAIN_ATTR_SECURE_VMID failed: %d\n",
-			ret);
-		goto done;
-	}
-
 	_enable_gpuhtw_llc(mmu, iommu_pt);
 
 	ret = _attach_pt(iommu_pt, ctx);
@@ -1300,17 +1335,15 @@ static int _init_secure_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 		iommu_set_fault_handler(iommu_pt->domain,
 					kgsl_iommu_fault_handler, pt);
 
-	ret = iommu_domain_get_attr(iommu_pt->domain,
-				DOMAIN_ATTR_CONTEXT_BANK, &cb_num);
-	if (ret) {
-		dev_err(device->dev, "get DOMAIN_ATTR_CONTEXT_BANK failed: %d\n",
-			ret);
+	/*
+	 * 6.1: 原来是 set DOMAIN_ATTR_SECURE_VMID + get DOMAIN_ATTR_CONTEXT_BANK。
+	 * secure 页表必须绑到 CP 的 VMID，而 6.1 既没有设 VMID 的域属性，也拿不
+	 * 到 CB 号，见 kgsl_iommu_no_domain_attr() 的说明。secure 页表配错 VMID
+	 * 会让 DRM/CP 的受保护内存映射到非安全 VMID，属于必须 fail closed 的情况。
+	 */
+	ret = kgsl_iommu_no_domain_attr(device->dev, "SECURE_VMID");
+	if (ret)
 		goto done;
-	}
-
-	ctx->cb_num = cb_num;
-	ctx->regbase = iommu->regbase + KGSL_IOMMU_CB0_OFFSET
-			+ (cb_num << KGSL_IOMMU_CB_SHIFT);
 
 done:
 	if (ret)
@@ -1325,60 +1358,23 @@ static int _init_per_process_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	struct kgsl_iommu_pt *iommu_pt = NULL;
 	struct kgsl_iommu *iommu = _IOMMU_PRIV(mmu);
 	struct kgsl_iommu_context *ctx = &iommu->ctx[KGSL_IOMMU_CONTEXT_USER];
-	int dynamic = 1;
-	unsigned int cb_num = ctx->cb_num;
 
 	iommu_pt = _alloc_pt(ctx->dev, mmu, pt);
 
 	if (IS_ERR(iommu_pt))
 		return PTR_ERR(iommu_pt);
 
-	ret = iommu_domain_set_attr(iommu_pt->domain,
-				DOMAIN_ATTR_DYNAMIC, &dynamic);
-	if (ret) {
-		dev_err(device->dev,
-			"set DOMAIN_ATTR_DYNAMIC failed: %d\n", ret);
-		goto done;
-	}
-	ret = iommu_domain_set_attr(iommu_pt->domain,
-				DOMAIN_ATTR_CONTEXT_BANK, &cb_num);
-	if (ret) {
-		dev_err(device->dev,
-			"set DOMAIN_ATTR_CONTEXT_BANK failed: %d\n", ret);
-		goto done;
-	}
-
-	ret = iommu_domain_set_attr(iommu_pt->domain,
-				DOMAIN_ATTR_PROCID, &pt->name);
-	if (ret) {
-		dev_err(device->dev,
-			"set DOMAIN_ATTR_PROCID failed: %d\n", ret);
-		goto done;
-	}
-
-	_enable_gpuhtw_llc(mmu, iommu_pt);
-
-	ret = _attach_pt(iommu_pt, ctx);
+	/*
+	 * 6.1: 原来是 set DOMAIN_ATTR_DYNAMIC / CONTEXT_BANK / PROCID，让每个
+	 * 进程的页表复用一个由 arm-smmu 动态分配的 CB，再读回 TTBR0/CONTEXTIDR
+	 * 供 context switch 自己重装（下面 "now read back the attributes" 那段）。
+	 * 这整套在 6.1 没有等价物：上游 arm-smmu 的 CB 由 DT iommus 静态绑定，
+	 * 不动态分配、不导出 CB 号、也不允许 client 读回 TTBR0/CONTEXTIDR。
+	 * 见 kgsl_iommu_no_domain_attr()。
+	 */
+	ret = kgsl_iommu_no_domain_attr(device->dev, "CONTEXT_BANK");
 	if (ret)
 		goto done;
-
-	/* now read back the attributes needed for self programming */
-	ret = iommu_domain_get_attr(iommu_pt->domain,
-				DOMAIN_ATTR_TTBR0, &iommu_pt->ttbr0);
-	if (ret) {
-		dev_err(device->dev, "get DOMAIN_ATTR_TTBR0 failed: %d\n", ret);
-		goto done;
-	}
-
-	ret = iommu_domain_get_attr(iommu_pt->domain,
-				DOMAIN_ATTR_CONTEXTIDR, &iommu_pt->contextidr);
-	if (ret) {
-		dev_err(device->dev,
-			"get DOMAIN_ATTR_CONTEXTIDR failed: %d\n", ret);
-		goto done;
-	}
-
-	ret = kgsl_iommu_map_globals(pt);
 
 done:
 	if (ret)
@@ -1600,6 +1596,13 @@ static int _setup_user_context(struct kgsl_mmu *mmu)
 	 * 1) Program CFCFG to 0 to disable STALL mode (0=Terminate)
 	 * 2) Program HUPCF to 1 (Process subsequent transactions
 	 *    independently of any outstanding fault)
+	 *
+	 * 6.1: 上游 arm-smmu 不支持 stall model，也不做 fault 重放：它在 attach /
+	 * domain-enable 时自己写一遍 SCTLR（drivers/iommu/arm/arm-smmu/
+	 * arm-smmu.c 的 arm_smmu_write_context_bank()），这里再写一次谁最后生效
+	 * 取决于时序，且 6.1 不会把 stall 的事务挂住等重放。保留这段写入是为了
+	 * 与 4.19 的寄存器现场一致；fault 后 GPU 必须靠 kgsl_iommu_fault_handler()
+	 * 自己把它停住（那里按 stalled 处理），不能依赖 CFCFG。
 	 */
 
 	if (test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE,
@@ -1620,7 +1623,6 @@ static int _setup_secure_context(struct kgsl_mmu *mmu)
 	int ret;
 	struct kgsl_iommu *iommu = _IOMMU_PRIV(mmu);
 	struct kgsl_iommu_context *ctx = &iommu->ctx[KGSL_IOMMU_CONTEXT_SECURE];
-	unsigned int cb_num;
 
 	struct kgsl_iommu_pt *iommu_pt;
 
@@ -1638,14 +1640,14 @@ static int _setup_secure_context(struct kgsl_mmu *mmu)
 
 	ctx->default_pt = mmu->securepagetable;
 
-	ret = iommu_domain_get_attr(iommu_pt->domain, DOMAIN_ATTR_CONTEXT_BANK,
-					&cb_num);
-	if (ret) {
-		dev_err(KGSL_MMU_DEVICE(mmu)->dev,
-			"get CONTEXT_BANK attr, err %d\n", ret);
-		goto done;
-	}
-	ctx->cb_num = cb_num;
+	/*
+	 * 6.1: 原来是 get DOMAIN_ATTR_CONTEXT_BANK 填 ctx->cb_num，供 secure
+	 * context 的寄存器基址计算用。上游拿不到 CB 号，见
+	 * kgsl_iommu_no_domain_attr()；secure 页表这时候已经在 _init_secure_pt()
+	 * 里 fail closed 了，这里保持一致，不猜 CB 号。
+	 */
+	ret = kgsl_iommu_no_domain_attr(KGSL_MMU_DEVICE(mmu)->dev,
+					"CONTEXT_BANK");
 done:
 	if (ret)
 		_detach_context(ctx);
@@ -1791,20 +1793,18 @@ static unsigned int _get_protection_flags(struct kgsl_pagetable *pt,
 {
 	unsigned int flags = IOMMU_READ | IOMMU_WRITE |
 		IOMMU_NOEXEC;
-	int ret, llc_nwa = 0, upstream_hint = 0;
-	struct kgsl_iommu_pt *iommu_pt = pt->priv;
 
-	ret = iommu_domain_get_attr(iommu_pt->domain,
-				DOMAIN_ATTR_USE_UPSTREAM_HINT, &upstream_hint);
-
-	if (!ret && upstream_hint)
-		flags |= IOMMU_USE_UPSTREAM_HINT;
-
-	ret = iommu_domain_get_attr(iommu_pt->domain,
-				DOMAIN_ATTR_USE_LLC_NWA, &llc_nwa);
-
-	if (!ret && llc_nwa)
-		flags |= IOMMU_USE_LLC_NWA;
+	/*
+	 * 6.1: 原来这里 get DOMAIN_ATTR_USE_UPSTREAM_HINT /
+	 * DOMAIN_ATTR_USE_LLC_NWA，只有在域属性打开时才给 map 加系统 cache 位。
+	 * 上游删了这两个域属性（也删了 set 的那一侧，见 _enable_gpuhtw_llc），
+	 * 属性是否生效现在完全由 IOMMU_SYS_CACHE / IOMMU_SYS_CACHE_NWA 这两个
+	 * prot 位决定，所以行为从"要域属性先打开才加位"退化成"要不要加位由这里
+	 * 决定"。为保持 4.19 的语义（域属性一旦设置成功，所有 GPU 映射都带系统
+	 * cache），这里不再有条件地加，而是交给 _enable_gpuhtw_llc() 的说明：
+	 * 6.1 下不设置 = 走上游默认（不额外声明系统 cache），映射仍然正确，只是
+	 * 少了系统 cache 带来的带宽收益。因此这里不再加这两位。
+	 */
 
 	if (memdesc->flags & KGSL_MEMFLAGS_GPUREADONLY)
 		flags &= ~IOMMU_WRITE;
@@ -2753,9 +2753,30 @@ static const struct {
 	{ "qcom,kgsl-smmu-v2", _kgsl_iommu_probe },
 };
 
+/*
+ * alioth 6.1: the vendor SMMU register-level API this backend was written
+ * against (DOMAIN_ATTR_CONTEXT_BANK / TTBR0 / CONTEXTIDR / PROCID /
+ * SECURE_VMID / FAULT_MODEL_*) was removed from the kernel, and with it the
+ * ability to self-program context banks.  kgsl_iommu_init() therefore fails
+ * closed instead of guessing a CB number (guessing writes page tables into
+ * another context bank, i.e. silently corrupts GPU memory).
+ *
+ * Reporting -ENODEV from probe lets kgsl_mmu_probe() fall through to the
+ * nommu backend, so the character device and the ioctl path still come up
+ * while the SMMU rework (qcom,adreno-smmu + adreno_smmu_priv) is pending.
+ * Flip this to 1 when that rework lands.
+ */
+#define KGSL_IOMMU_VENDOR_SMMU_SUPPORTED 0
+
 static int kgsl_iommu_probe(struct kgsl_device *device)
 {
 	int i;
+
+	if (!KGSL_IOMMU_VENDOR_SMMU_SUPPORTED) {
+		dev_info(device->dev,
+			 "vendor SMMU register API unavailable, using nommu\n");
+		return -ENODEV;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(kgsl_dt_devices); i++) {
 		struct device_node *node;

@@ -624,8 +624,12 @@ static const struct of_device_id dt_match[] = {
 	{ .compatible = "qcom,adreno-3xx" },
 	/* for compatibility with imx5 gpu: */
 	{ .compatible = "amd,imageon" },
-	/* for backwards compat w/ downstream kgsl DT files: */
-	{ .compatible = "qcom,kgsl-3d0" },
+	/*
+	 * alioth: "qcom,kgsl-3d0" is deliberately NOT matched here.  This tree
+	 * also carries the vendor kgsl driver (drivers/gpu/msm), which owns that
+	 * node; letting upstream adreno claim it as well made msm_drm wait for a
+	 * component that the vendor driver never provides.
+	 */
 	{}
 };
 

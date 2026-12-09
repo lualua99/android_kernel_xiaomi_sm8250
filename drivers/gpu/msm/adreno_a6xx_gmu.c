@@ -324,29 +324,36 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
 	gmu_core_regwrite(device,
 		A6XX_GMU_PWR_COL_INTER_FRAME_CTRL,  0x9C40400);
 
+	/*
+	 * 6.1: the cumulative fallthrough below is annotated with the
+	 * fallthrough statement instead of the old "fall through" comment.
+	 * clang 14 is invoked with -Wimplicit-fallthrough=5, which only
+	 * accepts the statement form; the comments are silently ignored and
+	 * every case trips -Werror. Semantics are unchanged.
+	 */
 	switch (gmu->idle_level) {
 	case GPU_HW_MIN_VOLT:
 		gmu_core_regrmw(device, A6XX_GMU_RPMH_CTRL, 0,
 				MIN_BW_ENABLE_MASK);
 		gmu_core_regrmw(device, A6XX_GMU_RPMH_HYST_CTRL, 0,
 				MIN_BW_HYST);
-		/* fall through */
+		fallthrough;
 	case GPU_HW_NAP:
 		gmu_core_regrmw(device, A6XX_GMU_GPU_NAP_CTRL, 0,
 				HW_NAP_ENABLE_MASK);
-		/* fall through */
+		fallthrough;
 	case GPU_HW_IFPC:
 		gmu_core_regwrite(device, A6XX_GMU_PWR_COL_INTER_FRAME_HYST,
 				GMU_PWR_COL_HYST);
 		gmu_core_regrmw(device, A6XX_GMU_PWR_COL_INTER_FRAME_CTRL, 0,
 				IFPC_ENABLE_MASK);
-		/* fall through */
+		fallthrough;
 	case GPU_HW_SPTP_PC:
 		gmu_core_regwrite(device, A6XX_GMU_PWR_COL_SPTPRAC_HYST,
 				GMU_PWR_COL_HYST);
 		gmu_core_regrmw(device, A6XX_GMU_PWR_COL_INTER_FRAME_CTRL, 0,
 				SPTP_ENABLE_MASK);
-		/* fall through */
+		fallthrough;
 	default:
 		break;
 	}
