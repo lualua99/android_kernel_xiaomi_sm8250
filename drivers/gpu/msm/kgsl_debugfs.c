@@ -167,9 +167,10 @@ static int print_mem_entry(void *data, void *ptr)
 			(uint64_t *)(uintptr_t) m->gpuaddr,
 			/*
 			 * Show zero for the useraddr - we can't reliably track
-			 * that value for multiple vmas anyway
+			 * that value for multiple vmas anyway.  Pass NULL, not 0:
+			 * clang 16 rejects an integer literal for %p.
 			 */
-			0, m->size, entry->id, flags,
+			NULL, m->size, entry->id, flags,
 			memtype_str(usermem_type),
 			usage, (m->sgt ? m->sgt->nents : 0),
 			atomic_read(&entry->map_count),
