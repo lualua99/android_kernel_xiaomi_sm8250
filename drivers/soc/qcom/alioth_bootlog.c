@@ -807,6 +807,20 @@ static void alioth_block_map(void)
 #define ALIOTH_LOOP_DUMP_SECS	1
 #define ALIOTH_LOOP_DUMP_TIMES	200
 
+/*
+ * The loop dump gates (46/48/49) are the ones used on a phone that has to
+ * keep looking like a phone: the bootloader's splash must stay on the panel.
+ * Painting the splash buffer and the console framebuffer is how the old
+ * builds told "how far did the boot get", but it also turns the screen into
+ * colour bars and flashing bands.  Keep the log, skip the paint.
+ */
+static bool alioth_paint_enabled(void)
+{
+	return alioth_probe_level != ALIOTH_LOOP_DUMP_GATE &&
+	       alioth_probe_level != 46 &&
+	       alioth_probe_level != 48;
+}
+
 struct alioth_bb_hdr {
 	u32 magic;
 	u32 len;
@@ -1756,6 +1770,9 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
  */
 static int __init alioth_paint_postcore(void)
 {
+	if (!alioth_paint_enabled())
+		return 0;
+
 	alioth_paint(0xff00ffff);	/* cyan */
 	return 0;
 }
@@ -1763,6 +1780,9 @@ postcore_initcall(alioth_paint_postcore);
 
 static int __init alioth_paint_device(void)
 {
+	if (!alioth_paint_enabled())
+		return 0;
+
 	alioth_paint(0xffffff00);	/* yellow */
 	return 0;
 }
@@ -1793,7 +1813,8 @@ static int __init alioth_paint_rootfs(void)
 	else
 		alioth_rootfs_state = 3;
 
-	alioth_paint(alioth_rootfs_color());
+	if (alioth_paint_enabled())
+		alioth_paint(alioth_rootfs_color());
 
 	return 0;
 }
@@ -2959,7 +2980,8 @@ static int alioth_loop_dump_thread(void *unused)
 		/* Last in the round on purpose: fbcon redraws its text on every
 		 * printk above, so the bars have to be the final thing written to
 		 * the scanout buffer. */
-		alioth_fb_bars();
+		if (alioth_paint_enabled())
+			alioth_fb_bars();
 	}
 
 	return 0;
@@ -3001,7 +3023,8 @@ static int alioth_late_dump_thread(void *unused)
 		alioth_spin_ms(5000);
 		/* Paint first: the colour proves the CPU still runs even if the
 		 * block write below never returns. */
-		alioth_fb_fill(beat_colors[(i - 1) % ARRAY_SIZE(beat_colors)]);
+		if (alioth_paint_enabled())
+			alioth_fb_fill(beat_colors[(i - 1) % ARRAY_SIZE(beat_colors)]);
 		/*
 		 * Marker before the kmsg walk: if only "start" reaches the
 		 * partition, the kmsg dump spinlock is what the loop writer
