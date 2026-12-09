@@ -352,16 +352,19 @@
 				parts = "vbmeta,boot,system,vendor,dtbo,recovery";
 			};
 
+			/*
+			 * alioth: deliberately empty, exactly like the vendor tree.
+			 * The stock node carried a "vendor" entry pointing at
+			 * by-name/vendor, which does not exist on this device (the
+			 * system/vendor partitions live inside "super"), and Android
+			 * first-stage init then waits 10 s for it and fails with
+			 * "partition(s) not found in /sys, waiting for their
+			 * uevent(s): system_a, vendor, vendor_a" before rebooting to
+			 * bootloader.  With an empty DT fstab, init uses the ramdisk
+			 * fstab like the vendor kernel does.
+			 */
 			fstab {
 				compatible = "android,fstab";
-				vendor {
-					compatible = "android,vendor";
-					dev = "/dev/block/platform/soc/1d84000.ufshc/by-name/vendor";
-					type = "ext4";
-					mnt_flags = "ro,barrier=1,discard";
-					fsmgr_flags = "wait,avb";
-					status = "ok";
-				};
 			};
 		};
 	};
