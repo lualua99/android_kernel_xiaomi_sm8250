@@ -2578,6 +2578,12 @@ bool alioth_skip_init_poison(void)
 	return alioth_probe_level == 48;
 }
 
+bool alioth_poison_via_image(void)
+{
+	/* Gate 46: poison through the image alias, not the linear one. */
+	return alioth_probe_level == 46;
+}
+
 /*
  * Probe gate.
  *
@@ -3069,7 +3075,7 @@ static int __init alioth_bootlog_init(void)
 		pr_emerg("alioth-bootlog: no black box thread\n");
 
 	if (alioth_probe_level == ALIOTH_LOOP_DUMP_GATE ||
-	    alioth_probe_level == 48) {
+	    alioth_probe_level == 46 || alioth_probe_level == 48) {
 		task = kthread_run(alioth_loop_dump_thread, NULL, "alioth-logw");
 		if (IS_ERR(task))
 			pr_emerg("alioth-bootlog: no loop dump thread\n");

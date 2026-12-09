@@ -977,9 +977,6 @@ static void __device_attach_async_helper(void *_dev, async_cookie_t cookie)
 		.want_async	= true,
 	};
 
-	/* ALIOTH DEBUG (temporary): name the device behind an async attach. */
-	pr_info("alioth-async: dev attach enter cookie=%llu %s\n",
-		(unsigned long long)cookie, dev_name(dev));
 	device_lock(dev);
 
 	/*
@@ -1003,8 +1000,6 @@ static void __device_attach_async_helper(void *_dev, async_cookie_t cookie)
 		pm_runtime_put(dev->parent);
 out_unlock:
 	device_unlock(dev);
-	pr_info("alioth-async: dev attach exit  cookie=%llu %s\n",
-		(unsigned long long)cookie, dev_name(dev));
 
 	put_device(dev);
 }
@@ -1154,9 +1149,6 @@ static void __driver_attach_async_helper(void *_dev, async_cookie_t cookie)
 	struct device_driver *drv;
 	int ret;
 
-	/* ALIOTH DEBUG (temporary): name the device behind an async attach. */
-	pr_info("alioth-async: drv attach enter cookie=%llu %s\n",
-		(unsigned long long)cookie, dev_name(dev));
 	__device_driver_lock(dev, dev->parent);
 	drv = dev->p->async_driver;
 	dev->p->async_driver = NULL;
@@ -1164,8 +1156,6 @@ static void __driver_attach_async_helper(void *_dev, async_cookie_t cookie)
 	__device_driver_unlock(dev, dev->parent);
 
 	dev_dbg(dev, "driver %s async attach completed: %d\n", drv->name, ret);
-	pr_info("alioth-async: drv attach exit  cookie=%llu %s ret=%d\n",
-		(unsigned long long)cookie, dev_name(dev), ret);
 
 	put_device(dev);
 }

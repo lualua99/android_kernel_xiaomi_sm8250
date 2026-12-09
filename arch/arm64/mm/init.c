@@ -517,9 +517,34 @@ void free_initmem(void)
 			pr_info("alioth: linear-mapped %llx..%llx\n",
 				(unsigned long long)s, (unsigned long long)e);
 	}
+
+	/*
+	 * alioth: do not poison through the linear alias here.  Measured with
+	 * gate 49: the 0xAA memset of init+0x2b0000 (virt ffffffc00a000000,
+	 * phys 0xa2200000 - the first page of a 2 MiB block inside the built-in
+	 * dtb) never returns.  No fault is reported and every other CPU keeps
+	 * running, so the store simply never completes.  Freeing the pages
+	 * themselves is fine: gate 48 (same boot, linear memset skipped) goes
+	 * all the way to /init and userspace.  Until the reason for the stalled
+	 * store is understood, pass -1 here and poison through the image alias
+	 * instead (gate 46), which is the mapping the kernel already uses for
+	 * this data.
+	 */
+	if (ALIOTH_POISON_VIA_IMAGE()) {
+		unsigned int i = 0;
+		char *p;
+
+		pr_info("alioth: linear read at init+0x2b0000 = %08x\n",
+			*(volatile u32 *)((char *)lm_alias(__init_begin) + 0x2b0000));
+		for (p = __init_begin; p < __init_end; p += PAGE_SIZE, i++) {
+			ALIOTH_FREE_TICK(30000 + i, p, __pa(p));
+			memset(p, POISON_FREE_INITMEM, PAGE_SIZE);
+			ALIOTH_FREE_TICK(10000 + i, p, __pa(p));
+		}
+	}
 	free_reserved_area(lm_alias(__init_begin),
 			   lm_alias(__init_end),
-			   POISON_FREE_INITMEM, "unused kernel");
+			   -1, "unused kernel");
 	ALIOTH_STAGE(30);
 	/*
 	 * Unmap the __init region but leave the VM area in place. This

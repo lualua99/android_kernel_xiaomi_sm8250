@@ -19,6 +19,9 @@ extern void alioth_stage(int stage);
 extern void alioth_free_tick(unsigned long n, void *addr, u64 phys);
 /* Gate 48: same dump threads as 49, but leave the init pages unpoisoned. */
 extern bool alioth_skip_init_poison(void);
+/* Gate 46: poison the init pages through the image alias instead of the
+ * linear one, and read the linear alias first. */
+extern bool alioth_poison_via_image(void);
 
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
@@ -27,12 +30,14 @@ extern bool alioth_skip_init_poison(void);
 #define ALIOTH_STAGE(n)		alioth_stage(n)
 #define ALIOTH_FREE_TICK(n, a, p)	alioth_free_tick(n, a, p)
 #define ALIOTH_SKIP_POISON()	alioth_skip_init_poison()
+#define ALIOTH_POISON_VIA_IMAGE()	alioth_poison_via_image()
 #else
 #define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
 #define ALIOTH_STAGE(n)		do { } while (0)
 #define ALIOTH_FREE_TICK(n, a, p)	do { } while (0)
 #define ALIOTH_SKIP_POISON()		false
+#define ALIOTH_POISON_VIA_IMAGE()	false
 #endif
 
 #endif /* __LINUX_ALIOTH_PROBE_H */
