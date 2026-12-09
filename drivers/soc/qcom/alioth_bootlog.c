@@ -823,6 +823,12 @@ static bool alioth_paint_enabled(void)
 	       alioth_probe_level != 48;
 }
 
+/* msm_fbdev asks this to seed (and force the first commit of) the splash. */
+bool alioth_splash_wanted(void)
+{
+	return !alioth_paint_enabled();
+}
+
 struct alioth_bb_hdr {
 	u32 magic;
 	u32 len;
@@ -2825,6 +2831,29 @@ void alioth_fbdev_splash(struct fb_info *fbi)
 
 	w = min_t(unsigned int, fbi->var.xres, ALIOTH_SCREEN_W);
 	h = min_t(unsigned int, fbi->var.yres, ALIOTH_SCREEN_H);
+
+	/*
+	 * The ABL may have cleared the region after handing off, or the
+	 * visible frame may be the second of two buffers.  Log what is
+	 * actually there before copying: a black screen with a non-zero
+	 * frame here would mean the copy/commit is at fault, all zeros
+	 * means the logo is somewhere else in the region.
+	 */
+	{
+		u32 *f = src;
+		unsigned int frame = (unsigned int)ALIOTH_SCREEN_W * ALIOTH_SCREEN_H;
+		unsigned int nz = 0;
+		unsigned int i;
+
+		for (i = 0; i < frame; i += 4096)
+			if (f[i])
+				nz++;
+
+		pr_info("alioth: splash frame0 %08x %08x ... %08x nz=%u/%u\n",
+			f[0], f[1], f[frame - 1], nz, frame / 4096);
+		pr_info("alioth: splash frame1 %08x | frame2 %08x | frame3 %08x\n",
+			f[frame], f[2 * frame], f[3 * frame]);
+	}
 
 	for (y = 0; y < h; y++) {
 		u32 *dst = (u32 *)(fbi->screen_buffer +

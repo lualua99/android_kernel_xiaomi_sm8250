@@ -14,6 +14,7 @@
 #if IS_ENABLED(CONFIG_ALIOTH_BOOTLOG)
 /* Seed the fbdev buffer from the bootloader splash (see alioth_bootlog). */
 void alioth_fbdev_splash(struct fb_info *fbi);
+bool alioth_splash_wanted(void);
 #endif
 
 #include "msm_drv.h"
@@ -175,6 +176,17 @@ struct drm_fb_helper *msm_fbdev_init(struct drm_device *dev)
 		goto fini;
 
 	priv->fbdev = helper;
+
+#if IS_ENABLED(CONFIG_ALIOTH_BOOTLOG)
+	/*
+	 * With CONFIG_FRAMEBUFFER_CONSOLE off nothing ever opens /dev/fb0,
+	 * so initial_config only registers the fb and never sets a mode:
+	 * the panel stays dark after the display driver takes it over.
+	 * Put the seeded splash on the panel explicitly for the probe gates.
+	 */
+	if (alioth_splash_wanted() && helper->fbdev)
+		drm_fb_helper_set_par(helper->fbdev);
+#endif
 
 	return helper;
 
