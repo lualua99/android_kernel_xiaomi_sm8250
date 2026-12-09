@@ -2563,11 +2563,19 @@ void alioth_stage(int stage)
 /* ALIOTH DEBUG (temporary): free_initmem() page-loop progress.  The beat
  * thread prints stage and address, so a stall shows where the loop stopped. */
 static void *alioth_free_addr = (void *)1;
+static u64 alioth_free_phys;
 
-void alioth_free_tick(unsigned long n, void *addr)
+void alioth_free_tick(unsigned long n, void *addr, u64 phys)
 {
 	alioth_last_stage = (int)n;
 	alioth_free_addr = addr;
+	alioth_free_phys = phys;
+}
+
+bool alioth_skip_init_poison(void)
+{
+	/* Gate 48: same dump threads as 49, but leave the pages unpoisoned. */
+	return alioth_probe_level == 48;
 }
 
 /*
@@ -3031,9 +3039,9 @@ static int alioth_beat_thread(void *unused)
 
 	for (i = 1; i <= 220; i++) {
 		alioth_spin_ms(1000);
-		pr_info("alioth: hb %d t=%us stage=%d addr=%px\n", i,
+		pr_info("alioth: hb %d t=%us stage=%d addr=%px phys=%llx\n", i,
 			(unsigned int)ktime_get_seconds(), alioth_last_stage,
-			alioth_free_addr);
+			alioth_free_addr, (unsigned long long)alioth_free_phys);
 	}
 
 	return 0;
@@ -3060,7 +3068,8 @@ static int __init alioth_bootlog_init(void)
 	if (IS_ERR(task))
 		pr_emerg("alioth-bootlog: no black box thread\n");
 
-	if (alioth_probe_level == ALIOTH_LOOP_DUMP_GATE) {
+	if (alioth_probe_level == ALIOTH_LOOP_DUMP_GATE ||
+	    alioth_probe_level == 48) {
 		task = kthread_run(alioth_loop_dump_thread, NULL, "alioth-logw");
 		if (IS_ERR(task))
 			pr_emerg("alioth-bootlog: no loop dump thread\n");

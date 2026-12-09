@@ -8780,12 +8780,14 @@ unsigned long free_reserved_area(void *start, void *end, int poison, const char 
 		 * has not been initialized.
 		 */
 		direct_map_addr = kasan_reset_tag(direct_map_addr);
-		if ((unsigned int)poison <= 0xFF)
+		if ((unsigned int)poison <= 0xFF && !ALIOTH_SKIP_POISON())
 			memset(direct_map_addr, poison, PAGE_SIZE);
-		ALIOTH_FREE_TICK(10000 + pages, direct_map_addr);
+		ALIOTH_FREE_TICK(10000 + pages, direct_map_addr,
+				 page_to_phys(page));
 
 		free_reserved_page(page);
-		ALIOTH_FREE_TICK(20000 + pages, direct_map_addr);
+		ALIOTH_FREE_TICK(20000 + pages, direct_map_addr,
+				 page_to_phys(page));
 	}
 
 	if (pages && s)

@@ -2,6 +2,8 @@
 #ifndef __LINUX_ALIOTH_PROBE_H
 #define __LINUX_ALIOTH_PROBE_H
 
+#include <linux/types.h>
+
 /*
  * Boot progress probes for the alioth port.  The image carries a gate value
  * ("alioth.probe=NN", two digits) that selects which site resets the machine,
@@ -14,19 +16,23 @@ extern void alioth_probe_start(void);
 extern void alioth_probe_site(int level);
 extern void alioth_stage(int stage);
 /* Progress tick for free_initmem()'s page loop (temporary diagnostic). */
-extern void alioth_free_tick(unsigned long n, void *addr);
+extern void alioth_free_tick(unsigned long n, void *addr, u64 phys);
+/* Gate 48: same dump threads as 49, but leave the init pages unpoisoned. */
+extern bool alioth_skip_init_poison(void);
 
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
 /* Paint the whole panel in a stage colour; the last colour reached is where
  * the boot stopped.  Inactive unless the gate is 56. */
 #define ALIOTH_STAGE(n)		alioth_stage(n)
-#define ALIOTH_FREE_TICK(n, a)	alioth_free_tick(n, a)
+#define ALIOTH_FREE_TICK(n, a, p)	alioth_free_tick(n, a, p)
+#define ALIOTH_SKIP_POISON()	alioth_skip_init_poison()
 #else
 #define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
 #define ALIOTH_STAGE(n)		do { } while (0)
-#define ALIOTH_FREE_TICK(n, a)	do { } while (0)
+#define ALIOTH_FREE_TICK(n, a, p)	do { } while (0)
+#define ALIOTH_SKIP_POISON()		false
 #endif
 
 #endif /* __LINUX_ALIOTH_PROBE_H */

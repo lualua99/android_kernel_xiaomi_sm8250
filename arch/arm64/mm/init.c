@@ -504,9 +504,19 @@ void free_initmem(void)
 {
 	/* ALIOTH DEBUG (temporary): the boot stops inside this function. */
 	ALIOTH_STAGE(17);
-	pr_info("alioth: free_initmem %px..%px (lm %px..%px)\n",
+	pr_info("alioth: free_initmem phys %llx..%llx virt %px..%px lm %px..%px\n",
+		(unsigned long long)__pa(__init_begin),
+		(unsigned long long)__pa(__init_end),
 		__init_begin, __init_end,
 		lm_alias(__init_begin), lm_alias(__init_end));
+	{
+		phys_addr_t s, e;
+		u64 i;
+
+		for_each_mem_range(i, &s, &e)
+			pr_info("alioth: linear-mapped %llx..%llx\n",
+				(unsigned long long)s, (unsigned long long)e);
+	}
 	free_reserved_area(lm_alias(__init_begin),
 			   lm_alias(__init_end),
 			   POISON_FREE_INITMEM, "unused kernel");
