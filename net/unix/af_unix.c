@@ -139,6 +139,15 @@ static bool alioth_logw_interesting(const char *comm)
 		 * CreatePrimaryDisplay() dereferences a NULL interface.
 		 */
 		"vendor.qti.hard",
+		/*
+		 * SurfaceFlinger has no other way to speak: it never crashes
+		 * for us, it simply never publishes its binder service, and
+		 * system_server reports "Waited one second for
+		 * SurfaceFlinger" forever.  Whatever it says while waiting
+		 * for the composer HAL is only in logd.  servicemanager and
+		 * hwservicemanager say who registered and who was asked for.
+		 */
+		"surfaceflinger", "servicemanager", "hwservicemanage",
 	};
 	int i;
 
