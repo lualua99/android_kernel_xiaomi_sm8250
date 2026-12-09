@@ -2805,6 +2805,43 @@ static void alioth_fb_fill(u32 color)
 			       (unsigned long)info->screen_buffer + size);
 }
 
+/*
+ * Gate 46/48/49 are used on a phone that must keep looking like a phone.
+ * The panel goes black the moment the display driver takes over, so seed
+ * the fbdev buffer with the frame the bootloader left in
+ * cont_splash_region@9c000000: the first commit then puts the official
+ * logo back on the panel instead of a black screen.
+ */
+void alioth_fbdev_splash(struct fb_info *fbi)
+{
+	u32 *src = (u32 *)__va(ALIOTH_SPLASH_PHYS);
+	unsigned int w, h, y;
+	unsigned long start, bytes;
+
+	if (alioth_paint_enabled())
+		return;
+	if (!fbi || !fbi->screen_buffer || !fbi->fix.line_length)
+		return;
+
+	w = min_t(unsigned int, fbi->var.xres, ALIOTH_SCREEN_W);
+	h = min_t(unsigned int, fbi->var.yres, ALIOTH_SCREEN_H);
+
+	for (y = 0; y < h; y++) {
+		u32 *dst = (u32 *)(fbi->screen_buffer +
+				   (size_t)y * fbi->fix.line_length);
+
+		memcpy(dst, src + (size_t)y * ALIOTH_SCREEN_W,
+		       (size_t)w * sizeof(u32));
+	}
+
+	start = (unsigned long)fbi->screen_buffer;
+	bytes = (size_t)fbi->fix.line_length * h;
+	dcache_clean_inval_poc(start, start + bytes);
+
+	pr_info("alioth: fbdev seeded with the bootloader splash %ux%u\n",
+		w, h);
+}
+
 static void alioth_fb_bars(void)
 {
 	struct fb_info *info = registered_fb[0];

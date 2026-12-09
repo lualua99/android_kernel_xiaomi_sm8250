@@ -11,6 +11,11 @@
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_prime.h>
 
+#if IS_ENABLED(CONFIG_ALIOTH_BOOTLOG)
+/* Seed the fbdev buffer from the bootloader splash (see alioth_bootlog). */
+void alioth_fbdev_splash(struct fb_info *fbi);
+#endif
+
 #include "msm_drv.h"
 #include "msm_gem.h"
 #include "msm_kms.h"
@@ -119,6 +124,10 @@ static int msm_fbdev_create(struct drm_fb_helper *helper,
 	fbi->screen_size = bo->size;
 	fbi->fix.smem_start = paddr;
 	fbi->fix.smem_len = bo->size;
+
+#if IS_ENABLED(CONFIG_ALIOTH_BOOTLOG)
+	alioth_fbdev_splash(fbi);
+#endif
 
 	DBG("par=%p, %dx%d", fbi->par, fbi->var.xres, fbi->var.yres);
 	DBG("allocated %dx%d fb", fbdev->fb->width, fbdev->fb->height);
