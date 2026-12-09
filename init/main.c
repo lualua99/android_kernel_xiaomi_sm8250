@@ -1658,12 +1658,18 @@ static int __ref kernel_init(void *unused)
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
 	ALIOTH_STAGE(2);
+	ALIOTH_STAGE(11);
 
 	system_state = SYSTEM_FREEING_INITMEM;
+	ALIOTH_STAGE(12);
 	kprobe_free_init_mem();
+	ALIOTH_STAGE(13);
 	ftrace_free_init_mem();
+	ALIOTH_STAGE(14);
 	kgdb_free_init_mem();
+	ALIOTH_STAGE(15);
 	exit_boot_config();
+	ALIOTH_STAGE(16);
 	free_initmem();
 	ALIOTH_STAGE(3);
 	mark_readonly();
@@ -1777,7 +1783,9 @@ static noinline void __init kernel_init_freeable(void)
 	do_basic_setup();
 
 	wait_for_initramfs();
+	ALIOTH_STAGE(20);
 	console_on_rootfs();
+	ALIOTH_STAGE(21);
 
 	/*
 	 * check if there is an early userspace init.  If yes, let it do all
@@ -1787,6 +1795,7 @@ static noinline void __init kernel_init_freeable(void)
 		ramdisk_execute_command = NULL;
 		prepare_namespace();
 	}
+	ALIOTH_STAGE(22);
 
 	/*
 	 * Ok, we have completed the initial bootup, and
@@ -1798,4 +1807,5 @@ static noinline void __init kernel_init_freeable(void)
 	 */
 
 	integrity_load_keys();
+	ALIOTH_STAGE(23);
 }

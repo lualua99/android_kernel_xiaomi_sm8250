@@ -2529,10 +2529,29 @@ static const u32 alioth_stage_colors[] = {
 	0xff00ffff,
 	0xff0000ff,
 	0xffff00ff,
+	0xff202020,
+	0xff404040,
+	0xff606060,
+	0xff808080,
+	0xffa0a0a0,
+	0xffc0a000,
+	0xff00a060,
+	0xff6000c0,
+	0xffc00060,
+	0xff0060c0,
+	0xff60c000,
+	0xff00c060,
+	0xffa000a0,
 };
+
+/* ALIOTH DEBUG (temporary): last ALIOTH_STAGE() reached, printed by the beat
+ * thread so that a ring buffer rotation cannot hide the answer. */
+static int alioth_last_stage;
 
 void alioth_stage(int stage)
 {
+	alioth_last_stage = stage;
+
 	if (alioth_probe_level != ALIOTH_STAGE_GATE)
 		return;
 	if (stage <= 0 || stage >= (int)ARRAY_SIZE(alioth_stage_colors))
@@ -3002,8 +3021,8 @@ static int alioth_beat_thread(void *unused)
 
 	for (i = 1; i <= 220; i++) {
 		alioth_spin_ms(1000);
-		pr_info("alioth: hb %d t=%us\n", i,
-			(unsigned int)ktime_get_seconds());
+		pr_info("alioth: hb %d t=%us stage=%d\n", i,
+			(unsigned int)ktime_get_seconds(), alioth_last_stage);
 	}
 
 	return 0;

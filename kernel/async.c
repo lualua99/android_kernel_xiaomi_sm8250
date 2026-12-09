@@ -122,9 +122,15 @@ static void async_run_entry_fn(struct work_struct *work)
 	/* 1) run (and print duration) */
 	pr_debug("calling  %lli_%pS @ %i\n", (long long)entry->cookie,
 		 entry->func, task_pid_nr(current));
+	/* ALIOTH DEBUG (temporary): find the async entry that never returns. */
+	pr_info("alioth-async: run start cookie=%llu %ps data=%px\n",
+		(unsigned long long)entry->cookie, entry->func, entry->data);
 	calltime = ktime_get();
 
 	entry->func(entry->data, entry->cookie);
+
+	pr_info("alioth-async: run end   cookie=%llu %ps\n",
+		(unsigned long long)entry->cookie, entry->func);
 
 	pr_debug("initcall %lli_%pS returned after %lld usecs\n",
 		 (long long)entry->cookie, entry->func,
@@ -174,6 +180,10 @@ static async_cookie_t __async_schedule_node_domain(async_func_t func,
 
 	/* schedule for execution */
 	queue_work_node(node, system_unbound_wq, &entry->work);
+
+	/* ALIOTH DEBUG (temporary): catch an entry queued but never run. */
+	pr_info("alioth-async: sched cookie=%llu %ps data=%px\n",
+		(unsigned long long)newcookie, func, data);
 
 	return newcookie;
 }
