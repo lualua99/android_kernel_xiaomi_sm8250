@@ -25,7 +25,7 @@ extern bool alioth_poison_via_image(void);
 /* Record the boot time at which the display composer exec'd, so the task
  * dumper can sample relative to it instead of absolute wall-clock seconds
  * (userland start shifts by ~90s depending on how long /data fsck takes). */
-extern void alioth_note_exec(const char *file);
+extern void alioth_note_exec(const char *file, int pid);
 
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
@@ -35,7 +35,7 @@ extern void alioth_note_exec(const char *file);
 #define ALIOTH_FREE_TICK(n, a, p)	alioth_free_tick(n, a, p)
 #define ALIOTH_SKIP_POISON()	alioth_skip_init_poison()
 #define ALIOTH_POISON_VIA_IMAGE()	alioth_poison_via_image()
-#define ALIOTH_NOTE_EXEC(f)		alioth_note_exec(f)
+#define ALIOTH_NOTE_EXEC(f, p)		alioth_note_exec(f, p)
 #else
 #define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
@@ -43,7 +43,7 @@ extern void alioth_note_exec(const char *file);
 #define ALIOTH_FREE_TICK(n, a, p)	do { } while (0)
 #define ALIOTH_SKIP_POISON()		false
 #define ALIOTH_POISON_VIA_IMAGE()	false
-#define ALIOTH_NOTE_EXEC(f)		do { } while (0)
+#define ALIOTH_NOTE_EXEC(f, p)		do { } while (0)
 #endif
 
 #endif /* __LINUX_ALIOTH_PROBE_H */

@@ -3170,15 +3170,18 @@ static int alioth_late_dump_thread(void *unused)
 	return 0;
 }
 
-/* Wall-clock second at which the display composer exec'd; 0 until then.
+/* Wall-clock second and pid of the display composer exec; 0 until then.
  * Set from the exec tracer (fs/exec.c) through alioth_note_exec(). */
 static unsigned int alioth_display_exec_t;
+static int alioth_display_pid;
 
-void alioth_note_exec(const char *file)
+void alioth_note_exec(const char *file, int pid)
 {
-	if (file && strstr(file, "composer-service"))
+	if (file && strstr(file, "composer-service")) {
+		WRITE_ONCE(alioth_display_pid, pid);
 		WRITE_ONCE(alioth_display_exec_t,
 			   (unsigned int)ktime_get_seconds());
+	}
 }
 
 /*
@@ -3201,11 +3204,22 @@ static void alioth_show_tasks(void)
 
 	rcu_read_lock();
 	for_each_process_thread(g, p) {
-		if (strncmp(p->comm, "vendor.qti.hard", 15) &&
-		    strncmp(p->comm, "surfaceflinger", 14))
+		int composer_pid = READ_ONCE(alioth_display_pid);
+		bool want = false;
+
+		/* Every thread of the composer process, including threads that
+		 * renamed themselves with prctl(PR_SET_NAME) -- the layer-stitch
+		 * SyncTask worker is exactly such a thread and would be missed
+		 * by a comm-prefix match. */
+		if (composer_pid && task_tgid_vnr(p) == composer_pid)
+			want = true;
+		if (!strncmp(p->comm, "surfaceflinger", 14))
+			want = true;
+		if (!want)
 			continue;
-		pr_info("alioth: task %s pid=%d state=%ld\n",
-			p->comm, task_pid_nr(p), (long)READ_ONCE(p->__state));
+		pr_info("alioth: task %s pid=%d tgid=%d state=%ld\n",
+			p->comm, task_pid_nr(p), task_tgid_vnr(p),
+			(long)READ_ONCE(p->__state));
 		sched_show_task(p);
 		n++;
 	}

@@ -1420,7 +1420,7 @@ int begin_new_exec(struct linux_binprm * bprm)
 	if (atomic_dec_if_positive(&alioth_exec_budget) >= 0) {
 		pr_info("alioth: exec %s pid=%d file=%s\n", me->comm,
 			task_pid_nr(me), bprm->filename);
-		ALIOTH_NOTE_EXEC(bprm->filename);
+		ALIOTH_NOTE_EXEC(bprm->filename, task_pid_nr(me));
 	}
 
 	/* An exec changes our domain. We are no longer part of the thread
