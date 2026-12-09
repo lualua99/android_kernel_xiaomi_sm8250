@@ -1434,22 +1434,40 @@ EXPORT_SYMBOL(drm_atomic_check_only);
  * Returns:
  * 0 on success, negative error code on failure.
  */
+/*
+ * Alioth debug: the vendor composer stops logging inside
+ * HWCSession::Init and never registers its HALs.  If it is blocked in a
+ * blocking atomic commit, "begin" is printed and "end" never is; if both
+ * appear the wait is in userspace instead.
+ */
+static atomic_t alioth_commit_budget = ATOMIC_INIT(4000);
+
 int drm_atomic_commit(struct drm_atomic_state *state)
 {
 	struct drm_mode_config *config = &state->dev->mode_config;
 	struct drm_printer p = drm_info_printer(state->dev->dev);
+	bool logit = atomic_dec_if_positive(&alioth_commit_budget) >= 0;
 	int ret;
+
+	if (logit)
+		pr_info("alioth: commit begin %s pid=%d nonblock=0\n",
+			current->comm, task_pid_nr(current));
 
 	if (drm_debug_enabled(DRM_UT_STATE))
 		drm_atomic_print_new_state(state, &p);
 
 	ret = drm_atomic_check_only(state);
 	if (ret)
-		return ret;
+		goto out;
 
 	drm_dbg_atomic(state->dev, "committing %p\n", state);
 
-	return config->funcs->atomic_commit(state->dev, state, false);
+	ret = config->funcs->atomic_commit(state->dev, state, false);
+out:
+	if (logit)
+		pr_info("alioth: commit end %s pid=%d ret=%d\n",
+			current->comm, task_pid_nr(current), ret);
+	return ret;
 }
 EXPORT_SYMBOL(drm_atomic_commit);
 
@@ -1470,15 +1488,21 @@ EXPORT_SYMBOL(drm_atomic_commit);
 int drm_atomic_nonblocking_commit(struct drm_atomic_state *state)
 {
 	struct drm_mode_config *config = &state->dev->mode_config;
+	bool logit = atomic_dec_if_positive(&alioth_commit_budget) >= 0;
 	int ret;
 
 	ret = drm_atomic_check_only(state);
 	if (ret)
-		return ret;
+		goto out;
 
 	drm_dbg_atomic(state->dev, "committing %p nonblocking\n", state);
 
-	return config->funcs->atomic_commit(state->dev, state, true);
+	ret = config->funcs->atomic_commit(state->dev, state, true);
+out:
+	if (logit)
+		pr_info("alioth: commit end %s pid=%d nonblock=1 ret=%d\n",
+			current->comm, task_pid_nr(current), ret);
+	return ret;
 }
 EXPORT_SYMBOL(drm_atomic_nonblocking_commit);
 

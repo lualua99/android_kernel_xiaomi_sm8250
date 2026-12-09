@@ -46,6 +46,8 @@
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sched/debug.h>
+#include <linux/sched/signal.h>
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/syscalls.h>
@@ -3059,6 +3061,63 @@ static int alioth_late_dump_thread(void *unused)
 }
 
 /*
+ * The composer service stops logging in the middle of HWCSession::Init and
+ * never registers any of the five HALs it provides, so SurfaceFlinger sits in
+ * getService() for vendor.display.config@2.0 forever.  Whether that is a
+ * userspace deadlock or a syscall that never returns cannot be told from the
+ * log alone, so print the kernel stack of every vendor display task a few
+ * times around the time composer is known to start (~70 s).
+ */
+static void alioth_show_tasks(void)
+{
+	struct task_struct *g, *p;
+	unsigned int n = 0;
+
+	pr_info("alioth: task dump t=%us\n",
+		(unsigned int)ktime_get_seconds());
+
+	rcu_read_lock();
+	for_each_process_thread(g, p) {
+		if (strncmp(p->comm, "vendor.qti.hard", 15) &&
+		    strncmp(p->comm, "surfaceflinger", 14))
+			continue;
+		pr_info("alioth: task %s pid=%d state=%ld\n",
+			p->comm, task_pid_nr(p), (long)READ_ONCE(p->__state));
+		sched_show_task(p);
+		n++;
+	}
+	rcu_read_unlock();
+
+	if (!n)
+		pr_info("alioth: no display task at t=%us\n",
+			(unsigned int)ktime_get_seconds());
+}
+
+static int alioth_taskdump_thread(void *unused)
+{
+	static const unsigned int when[] = {
+		68, 70, 71, 72, 73, 74, 75, 76, 78, 80, 82, 84, 86, 88,
+	};
+	unsigned int next = 0;
+	unsigned int i;
+
+	for (i = 0; i < 220; i++) {
+		unsigned int t;
+
+		alioth_spin_ms(500);
+		t = (unsigned int)ktime_get_seconds();
+		while (next < ARRAY_SIZE(when) && t >= when[next]) {
+			alioth_show_tasks();
+			next++;
+		}
+		if (next >= ARRAY_SIZE(when))
+			break;
+	}
+
+	return 0;
+}
+
+/*
  * One line per second: the last beat in the ring is the wall clock at which
  * the machine stopped, without needing the (possibly stuck) dump writer.
  */
@@ -3108,6 +3167,9 @@ static int __init alioth_bootlog_init(void)
 		task = kthread_run(alioth_beat_thread, NULL, "alioth-beat");
 		if (IS_ERR(task))
 			pr_emerg("alioth-bootlog: no beat thread\n");
+		task = kthread_run(alioth_taskdump_thread, NULL, "alioth-tasks");
+		if (IS_ERR(task))
+			pr_emerg("alioth-bootlog: no task dump thread\n");
 		return 0;
 	}
 
