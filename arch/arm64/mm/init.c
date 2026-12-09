@@ -31,6 +31,7 @@
 #include <linux/hugetlb.h>
 #include <linux/acpi_iort.h>
 #include <linux/kmemleak.h>
+#include <linux/alioth_probe.h>
 
 #include <asm/boot.h>
 #include <asm/fixmap.h>
@@ -501,15 +502,22 @@ void __init mem_init(void)
 
 void free_initmem(void)
 {
+	/* ALIOTH DEBUG (temporary): the boot stops inside this function. */
+	ALIOTH_STAGE(17);
+	pr_info("alioth: free_initmem %px..%px (lm %px..%px)\n",
+		__init_begin, __init_end,
+		lm_alias(__init_begin), lm_alias(__init_end));
 	free_reserved_area(lm_alias(__init_begin),
 			   lm_alias(__init_end),
 			   POISON_FREE_INITMEM, "unused kernel");
+	ALIOTH_STAGE(30);
 	/*
 	 * Unmap the __init region but leave the VM area in place. This
 	 * prevents the region from being reused for kernel modules, which
 	 * is not supported by kallsyms.
 	 */
 	vunmap_range((u64)__init_begin, (u64)__init_end);
+	ALIOTH_STAGE(31);
 }
 
 void dump_mem_limit(void)

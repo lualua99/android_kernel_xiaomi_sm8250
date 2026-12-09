@@ -27,6 +27,7 @@
 #include <linux/compiler.h>
 #include <linux/kernel.h>
 #include <linux/kasan.h>
+#include <linux/alioth_probe.h>
 #include <linux/kmsan.h>
 #include <linux/module.h>
 #include <linux/suspend.h>
@@ -8781,8 +8782,10 @@ unsigned long free_reserved_area(void *start, void *end, int poison, const char 
 		direct_map_addr = kasan_reset_tag(direct_map_addr);
 		if ((unsigned int)poison <= 0xFF)
 			memset(direct_map_addr, poison, PAGE_SIZE);
+		ALIOTH_FREE_TICK(10000 + pages, direct_map_addr);
 
 		free_reserved_page(page);
+		ALIOTH_FREE_TICK(20000 + pages, direct_map_addr);
 	}
 
 	if (pages && s)

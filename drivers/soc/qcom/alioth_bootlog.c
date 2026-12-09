@@ -2560,6 +2560,16 @@ void alioth_stage(int stage)
 	alioth_paint(alioth_stage_colors[stage]);
 }
 
+/* ALIOTH DEBUG (temporary): free_initmem() page-loop progress.  The beat
+ * thread prints stage and address, so a stall shows where the loop stopped. */
+static void *alioth_free_addr = (void *)1;
+
+void alioth_free_tick(unsigned long n, void *addr)
+{
+	alioth_last_stage = (int)n;
+	alioth_free_addr = addr;
+}
+
 /*
  * Probe gate.
  *
@@ -3021,8 +3031,9 @@ static int alioth_beat_thread(void *unused)
 
 	for (i = 1; i <= 220; i++) {
 		alioth_spin_ms(1000);
-		pr_info("alioth: hb %d t=%us stage=%d\n", i,
-			(unsigned int)ktime_get_seconds(), alioth_last_stage);
+		pr_info("alioth: hb %d t=%us stage=%d addr=%px\n", i,
+			(unsigned int)ktime_get_seconds(), alioth_last_stage,
+			alioth_free_addr);
 	}
 
 	return 0;
