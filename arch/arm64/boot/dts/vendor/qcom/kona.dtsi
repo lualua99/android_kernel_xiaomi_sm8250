@@ -2595,8 +2595,17 @@
 		clock-names = "bi_tcxo",
 			"gcc_gpu_gpll0_clk_src",
 			"gcc_gpu_gpll0_div_clk_src";
-		vdd_cx-supply = <&VDD_CX_LEVEL>;
-		vdd_mx-supply = <&VDD_MX_LEVEL>;
+		/*
+		 * alioth 6.1: vdd_cx/vdd_mx are gone, for the same reason the
+		 * kgsl node dropped vddcx/vdd (see kona-gpu.dtsi).  These two
+		 * phandles point at rpmh-regulator rail nodes that have no
+		 * driver in this tree -- the vendor "qcom,rpmh-arc-regulator"
+		 * hub was never upstreamed -- so fw_devlink makes them device
+		 * links that never become available and gpucc never probes at
+		 * all (it sits in the deferred list with no driver probe of its
+		 * own, and kgsl behind it never even reaches adreno_probe).
+		 * Upstream's gpucc-sm8250 node carries no supplies either.
+		 */
 		#clock-cells = <1>;
 		#reset-cells = <1>;
 		/* the GDSC power domains this driver registers live here */
