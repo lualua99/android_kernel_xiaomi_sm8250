@@ -3,6 +3,8 @@
  * Copyright (c) 2008-2019, 2021, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/alioth_probe.h>
+
 #include "kgsl_device.h"
 #include "kgsl_sync.h"
 
@@ -178,10 +180,16 @@ long kgsl_ioctl(struct file *filep, unsigned int cmd, unsigned long arg)
 
 	if (ret == -ENOIOCTLCMD) {
 		if (is_compat_task() && device->ftbl->compat_ioctl != NULL)
-			return device->ftbl->compat_ioctl(dev_priv, cmd, arg);
+			ret = device->ftbl->compat_ioctl(dev_priv, cmd, arg);
 		else if (device->ftbl->ioctl != NULL)
-			return device->ftbl->ioctl(dev_priv, cmd, arg);
+			ret = device->ftbl->ioctl(dev_priv, cmd, arg);
 	}
+
+	/*
+	 * One trace per call, covering the device specific fallback too.
+	 * ret is long and _IOC_NR() is unsigned int, matching the probe.
+	 */
+	ALIOTH_KGSL_IOCTL(_IOC_NR(cmd), ret);
 
 	return ret;
 }

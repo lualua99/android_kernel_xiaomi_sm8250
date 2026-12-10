@@ -19,6 +19,7 @@
  * The partition can then be read back from recovery with dd.
  */
 
+#include <linux/alioth_probe.h>	/* option bits, kgsl trace prototypes */
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
 #include <linux/completion.h>
@@ -67,6 +68,18 @@
 #define ALIOTH_BOOTLOG_TIMEOUT	40
 #define ALIOTH_WRITE_BUDGET	20
 #define ALIOTH_LOG_MAX		(2 * 1024 * 1024)
+/*
+ * The readable window inside the dump partition: 20 MiB, laid out as one live
+ * slot in front and full snapshots behind it (see the late dump thread).  The
+ * window is what the extraction reads:
+ *
+ *	dd if=/dev/block/by-name/minidump bs=4096 count=5120
+ *
+ * It must stay above ALIOTH_LOG_MAX (the live slot) and below the smallest
+ * dump target, which is the 16 MiB fallback partition - alioth_late_slots()
+ * clamps the number of snapshots to whatever the opened partition holds.
+ */
+#define ALIOTH_DUMP_WINDOW	(20 * 1024 * 1024)
 #define ALIOTH_BLOCK_SIZE	4096
 #define ALIOTH_OOPS_BYTES	(16 * 1024 * 1024)
 /* by-name "minidump": mtdoops/block2mtd own sda15 and clobber our dump, but
@@ -335,6 +348,17 @@ static int alioth_write_oops(const char *buf, size_t len)
 					alioth_dump_bdev = NULL;
 					return alioth_write_at(dev, 0, buf, len);
 				}
+				/* The real size of the target decides how many
+				 * snapshot slots fit; a 20 MiB window does not
+				 * necessarily match a smaller fallback part. */
+				WRITE_ONCE(alioth_dump_bytes,
+					   bdev_nr_bytes(alioth_dump_bdev));
+				pr_info("alioth: dump %s %llu MiB, window %u MiB\n",
+					alioth_oops_name,
+					(unsigned long long)
+					(READ_ONCE(alioth_dump_bytes) >> 20),
+					(unsigned int)
+					(ALIOTH_DUMP_WINDOW >> 20));
 				return alioth_write_bdev(alioth_dump_bdev, 0,
 							 buf, len);
 			}
@@ -356,12 +380,17 @@ static int alioth_write_oops(const char *buf, size_t len)
 	if (by_size) {
 		snprintf(alioth_oops_name, sizeof(alioth_oops_name),
 			 "96MiB@%d:%d", MAJOR(by_size), MINOR(by_size));
+		/* Matched on size, so the size is known without reopening. */
+		WRITE_ONCE(alioth_dump_bytes, ALIOTH_DUMP_BYTES);
 		return alioth_write_at(by_size, 0, buf, len);
 	}
 
 	if (by_oops) {
 		snprintf(alioth_oops_name, sizeof(alioth_oops_name), "%s",
 			 by_oops_name);
+		/* Same for the 16 MiB fallback: the beats get clamped to the
+		 * slots that fit after ALIOTH_OOPS_OFFSET. */
+		WRITE_ONCE(alioth_dump_bytes, ALIOTH_OOPS_BYTES);
 		return alioth_write_at(by_oops, ALIOTH_OOPS_OFFSET, buf, len);
 	}
 
@@ -2657,6 +2686,196 @@ static int __init alioth_gate_level(void)
 	return digits ? value : -1;
 }
 
+/*
+ * Runtime option bits.
+ *
+ * Second patchable field, same carrier and same reason as the gate above:
+ * four hex digits in .rodata that the packaging step rewrites, so one image
+ * can answer several questions (bind the GPU or not, seed the splash or
+ * not, ...) instead of costing a CI round each.  The bit assignments live in
+ * include/linux/alioth_probe.h.
+ *
+ * Read through a volatile pointer for the same reason as the gate: the
+ * compiler can see the contents of this array and would otherwise fold every
+ * answer to zero.
+ *
+ * Unlike the gate, this must work at any time and from any context: the kgsl
+ * trace below is called from drivers/gpu/msm/, including that driver's
+ * device_initcall, which runs before alioth_bootlog_init().  Hence no lock,
+ * no buffer allocation, no printk and no cached copy - just the field.
+ */
+static const char alioth_opt_field[] = "alioth.opt=0000";
+
+unsigned int alioth_opt_bits(void)
+{
+	const volatile char *p = alioth_opt_field;
+	unsigned int bits = 0;
+	int digits;
+
+	while (*p && *p != '=')
+		p++;
+	if (*p == '=')
+		p++;
+
+	/* Four digits, high nibble first.  A digit that is not hex ends the
+	 * parse, so an unpatched or truncated field reads back as the digits
+	 * it does contain (0 for a field with no digits at all). */
+	for (digits = 0; digits < 4; digits++, p++) {
+		unsigned int nibble;
+
+		if (*p >= '0' && *p <= '9')
+			nibble = (unsigned int)(*p - '0');
+		else if (*p >= 'a' && *p <= 'f')
+			nibble = (unsigned int)(*p - 'a') + 10;
+		else if (*p >= 'A' && *p <= 'F')
+			nibble = (unsigned int)(*p - 'A') + 10;
+		else
+			break;
+		bits = (bits << 4) | nibble;
+	}
+
+	return bits;
+}
+
+bool alioth_opt(unsigned int bit)
+{
+	return (alioth_opt_bits() & bit) != 0;
+}
+
+/*
+ * KGSL activity trace.
+ *
+ * The vendor GL stack reaches the GPU only through /dev/kgsl-3d0 (libgsl.so
+ * opens it and never renderD128), so these four calls are the kernel-side
+ * evidence for "the display userspace touched the GPU, and where did it
+ * stop".  They are called from drivers/gpu/msm/ in process context,
+ * including from that driver's device_initcall, i.e. before
+ * alioth_bootlog_init() below has run: static arrays and pr_info() only, no
+ * lock, no buffer, nothing to initialise first.
+ */
+#define ALIOTH_KGSL_TRACE_MAX	96
+#define ALIOTH_KGSL_FAIL_MAX	8
+#define ALIOTH_KGSL_TGID_MAX	4
+
+/* tgid of the processes that opened /dev/kgsl-3d0 successfully; 0 = free. */
+static int alioth_kgsl_tgid[ALIOTH_KGSL_TGID_MAX];
+static unsigned int alioth_kgsl_trace_nr;
+static unsigned int alioth_kgsl_fail_nr;
+
+/*
+ * Output budget.  A GL client can issue thousands of ioctls per second, so
+ * the trace is bounded twice: 96 lines in total, after which everything is
+ * dropped except the first 8 failures (ret != 0) - a failing ioctl is the
+ * interesting one, but a client failing in a loop must not be able to fill
+ * the log either.  ALIOTH_OPT_KGSL_VERBOSE lifts the 96-line limit and keeps
+ * every failure, but still samples successes one in 16 for the same reason.
+ *
+ * The counters are plain increments on purpose: two CPUs racing can drop or
+ * repeat a line, which is irrelevant for a trace budget.  An atomic here
+ * would only add a locked instruction to every GPU ioctl.
+ */
+static bool alioth_kgsl_want_trace(long ret)
+{
+	unsigned int n = alioth_kgsl_trace_nr++;
+
+	if (alioth_opt(ALIOTH_OPT_KGSL_VERBOSE))
+		return ret != 0 || (n & 0xf) == 0;
+	if (n < ALIOTH_KGSL_TRACE_MAX)
+		return true;
+	if (ret && alioth_kgsl_fail_nr < ALIOTH_KGSL_FAIL_MAX) {
+		alioth_kgsl_fail_nr++;
+		return true;
+	}
+
+	return false;
+}
+
+/*
+ * Remember which processes hold the GPU, so the task dumper can walk all of
+ * their threads: the layer-stitch worker renames itself with
+ * prctl(PR_SET_NAME) and is therefore invisible to a comm match.
+ */
+static void alioth_kgsl_note_tgid(int tgid)
+{
+	unsigned int i;
+
+	if (tgid <= 0)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(alioth_kgsl_tgid); i++)
+		if (READ_ONCE(alioth_kgsl_tgid[i]) == tgid)
+			return;
+
+	for (i = 0; i < ARRAY_SIZE(alioth_kgsl_tgid); i++) {
+		if (!READ_ONCE(alioth_kgsl_tgid[i])) {
+			WRITE_ONCE(alioth_kgsl_tgid[i], tgid);
+			return;
+		}
+	}
+
+	/* Table full: a reopen of a registered tgid is a no-op above, and a
+	 * fifth distinct GL client is not expected on this device. */
+}
+
+static bool alioth_kgsl_is_tgid(int tgid)
+{
+	unsigned int i;
+
+	if (tgid <= 0)
+		return false;
+
+	for (i = 0; i < ARRAY_SIZE(alioth_kgsl_tgid); i++)
+		if (READ_ONCE(alioth_kgsl_tgid[i]) == tgid)
+			return true;
+
+	return false;
+}
+
+/*
+ * A successful open is the anchor the ioctl trace hangs off and happens at
+ * most a few times per boot, so it always prints.  A failed open is the one
+ * that can be retried in a loop by a client that cannot get the device, so
+ * those go through the same budget as everything else and cannot flood the
+ * 2 MiB ring.
+ */
+void alioth_kgsl_open(int tgid, int ret)
+{
+	if (ret && !alioth_kgsl_want_trace(ret))
+		return;
+
+	pr_info("alioth: kgsl open pid=%d tgid=%d comm=%s ret=%d\n",
+		task_pid_nr(current), tgid, current->comm, ret);
+
+	if (!ret)
+		alioth_kgsl_note_tgid(tgid);
+}
+
+void alioth_kgsl_close(int tgid, int ret)
+{
+	if (!alioth_kgsl_want_trace(ret))
+		return;
+
+	pr_info("alioth: kgsl close pid=%d tgid=%d comm=%s ret=%d\n",
+		task_pid_nr(current), tgid, current->comm, ret);
+}
+
+void alioth_kgsl_ioctl(unsigned int nr, long ret)
+{
+	if (!alioth_kgsl_want_trace(ret))
+		return;
+
+	pr_info("alioth: kgsl ioctl nr=%u ret=%ld pid=%d comm=%s\n",
+		nr, ret, task_pid_nr(current), current->comm);
+}
+
+void alioth_kgsl_probe(const char *stage, long ret)
+{
+	if (!alioth_kgsl_want_trace(ret))
+		return;
+
+	pr_info("alioth: kgsl probe %s ret=%ld\n", stage ? stage : "?", ret);
+}
+
 /* Called first thing in setup_arch(): read the gate, reset if it names the
  * entry point.  A site other than 0 keeps running, so the same image can be
  * asked about any single point just by patching the digit.
@@ -3038,7 +3257,9 @@ static int alioth_loop_dump_thread(void *unused)
 	int i;
 
 	for (i = 0; i < ALIOTH_LOOP_DUMP_TIMES; i++) {
-		char live[96];
+		/* Worst case header (gate=-2147483648, opt=ffffffff) is ~92
+		 * chars, so 128 leaves room; scnprintf truncates otherwise. */
+		char live[128];
 		size_t len, hlen;
 
 		/* Busy-wait on CNTVCT rather than msleep(): on this port a thread
@@ -3081,9 +3302,11 @@ static int alioth_loop_dump_thread(void *unused)
 		 * kernel keeps running, the header still advances.
 		 */
 		hlen = scnprintf(live, sizeof(live),
-				 "==== alioth bootlog ==== round=%d t=%us dtb=%08x\n",
+				 "==== alioth bootlog ==== round=%d t=%us dtb=%08x"
+				 " gate=%d opt=%04x\n",
 				 i, (unsigned int)ktime_get_seconds(),
-				 alioth_dtb_stamp());
+				 alioth_dtb_stamp(), alioth_probe_level,
+				 ALIOTH_OPT_BITS());
 		memcpy(alioth_logbuf, live, hlen);
 		len = hlen + alioth_collect_log_at(hlen);
 		alioth_log_len = len;
@@ -3102,21 +3325,59 @@ static int alioth_loop_dump_thread(void *unused)
 /*
  * Independent liveness probe for the gate-49 blind spot.
  *
- * The loop writer always stops at round 11 (~3.8 s), right after vold and
+ * The loop writer used to stop at round 11 (~3.8 s), right after vold and
  * `vdc checkpoint` start, no matter whether the minidump handle is cached
  * or printk is kept off the console.  This thread busy-waits (so it does not
- * depend on timers either) and writes a tiny header plus the kmsg tail to a
- * different offset of the same partition at ~5/10/15 s.  If one of those
- * appears, the kernel, kmsg and block I/O were all still alive at that time
- * and only the loop writer is stuck; if none appear, the kernel or the block
- * layer really is dead before 5 s.
+ * depend on timers either) and writes one snapshot per beat into a slot of
+ * its own, so the earlier snapshots survive.  If a slot holds only the
+ * "start" marker, the kmsg walk under it is what hung; if a slot is missing
+ * altogether, the kernel or the block layer was gone by that beat.
+ *
+ * Layout of the ALIOTH_DUMP_WINDOW (20 MiB) window:
+ *
+ *	[0, 2 MiB)		live slot, rewritten every round by the loop
+ *				writer, so it always holds the newest snapshot
+ *	[2 MiB + n * 2 MiB)	beat n, one full snapshot per beat
+ *
+ * A snapshot is a whole kmsg ring (CONFIG_LOG_BUF_SHIFT=21 -> 2 MiB).  That
+ * size is the point: kmsg_dump_get_buffer() copies the oldest records first,
+ * so the 256 KiB beats used before only ever held the first eighth of the
+ * ring - the least interesting part of a boot that died at 100 s.
  */
-static char alioth_latebuf[256 * 1024];
+static char alioth_latebuf[ALIOTH_LOG_MAX];
 
-/* One 256 KiB slot per beat, so the earlier snapshots survive. */
-#define ALIOTH_LATE_BEATS	30
-#define ALIOTH_LATE_STRIDE	0x40000
-#define ALIOTH_LATE_OFF(i)	(ALIOTH_OOPS_OFFSET + ((i) - 1) * ALIOTH_LATE_STRIDE)
+/* Size of the partition the dump went to, 0 while unknown.  Recorded on the
+ * first successful open so the beats can be clamped to a smaller fallback
+ * target (the 16 MiB "oops" partition) instead of writing past its end.
+ */
+static u64 alioth_dump_bytes;
+
+/* Seconds after this thread starts: dense early, because the loop writer's
+ * own blind spot was 5-15 s, then sparse, because composer execs at ~10 s on
+ * a clean /data and ~102 s on a dirty one. */
+static const unsigned int alioth_late_at[] = {
+	5, 10, 15, 25, 40, 60, 85, 115, 150,
+};
+
+#define ALIOTH_LATE_STRIDE	ALIOTH_LOG_MAX
+#define ALIOTH_LATE_OFF(i)	(ALIOTH_LOG_MAX + ((i) - 1) * ALIOTH_LATE_STRIDE)
+
+static unsigned int alioth_late_slots(void)
+{
+	u64 part = READ_ONCE(alioth_dump_bytes);
+	u64 slots;
+
+	if (!part)
+		return ARRAY_SIZE(alioth_late_at);	/* unknown: assume it fits */
+	if (part <= ALIOTH_LOG_MAX)
+		return 0;
+
+	slots = (part - ALIOTH_LOG_MAX) / ALIOTH_LATE_STRIDE;
+	if (slots > ARRAY_SIZE(alioth_late_at))
+		slots = ARRAY_SIZE(alioth_late_at);
+
+	return (unsigned int)slots;
+}
 
 static int alioth_late_dump_thread(void *unused)
 {
@@ -3125,18 +3386,37 @@ static int alioth_late_dump_thread(void *unused)
 		0x0000ff00,	/* green */
 		0x000000ff,	/* blue  */
 	};
-	int i;
+	unsigned int start = (unsigned int)ktime_get_seconds();
+	unsigned int i;
 
-	for (i = 1; i <= ALIOTH_LATE_BEATS; i++) {
-		char hdr[160];
+	/* The live slot ends exactly where the snapshot area starts. */
+	BUILD_BUG_ON(ALIOTH_LATE_OFF(1) != ALIOTH_OOPS_OFFSET);
+
+	for (i = 0; i < ARRAY_SIZE(alioth_late_at); i++) {
+		/* int, because the header prints it with %d (clang 16 + WERROR
+		 * rejects %d against an unsigned int argument). */
+		int beat = (int)i + 1;
+		unsigned int now, want;
+		char hdr[192];
 		size_t hlen, len;
-		loff_t off = ALIOTH_LATE_OFF(i);
+		loff_t off = ALIOTH_LATE_OFF(beat);
 
-		alioth_spin_ms(5000);
+		/* Recomputed every beat: the loop writer is what opens the
+		 * partition, so the target size may still be unknown when this
+		 * thread starts, and a smaller fallback part must never be
+		 * written past its end. */
+		if (i >= alioth_late_slots())
+			break;
+
+		want = start + alioth_late_at[i];
+		now = (unsigned int)ktime_get_seconds();
+		if (want > now)
+			alioth_spin_ms((want - now) * 1000);
+
 		/* Paint first: the colour proves the CPU still runs even if the
 		 * block write below never returns. */
 		if (alioth_paint_enabled())
-			alioth_fb_fill(beat_colors[(i - 1) % ARRAY_SIZE(beat_colors)]);
+			alioth_fb_fill(beat_colors[i % ARRAY_SIZE(beat_colors)]);
 		/*
 		 * Marker before the kmsg walk: if only "start" reaches the
 		 * partition, the kmsg dump spinlock is what the loop writer
@@ -3144,9 +3424,11 @@ static int alioth_late_dump_thread(void *unused)
 		 * this beat.
 		 */
 		hlen = scnprintf(hdr, sizeof(hdr),
-				 "==== late %d start t=%us dtb=%08x ====\n", i,
+				 "==== late %d start t=%us dtb=%08x"
+				 " gate=%d opt=%04x ====\n", beat,
 				 (unsigned int)ktime_get_seconds(),
-				 alioth_dtb_stamp());
+				 alioth_dtb_stamp(), alioth_probe_level,
+				 ALIOTH_OPT_BITS());
 		if (alioth_dump_bdev)
 			alioth_write_bdev(alioth_dump_bdev, off, hdr, hlen);
 		else
@@ -3158,7 +3440,7 @@ static int alioth_late_dump_thread(void *unused)
 						    hlen);
 		len += scnprintf(alioth_latebuf + len,
 				 sizeof(alioth_latebuf) - len,
-				 "==== late %d done t=%us ====\n", i,
+				 "==== late %d done t=%us ====\n", beat,
 				 (unsigned int)ktime_get_seconds());
 		if (alioth_dump_bdev)
 			alioth_write_bdev(alioth_dump_bdev, off, alioth_latebuf,
@@ -3213,6 +3495,12 @@ static void alioth_show_tasks(void)
 		 * by a comm-prefix match. */
 		if (composer_pid && task_tgid_vnr(p) == composer_pid)
 			want = true;
+		/* Same for every thread of a process that holds kgsl: the real
+		 * renderer behind /dev/kgsl-3d0 may well be another process
+		 * (the GL/EGL blob's own worker), and its tgid is the only
+		 * handle we have on it. */
+		if (alioth_kgsl_is_tgid(task_tgid_vnr(p)))
+			want = true;
 		if (!strncmp(p->comm, "surfaceflinger", 14))
 			want = true;
 		if (!want)
@@ -3235,6 +3523,7 @@ static int alioth_taskdump_thread(void *unused)
 	/* Seconds after composer exec to dump the display tasks. */
 	static const unsigned int after[] = {
 		1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25,
+		30, 45, 60,
 	};
 	/* Fallback absolute times if the exec marker never appears. */
 	static const unsigned int fallback[] = {
@@ -3244,7 +3533,10 @@ static int alioth_taskdump_thread(void *unused)
 	unsigned int base = 0;
 	unsigned int i;
 
-	for (i = 0; i < 260; i++) {
+	/* 260 iterations at 500 ms only reach ~130 s, while composer can exec
+	 * at ~102 s on a dirty /data; the +30/+45/+60 s samples therefore need
+	 * the loop to live ~200 s. */
+	for (i = 0; i < 400; i++) {
 		unsigned int t, exec_t;
 
 		alioth_spin_ms(500);
@@ -3301,6 +3593,12 @@ static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
 
+	/* Record which option mask this boot was packaged with: the line lands
+	 * in kmsg, i.e. in the body of the minidump as well, so a dump can
+	 * never be mistaken for one from a different gate/opt combination. */
+	pr_info("alioth: opt=0x%04x gate=%d\n", ALIOTH_OPT_BITS(),
+		alioth_probe_level);
+
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)
 		return -ENOMEM;
@@ -3329,9 +3627,17 @@ static int __init alioth_bootlog_init(void)
 		task = kthread_run(alioth_beat_thread, NULL, "alioth-beat");
 		if (IS_ERR(task))
 			pr_emerg("alioth-bootlog: no beat thread\n");
-		task = kthread_run(alioth_taskdump_thread, NULL, "alioth-tasks");
-		if (IS_ERR(task))
-			pr_emerg("alioth-bootlog: no task dump thread\n");
+		if (alioth_opt(ALIOTH_OPT_NO_TASKS)) {
+			/* The task dumper busy-waits on a CPU for ~200 s; skip it
+			 * when the boot is about something else. */
+			pr_info("alioth: task dumper off (opt=0x%04x)\n",
+				ALIOTH_OPT_BITS());
+		} else {
+			task = kthread_run(alioth_taskdump_thread, NULL,
+					   "alioth-tasks");
+			if (IS_ERR(task))
+				pr_emerg("alioth-bootlog: no task dump thread\n");
+		}
 		return 0;
 	}
 

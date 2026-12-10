@@ -5,6 +5,7 @@
  */
 
 #include <uapi/linux/sched/types.h>
+#include <linux/alioth_probe.h>
 #include <linux/ctype.h>
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
@@ -19,6 +20,7 @@
 #include <linux/of_fdt.h>
 #include <linux/libfdt.h>
 #include <linux/pm_runtime.h>
+#include <linux/sched.h>
 #include <linux/security.h>
 #include <linux/sort.h>
 #include <asm/cacheflush.h>
@@ -1219,6 +1221,7 @@ static int kgsl_release(struct inode *inodep, struct file *filep)
 	result = kgsl_close_device(device);
 	pm_runtime_put(&device->pdev->dev);
 
+	ALIOTH_KGSL_CLOSE(task_tgid_vnr(current), result);
 	return result;
 }
 
@@ -1273,6 +1276,7 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 	device = kgsl_get_minor(minor);
 	if (device == NULL) {
 		pr_err("kgsl: No device found\n");
+		ALIOTH_KGSL_OPEN(task_tgid_vnr(current), -ENODEV);
 		return -ENODEV;
 	}
 
@@ -1281,6 +1285,7 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 		dev_err(device->dev,
 			     "Runtime PM: Unable to wake up the device, rc = %d\n",
 			     result);
+		ALIOTH_KGSL_OPEN(task_tgid_vnr(current), result);
 		return result;
 	}
 	result = 0;
@@ -1316,6 +1321,8 @@ err:
 		kfree(dev_priv);
 		pm_runtime_put(&device->pdev->dev);
 	}
+	/* Exactly one trace per open: the earlier exits above return directly. */
+	ALIOTH_KGSL_OPEN(task_tgid_vnr(current), result);
 	return result;
 }
 
@@ -5381,8 +5388,10 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	int status = -EINVAL;
 
 	status = _register_device(device);
-	if (status)
+	if (status) {
+		ALIOTH_KGSL_PROBE("register", status);
 		return status;
+	}
 
 	/* Disable the sparse ioctl invocation as they are not used */
 	device->flags &= ~KGSL_FLAG_SPARSE;
@@ -5390,14 +5399,17 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	kgsl_device_debugfs_init(device);
 
 	status = kgsl_pwrctrl_init(device);
-	if (status)
+	if (status) {
+		ALIOTH_KGSL_PROBE("pwrctrl", status);
 		goto error;
+	}
 
 	device->events_worker = kthread_create_worker(0, "kgsl-events");
 
 	if (IS_ERR(device->events_worker)) {
 		status = PTR_ERR(device->events_worker);
 		dev_err(device->dev, "Failed to create events worker ret=%d\n", status);
+		ALIOTH_KGSL_PROBE("events-worker", status);
 		goto error_pwrctrl_close;
 	}
 
@@ -5407,6 +5419,7 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 				device->reg_len, device->name)) {
 		dev_err(device->dev, "request_mem_region failed\n");
 		status = -ENODEV;
+		ALIOTH_KGSL_PROBE("mem-region", status);
 		goto error_pwrctrl_close;
 	}
 
@@ -5416,13 +5429,16 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	if (device->reg_virt == NULL) {
 		dev_err(device->dev, "ioremap failed\n");
 		status = -ENODEV;
+		ALIOTH_KGSL_PROBE("ioremap", status);
 		goto error_pwrctrl_close;
 	}
 
 	status = kgsl_request_irq(device->pdev, device->pwrctrl.irq_name,
 		kgsl_irq_handler, device);
-	if (status < 0)
+	if (status < 0) {
+		ALIOTH_KGSL_PROBE("irq", status);
 		goto error_pwrctrl_close;
+	}
 
 	device->pwrctrl.interrupt_num = status;
 	disable_irq(device->pwrctrl.interrupt_num);
@@ -5433,13 +5449,17 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	timer_setup(&device->idle_timer, kgsl_timer, 0);
 
 	status = kgsl_mmu_probe(device);
-	if (status != 0)
+	if (status != 0) {
+		ALIOTH_KGSL_PROBE("mmu", status);
 		goto error_pwrctrl_close;
+	}
 
 	/* Check to see if our device can perform DMA correctly */
 	status = dma_set_coherent_mask(&device->pdev->dev, KGSL_DMA_BIT_MASK);
-	if (status)
+	if (status) {
+		ALIOTH_KGSL_PROBE("dma-mask", status);
 		goto error_close_mmu;
+	}
 
 	/* Allocate memory for dma_parms and set the max_seg_size */
 	device->dev->dma_parms =
@@ -5458,8 +5478,10 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	kgsl_init_page_pools(device);
 
 	status = kgsl_reclaim_init(device);
-	if (status)
+	if (status) {
+		ALIOTH_KGSL_PROBE("reclaim", status);
 		goto error_close_mmu;
+	}
 
 	idr_init(&device->timelines);
 	spin_lock_init(&device->timelines_lock);
@@ -5492,6 +5514,7 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	/* Initialize common sysfs entries */
 	kgsl_pwrctrl_init_sysfs(device);
 
+	ALIOTH_KGSL_PROBE("done", 0);
 	return 0;
 
 error_close_mmu:

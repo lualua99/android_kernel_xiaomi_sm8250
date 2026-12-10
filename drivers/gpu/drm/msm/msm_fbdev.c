@@ -10,6 +10,7 @@
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_prime.h>
+#include <linux/alioth_probe.h>
 
 #if IS_ENABLED(CONFIG_ALIOTH_BOOTLOG)
 /* Seed the fbdev buffer from the bootloader splash (see alioth_bootlog). */
@@ -127,7 +128,17 @@ static int msm_fbdev_create(struct drm_fb_helper *helper,
 	fbi->fix.smem_len = bo->size;
 
 #if IS_ENABLED(CONFIG_ALIOTH_BOOTLOG)
-	alioth_fbdev_splash(fbi);
+	/*
+	 * "alioth.opt" bit 1 skips the vendor logo seed only.  The guard sits
+	 * at the call site, so the seeding function is never entered: no
+	 * splash region is read and no pixel of the fbdev buffer is written.
+	 * The first commit below still happens, which keeps "display path
+	 * broken" separable from "logo painted".
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_NO_SPLASH))
+		pr_info("alioth: splash seed skipped by alioth.opt\n");
+	else
+		alioth_fbdev_splash(fbi);
 #endif
 
 	DBG("par=%p, %dx%d", fbi->par, fbi->var.xres, fbi->var.yres);
@@ -187,6 +198,11 @@ struct drm_fb_helper *msm_fbdev_init(struct drm_device *dev)
 	if (alioth_splash_wanted() && helper->fbdev)
 		drm_fb_helper_set_par(helper->fbdev);
 #endif
+
+	/* End of fbdev init: fb0 is registered and its mode has been forced. */
+	if (helper->fbdev)
+		pr_info("alioth: fbdev fb0 %ux%u ready\n",
+			helper->fbdev->var.xres, helper->fbdev->var.yres);
 
 	return helper;
 

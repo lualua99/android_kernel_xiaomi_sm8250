@@ -9,6 +9,26 @@
  * ("alioth.probe=NN", two digits) that selects which site resets the machine,
  * so one build can be asked about any single point without rebuilding.  See
  * drivers/soc/qcom/alioth_bootlog.c for the gate itself.
+ *
+ * "alioth.opt=XXXX" is the second patchable field: four hex digits of runtime
+ * option bits.  One image can therefore also be asked several different
+ * questions (bind the GPU or not, seed the splash or not, ...) instead of
+ * costing a CI round each.  tools/alioth/pack2.py writes both fields.
+ */
+#define ALIOTH_OPT_NO_KGSL	(1U << 0)	/* never bind the vendor GPU */
+#define ALIOTH_OPT_NO_SPLASH	(1U << 1)	/* skip the vendor logo seed */
+/* Lift the kgsl trace budget: every failure, one success in 16 (a GL client
+ * can issue thousands of ioctls per second, so "every call" would flood). */
+#define ALIOTH_OPT_KGSL_VERBOSE	(1U << 2)
+#define ALIOTH_OPT_NO_TASKS	(1U << 3)	/* do not start the task dumper */
+#define ALIOTH_OPT_ALL		0x0fU
+
+/*
+ * KGSL activity trace.  The vendor GL stack reaches the GPU only through
+ * /dev/kgsl-3d0 (libgsl.so opens it, never renderD128), so this is the one
+ * place where "did the display userspace touch the GPU, and where did it
+ * stop" is observable from the kernel side.  Implemented in
+ * drivers/soc/qcom/alioth_bootlog.c, called from drivers/gpu/msm/.
  */
 #ifdef CONFIG_ALIOTH_BOOTLOG
 extern void alioth_probe_reset(void);
@@ -27,6 +47,16 @@ extern bool alioth_poison_via_image(void);
  * (userland start shifts by ~90s depending on how long /data fsck takes). */
 extern void alioth_note_exec(const char *file, int pid);
 
+/* Runtime option bits from "alioth.opt=XXXX" in the Image. */
+extern unsigned int alioth_opt_bits(void);
+extern bool alioth_opt(unsigned int bit);
+
+/* KGSL activity trace; each call is rate limited inside bootlog.c. */
+extern void alioth_kgsl_open(int tgid, int ret);
+extern void alioth_kgsl_close(int tgid, int ret);
+extern void alioth_kgsl_ioctl(unsigned int nr, long ret);
+extern void alioth_kgsl_probe(const char *stage, long ret);
+
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
 /* Paint the whole panel in a stage colour; the last colour reached is where
@@ -36,6 +66,12 @@ extern void alioth_note_exec(const char *file, int pid);
 #define ALIOTH_SKIP_POISON()	alioth_skip_init_poison()
 #define ALIOTH_POISON_VIA_IMAGE()	alioth_poison_via_image()
 #define ALIOTH_NOTE_EXEC(f, p)		alioth_note_exec(f, p)
+#define ALIOTH_OPT_BITS()		alioth_opt_bits()
+#define ALIOTH_OPT(b)			alioth_opt(b)
+#define ALIOTH_KGSL_OPEN(t, r)		alioth_kgsl_open(t, r)
+#define ALIOTH_KGSL_CLOSE(t, r)		alioth_kgsl_close(t, r)
+#define ALIOTH_KGSL_IOCTL(n, r)		alioth_kgsl_ioctl(n, r)
+#define ALIOTH_KGSL_PROBE(s, r)		alioth_kgsl_probe(s, r)
 #else
 #define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
@@ -44,6 +80,12 @@ extern void alioth_note_exec(const char *file, int pid);
 #define ALIOTH_SKIP_POISON()		false
 #define ALIOTH_POISON_VIA_IMAGE()	false
 #define ALIOTH_NOTE_EXEC(f, p)		do { } while (0)
+#define ALIOTH_OPT_BITS()		0U
+#define ALIOTH_OPT(b)			false
+#define ALIOTH_KGSL_OPEN(t, r)		do { } while (0)
+#define ALIOTH_KGSL_CLOSE(t, r)		do { } while (0)
+#define ALIOTH_KGSL_IOCTL(n, r)		do { } while (0)
+#define ALIOTH_KGSL_PROBE(s, r)		do { } while (0)
 #endif
 
 #endif /* __LINUX_ALIOTH_PROBE_H */

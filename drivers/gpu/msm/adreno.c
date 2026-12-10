@@ -3,6 +3,7 @@
  * Copyright (c) 2002,2007-2021, The Linux Foundation. All rights reserved.
  * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
+#include <linux/alioth_probe.h>
 #include <linux/delay.h>
 #include <linux/input.h>
 #include <linux/io.h>
@@ -1584,6 +1585,18 @@ static int adreno_probe(struct platform_device *pdev)
 
 	device->pdev = pdev;
 
+	/*
+	 * Runtime switch: "alioth.opt" bit 0 unbinds the vendor GPU without a
+	 * rebuild, so one image can compare "kgsl bound" against "kgsl absent"
+	 * and see whether anything else depends on it.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_NO_KGSL)) {
+		dev_info(&pdev->dev, "alioth: vendor kgsl skipped by alioth.opt\n");
+		ALIOTH_KGSL_PROBE("opt-skip", -ENODEV);
+		device->pdev = NULL;
+		return -ENODEV;
+	}
+
 	if (adreno_is_gpu_disabled(adreno_dev)) {
 		dev_err(&pdev->dev, "adreno: GPU is disabled on this device\n");
 		return -ENODEV;
@@ -1595,16 +1608,21 @@ static int adreno_probe(struct platform_device *pdev)
 	adreno_update_soc_hw_revision_quirks(adreno_dev, pdev);
 
 	status = adreno_probe_efuse(pdev, adreno_dev);
-	if (status)
+	if (status) {
+		ALIOTH_KGSL_PROBE("efuse", status);
 		return status;
+	}
 
 	/* Get the chip ID from the DT and set up target specific parameters */
-	if (adreno_identify_gpu(adreno_dev))
+	if (adreno_identify_gpu(adreno_dev)) {
+		ALIOTH_KGSL_PROBE("identify", -ENODEV);
 		return -ENODEV;
+	}
 
 	status = adreno_of_get_power(adreno_dev, pdev);
 	if (status) {
 		device->pdev = NULL;
+		ALIOTH_KGSL_PROBE("of-power", status);
 		return status;
 	}
 
@@ -1616,6 +1634,7 @@ static int adreno_probe(struct platform_device *pdev)
 	status = gmu_core_probe(device);
 	if (status) {
 		device->pdev = NULL;
+		ALIOTH_KGSL_PROBE("gmu", status);
 		return status;
 	}
 
@@ -1643,6 +1662,7 @@ static int adreno_probe(struct platform_device *pdev)
 	status = kgsl_device_platform_probe(device);
 	if (status) {
 		device->pdev = NULL;
+		ALIOTH_KGSL_PROBE("platform_probe", status);
 		return status;
 	}
 
@@ -1733,6 +1753,7 @@ static int adreno_probe(struct platform_device *pdev)
 #endif
 out:
 	if (status) {
+		ALIOTH_KGSL_PROBE("late-init", status);
 		adreno_ringbuffer_close(adreno_dev);
 		kgsl_free_global(device, &device->memstore);
 		kgsl_device_platform_remove(device);
