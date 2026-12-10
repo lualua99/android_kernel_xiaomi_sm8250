@@ -3384,14 +3384,14 @@ int adreno_spin_idle(struct adreno_device *adreno_dev, unsigned int timeout)
 }
 
 /**
- * adreno_idle() - wait for the GPU hardware to go idle
+ * kgsl_adreno_idle() - wait for the GPU hardware to go idle
  * @device: Pointer to the KGSL device structure for the GPU
  *
  * Wait up to ADRENO_IDLE_TIMEOUT milliseconds for the GPU hardware to go quiet.
  * Caller must hold the device mutex, and must not hold the dispatcher mutex.
  */
 
-int adreno_idle(struct kgsl_device *device)
+int kgsl_adreno_idle(struct kgsl_device *device)
 {
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
 	int ret;
@@ -3439,7 +3439,7 @@ static int adreno_suspend_context(struct kgsl_device *device)
 	adreno_profile_process_results(ADRENO_DEVICE(device));
 
 	/* Wait for the device to go idle */
-	return adreno_idle(device);
+	return kgsl_adreno_idle(device);
 }
 
 static void adreno_retry_rbbm_read(struct kgsl_device *device,
@@ -4250,7 +4250,7 @@ static const struct kgsl_functable adreno_functable = {
 	/* Mandatory functions */
 	.regread = adreno_regread,
 	.regwrite = adreno_regwrite,
-	.idle = adreno_idle,
+	.idle = kgsl_adreno_idle,
 	.isidle = adreno_isidle,
 	.suspend_context = adreno_suspend_context,
 	.init = adreno_init,
