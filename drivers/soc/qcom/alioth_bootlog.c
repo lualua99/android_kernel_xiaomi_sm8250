@@ -171,6 +171,13 @@ static unsigned int alioth_parts_seen;
 /* Open handle of the dump partition, kept after the first successful find. */
 static struct block_device *alioth_dump_bdev;
 
+/* Size of the partition the dump went to, 0 while unknown.  Set on the first
+ * successful open, so the late dump thread can clamp its snapshot slots to a
+ * smaller fallback target (the 16 MiB "oops" partition) instead of writing
+ * past its end.  Declared here because alioth_write_oops() is what learns the
+ * size and it comes long before the late dump thread. */
+static u64 alioth_dump_bytes;
+
 /*
  * Is this partition the log dump?
  *
@@ -3345,12 +3352,6 @@ static int alioth_loop_dump_thread(void *unused)
  * ring - the least interesting part of a boot that died at 100 s.
  */
 static char alioth_latebuf[ALIOTH_LOG_MAX];
-
-/* Size of the partition the dump went to, 0 while unknown.  Recorded on the
- * first successful open so the beats can be clamped to a smaller fallback
- * target (the 16 MiB "oops" partition) instead of writing past its end.
- */
-static u64 alioth_dump_bytes;
 
 /* Seconds after this thread starts: dense early, because the loop writer's
  * own blind spot was 5-15 s, then sparse, because composer execs at ~10 s on
