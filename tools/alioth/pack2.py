@@ -17,6 +17,7 @@ working against Images that predate it.
 Everything is patched inside the uncompressed Image before the 0x180000
 pre-pad, so one CI build answers several questions.
 """
+import re
 import struct
 import sys
 
@@ -74,6 +75,13 @@ def main():
     tpl, src, rdisk, site, out = argv[:5]
     grep = argv[5] if len(argv) > 5 else ''
     opt_arg = argv[6] if len(argv) > 6 else None
+    # A hand written call that forgets the empty grep placeholder passes the
+    # opt mask as grep: it lands in alioth.grep and the opt field silently
+    # stays 0000.  Warn instead of guessing which field was meant.
+    if opt_arg is None and re.fullmatch(r'[0-9a-fA-F]{1,4}', grep):
+        print(f"warning: 6th argument '{grep}' looks like an opt mask, not a "
+              f"grep list; for an opt mask pass an empty grep first: "
+              f"... {site} {out} '' {grep}", file=sys.stderr)
     if len(argv) > 7:
         print(__doc__.strip())
         return 1
