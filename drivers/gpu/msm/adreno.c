@@ -1223,6 +1223,7 @@ static int adreno_of_get_power(struct adreno_device *adreno_dev,
 	struct device_node *node = pdev->dev.of_node;
 	struct resource *res;
 	unsigned int timeout;
+	int status;
 
 	if (of_property_read_string(node, "label", &pdev->name)) {
 		dev_err(device->dev, "Unable to read 'label'\n");
@@ -1249,8 +1250,19 @@ static int adreno_of_get_power(struct adreno_device *adreno_dev,
 	device->reg_phys = res->start;
 	device->reg_len = resource_size(res);
 
-	if (adreno_of_get_pwrlevels(adreno_dev, node))
-		return -EINVAL;
+	/*
+	 * alioth 6.1: propagate the real error instead of flattening it to
+	 * -EINVAL.  adreno_of_get_pwrlevels() can return -EPROBE_DEFER from
+	 * dev_pm_opp_of_add_table() (the OPP core resolves clocks[0] through
+	 * clk_get_optional() while building the table), and -EINVAL told the
+	 * platform core the failure was permanent: the driver was never
+	 * retried even after the clock provider finally probed.  Vendor 4.19
+	 * got away with this because gpucc/gdsc were "regulators" there and
+	 * nothing in this path could defer.
+	 */
+	status = adreno_of_get_pwrlevels(adreno_dev, node);
+	if (status)
+		return status;
 
 	/* Get context aware DCVS properties */
 	adreno_of_get_ca_aware_properties(adreno_dev, node);

@@ -85,16 +85,32 @@
 
 		qcom,pm-qos-active-latency = <44>;
 
+		/*
+		 * alioth 6.1: the gcc clocks spell their id out instead of
+		 * using GCC_DDRSS_GPU_AXI_CLK / GCC_GPU_MEMNOC_GFX_CLK from the
+		 * vendor gcc-kona.h.  That header numbers everything from
+		 * GCC_GP1_CLK on one higher than the gcc-sm8250 driver that
+		 * actually binds here (it inserts GCC_CAMERA_SF_AXI_CLK and
+		 * GCC_CAMERA_XO_CLK), so the macros resolved to
+		 * GCC_DDRSS_PCIE_SF_TBU_CLK and GCC_GPU_SNOC_DVM_GFX_CLK: the
+		 * GPU's AXI path and memnoc gates were never enabled.  21 and 37
+		 * are the gcc-sm8250 ids for exactly these two.
+		 *
+		 * "l3_vote" is gone: it hangs off clock_cpucc, which is a
+		 * "qcom,dummycc" node with no driver in this tree, so
+		 * _get_clocks() would return -EPROBE_DEFER from it and that is
+		 * fatal for kgsl_pwrctrl_init().  l3_pwrlevel_probe() treats a
+		 * missing l3_vote as non-fatal.
+		 */
 		clocks = <&clock_gpucc GPU_CC_CXO_CLK>,
-			<&clock_gcc GCC_DDRSS_GPU_AXI_CLK>,
-			<&clock_gcc GCC_GPU_MEMNOC_GFX_CLK>,
+			<&clock_gcc 21>,	/* GCC_DDRSS_GPU_AXI_CLK */
+			<&clock_gcc 37>,	/* GCC_GPU_MEMNOC_GFX_CLK */
 			<&clock_gpucc GPU_CC_CX_GMU_CLK>,
-			<&clock_gpucc GPU_CC_AHB_CLK>,
-			<&clock_cpucc L3_GPU_VOTE_CLK>;
+			<&clock_gpucc GPU_CC_AHB_CLK>;
 
 		clock-names = "rbbmtimer_clk", "mem_clk",
 				"mem_iface_clk", "gmu_clk",
-				"gpu_cc_ahb", "l3_vote";
+				"gpu_cc_ahb";
 
 		qcom,isense-clk-on-level = <1>;
 
@@ -102,11 +118,20 @@
 		qcom,gpubw-dev = <&gpubw>;
 		qcom,bus-control;
 
-		/* GDSC regulator names */
-		regulator-names = "vddcx", "vdd";
-		/* GDSC oxili regulators */
-		vddcx-supply = <&gpu_cx_gdsc>;
-		vdd-supply = <&gpu_gx_gdsc>;
+		/*
+		 * alioth 6.1: vddcx/vdd are dropped.  They were
+		 * <&gpu_cx_gdsc>/<&gpu_gx_gdsc>, i.e. the vendor "GDSC as a
+		 * regulator" shim that this tree does not have, and the phandle
+		 * target nodes exist with no driver behind them, so
+		 * regulator_dev_lookup() returns -EPROBE_DEFER and never
+		 * -ENODEV: the dummy-regulator fallback in _regulator_get() is
+		 * unreachable while the property is there.  Without the
+		 * properties of_get_regulator() returns NULL, the lookup fails
+		 * with -ENODEV and devm_regulator_get(dev, "vdd") hands back the
+		 * dummy regulator (have_full_constraints() is true because
+		 * of_have_populated_dt()), which is exactly the degraded power
+		 * vote we want.
+		 */
 
 		/* GPU OPP data */
 		operating-points-v2 = <&gpu_opp_table>;
@@ -231,6 +256,25 @@
 				qcom,bus-freq-ddr8 = <11>;
 				qcom,bus-min-ddr8 = <11>;
 				qcom,bus-max-ddr8 = <11>;
+
+				/*
+				 * alioth 6.1: plain fallback keys, same values as
+				 * the -ddr8 row.  kgsl_of_property_read_ddrtype()
+				 * only builds "qcom,bus-freq-ddrN" when
+				 * kgsl_get_ddr_type() found /memory:ddr_device_type,
+				 * and the built-in-DT port only carries /memory:reg
+				 * over from the bootloader tree (alioth_dtb.c), so
+				 * ddr_device_type is not visible and the -ddrN keys
+				 * above are unreachable: without these the parse
+				 * fails with "Couldn't read the bus frequency" and
+				 * of-power dies with -EINVAL before anything else.
+				 * ddr8 is the LPDDR5 row, which is what this board
+				 * is - the node keeps qcom,highest-bank-bit = <16>
+				 * and a650 only rewrites that to 15 for type 0x7.
+				 */
+				qcom,bus-freq = <11>;
+				qcom,bus-min = <11>;
+				qcom,bus-max = <11>;
 			};
 
 			qcom,gpu-pwrlevel@1 {
@@ -243,6 +287,11 @@
 				qcom,bus-freq-ddr8 = <8>;
 				qcom,bus-min-ddr8 = <7>;
 				qcom,bus-max-ddr8 = <11>;
+
+				/* plain fallback, see pwrlevel@0 */
+				qcom,bus-freq = <8>;
+				qcom,bus-min = <7>;
+				qcom,bus-max = <11>;
 			};
 
 			qcom,gpu-pwrlevel@2 {
@@ -255,6 +304,11 @@
 				qcom,bus-freq-ddr8 = <2>;
 				qcom,bus-min-ddr8 = <1>;
 				qcom,bus-max-ddr8 = <8>;
+
+				/* plain fallback, see pwrlevel@0 */
+				qcom,bus-freq = <2>;
+				qcom,bus-min = <1>;
+				qcom,bus-max = <8>;
 			};
 
 			qcom,gpu-pwrlevel@3 {
@@ -323,14 +377,23 @@
 			<26 10036 0 0>,		/* CNOC off */
 			<26 10036 0 100>;	/* CNOC on */
 
-		regulator-names = "vddcx", "vdd";
-		vddcx-supply = <&gpu_cx_gdsc>;
-		vdd-supply = <&gpu_gx_gdsc>;
-
+		/*
+		 * alioth 6.1: no regulator-names here either.  gmu_regulators_probe()
+		 * returns the error straight out of devm_regulator_get(), and the
+		 * vddcx/vdd phandles point at the vendor GDSC nodes that have no
+		 * driver in this tree, so the GMU probe deferred on -517 forever.
+		 * Every consumer of gmu->cx_gdsc/gx_gdsc is NULL-safe
+		 * (IS_ERR_OR_NULL in gmu_enable_gdsc/gmu_disable_gdsc, "if (ptr)"
+		 * around devm_regulator_put, and the two regulator_set_mode() calls
+		 * are gated on ADRENO_QUIRK_CX_GDSC, which this DT does not set).
+		 *
+		 * The gcc ids are the gcc-sm8250 ones for the same reason as in the
+		 * kgsl node above.
+		 */
 		clocks = <&clock_gpucc GPU_CC_CX_GMU_CLK>,
 				<&clock_gpucc GPU_CC_CXO_CLK>,
-				<&clock_gcc GCC_DDRSS_GPU_AXI_CLK>,
-				<&clock_gcc GCC_GPU_MEMNOC_GFX_CLK>,
+				<&clock_gcc 21>,	/* GCC_DDRSS_GPU_AXI_CLK */
+				<&clock_gcc 37>,	/* GCC_GPU_MEMNOC_GFX_CLK */
 				<&clock_gpucc GPU_CC_AHB_CLK>,
 				<&clock_aop QDSS_CLK>;
 
