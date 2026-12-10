@@ -2,7 +2,8 @@
 #ifndef __LINUX_ALIOTH_PROBE_H
 #define __LINUX_ALIOTH_PROBE_H
 
-#include <linux/types.h>
+#include <linux/stddef.h>	/* false, for the stubs below */
+#include <linux/types.h>	/* bool, u64 */
 
 /*
  * Boot progress probes for the alioth port.  The image carries a gate value

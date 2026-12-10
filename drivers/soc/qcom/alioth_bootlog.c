@@ -345,6 +345,12 @@ static int alioth_write_oops(const char *buf, size_t len)
 			label = alioth_part_label(bdev);
 
 			if (label && !strcmp(label, "minidump")) {
+				/* Read the size before dropping the read handle:
+				 * the write handle below can fail, and the late
+				 * dump thread must never guess how much room the
+				 * target has. */
+				u64 part = bdev_nr_bytes(bdev);
+
 				snprintf(alioth_oops_name,
 					 sizeof(alioth_oops_name), "%s",
 					 dev_name(&bdev->bd_device));
@@ -353,13 +359,13 @@ static int alioth_write_oops(const char *buf, size_t len)
 						FMODE_WRITE | FMODE_READ, NULL);
 				if (IS_ERR(alioth_dump_bdev)) {
 					alioth_dump_bdev = NULL;
+					WRITE_ONCE(alioth_dump_bytes, part);
 					return alioth_write_at(dev, 0, buf, len);
 				}
 				/* The real size of the target decides how many
 				 * snapshot slots fit; a 20 MiB window does not
 				 * necessarily match a smaller fallback part. */
-				WRITE_ONCE(alioth_dump_bytes,
-					   bdev_nr_bytes(alioth_dump_bdev));
+				WRITE_ONCE(alioth_dump_bytes, part);
 				pr_info("alioth: dump %s %llu MiB, window %u MiB\n",
 					alioth_oops_name,
 					(unsigned long long)
@@ -2781,12 +2787,16 @@ static unsigned int alioth_kgsl_fail_nr;
  * repeat a line, which is irrelevant for a trace budget.  An atomic here
  * would only add a locked instruction to every GPU ioctl.
  */
-static bool alioth_kgsl_want_trace(long ret)
+static bool alioth_kgsl_want_trace(long ret, bool event)
 {
 	unsigned int n = alioth_kgsl_trace_nr++;
 
+	/* In verbose mode the events (open/close/probe) are never sampled
+	 * away - only the ioctl stream is, because that is the one that can
+	 * arrive thousands of times per second.  Sampling an event could drop
+	 * the "close ret=0" that tells the sequence apart from a leak. */
 	if (alioth_opt(ALIOTH_OPT_KGSL_VERBOSE))
-		return ret != 0 || (n & 0xf) == 0;
+		return event || ret != 0 || (n & 0xf) == 0;
 	if (n < ALIOTH_KGSL_TRACE_MAX)
 		return true;
 	if (ret && alioth_kgsl_fail_nr < ALIOTH_KGSL_FAIL_MAX) {
@@ -2847,7 +2857,7 @@ static bool alioth_kgsl_is_tgid(int tgid)
  */
 void alioth_kgsl_open(int tgid, int ret)
 {
-	if (ret && !alioth_kgsl_want_trace(ret))
+	if (ret && !alioth_kgsl_want_trace(ret, true))
 		return;
 
 	pr_info("alioth: kgsl open pid=%d tgid=%d comm=%s ret=%d\n",
@@ -2859,7 +2869,7 @@ void alioth_kgsl_open(int tgid, int ret)
 
 void alioth_kgsl_close(int tgid, int ret)
 {
-	if (!alioth_kgsl_want_trace(ret))
+	if (!alioth_kgsl_want_trace(ret, true))
 		return;
 
 	pr_info("alioth: kgsl close pid=%d tgid=%d comm=%s ret=%d\n",
@@ -2868,7 +2878,7 @@ void alioth_kgsl_close(int tgid, int ret)
 
 void alioth_kgsl_ioctl(unsigned int nr, long ret)
 {
-	if (!alioth_kgsl_want_trace(ret))
+	if (!alioth_kgsl_want_trace(ret, false))
 		return;
 
 	pr_info("alioth: kgsl ioctl nr=%u ret=%ld pid=%d comm=%s\n",
@@ -2877,7 +2887,7 @@ void alioth_kgsl_ioctl(unsigned int nr, long ret)
 
 void alioth_kgsl_probe(const char *stage, long ret)
 {
-	if (!alioth_kgsl_want_trace(ret))
+	if (!alioth_kgsl_want_trace(ret, true))
 		return;
 
 	pr_info("alioth: kgsl probe %s ret=%ld\n", stage ? stage : "?", ret);
@@ -3373,6 +3383,15 @@ static unsigned int alioth_late_slots(void)
 	if (part <= ALIOTH_LOG_MAX)
 		return 0;
 
+	/*
+	 * The 16 MiB fallback is the vendor "oops" partition, which mtdoops
+	 * already fills with eight 2 MiB records.  Spreading the window over
+	 * it would clobber every one of them, so that target gets exactly one
+	 * snapshot after ALIOTH_OOPS_OFFSET and nothing else.
+	 */
+	if (part == ALIOTH_OOPS_BYTES)
+		return 1;
+
 	slots = (part - ALIOTH_LOG_MAX) / ALIOTH_LATE_STRIDE;
 	if (slots > ARRAY_SIZE(alioth_late_at))
 		slots = ARRAY_SIZE(alioth_late_at);
@@ -3430,6 +3449,12 @@ static int alioth_late_dump_thread(void *unused)
 				 (unsigned int)ktime_get_seconds(),
 				 alioth_dtb_stamp(), alioth_probe_level,
 				 ALIOTH_OPT_BITS());
+		/*
+		 * Without a cached handle the fallback writer picks the offset
+		 * itself (the live slot, or ALIOTH_OOPS_OFFSET), so in that
+		 * degraded mode the beats overwrite each other and only the
+		 * newest survives.  The normal path keeps one slot per beat.
+		 */
 		if (alioth_dump_bdev)
 			alioth_write_bdev(alioth_dump_bdev, off, hdr, hlen);
 		else
