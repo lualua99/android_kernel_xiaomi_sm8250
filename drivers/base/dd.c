@@ -315,7 +315,17 @@ static void deferred_probe_timeout_work_func(struct work_struct *work)
 
 	mutex_lock(&deferred_probe_mutex);
 	list_for_each_entry(p, &deferred_probe_pending_list, deferred_probe)
-		dev_info(p->device, "deferred probe pending\n");
+		/*
+		 * alioth 6.1 bring-up: dev_err_probe() records the defer
+		 * reason (typically "supplier X not ready" from
+		 * device_links_check_suppliers) but only prints it at
+		 * dev_dbg(), i.e. invisible with dynamic debug off, and
+		 * /sys/kernel/debug/devices_deferred is not reachable here
+		 * because the phone never gets to userspace.  Print it.
+		 */
+		dev_info(p->device, "deferred probe pending: %s",
+			 p->device->p->deferred_probe_reason ?:
+			 "no reason recorded\n");
 	mutex_unlock(&deferred_probe_mutex);
 }
 static DECLARE_DELAYED_WORK(deferred_probe_timeout_work, deferred_probe_timeout_work_func);
