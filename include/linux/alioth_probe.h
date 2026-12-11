@@ -29,7 +29,10 @@ struct task_struct;
  * to get that far, and the run usually ends (TEE or otherwise) before it does;
  * this makes the open path observable on an otherwise quiet machine. */
 #define ALIOTH_OPT_KGSL_SELF_OPEN	(1U << 4)
-#define ALIOTH_OPT_ALL		0x1fU
+/* Load every TEE app as stock instead of honouring alioth_skip_ta (see
+ * drivers/misc/qseecom.c).  A/B switch for the TA-load hang. */
+#define ALIOTH_OPT_TA_KEEP_ALL	(1U << 5)
+#define ALIOTH_OPT_ALL		0x3fU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through

@@ -10,6 +10,7 @@
 
 #include <linux/kernel.h>
 #include <linux/string.h>
+#include <linux/alioth_probe.h>	/* opt bits */
 #include <linux/init.h>
 #include <linux/slab.h>
 #include <linux/module.h>
@@ -1520,6 +1521,58 @@ static uint32_t alioth_tz_parse_id(const char **pp)
 }
 
 /*
+ * alioth 6.1: TEE app loads that never come back.
+ *
+ * qseecom_load_app() issues SCM_SVC_TZSCHEDULER/1 (0x72000101) and, on this
+ * port, that call sometimes never returns: the dump shows
+ * "alioth: smc 0x72000101 enter" with no exit and no "resumed" line, which
+ * means the CPU never came back from EL3.  From then on the whole SoC is gone
+ * (every CPU eventually enters EL3), so no kernel timeout can recover it.
+ *
+ * Measured (notes/qseecom-taload.md): the same TA with the same lengths loads
+ * fine in one boot and hangs in the next, so it is not the argument layout.
+ * The TAs that hung so far are the payment/risk ones (soter64, gpeid,
+ * miriskm); none of them is needed by the display path.  Refuse them by name
+ * with -ENOENT (the same thing the caller sees when the TA really is absent)
+ * so the boot keeps going, and keep the list overridable from the cmdline.
+ *
+ *   alioth_skip_ta=            load everything (list empty)
+ *   alioth_skip_ta=a,b         skip exactly these
+ *   alioth.opt=0020            ALIOTH_OPT_TA_KEEP_ALL: ignore the list
+ */
+static char alioth_skip_ta_raw[128] = "soter64,gpeid,miriskm";
+
+static int __init alioth_skip_ta_setup(char *str)
+{
+	if (str)
+		strscpy(alioth_skip_ta_raw, str, sizeof(alioth_skip_ta_raw));
+	else
+		alioth_skip_ta_raw[0] = '\0';
+	return 1;
+}
+early_param("alioth_skip_ta", alioth_skip_ta_setup);
+
+static bool alioth_ta_skipped(const char *name)
+{
+	char list[sizeof(alioth_skip_ta_raw)];
+	char *cursor = list, *tok;
+
+	if (!name || !*name)
+		return false;
+	if (alioth_opt(ALIOTH_OPT_TA_KEEP_ALL))
+		return false;
+
+	strscpy(list, alioth_skip_ta_raw, sizeof(list));
+	while ((tok = strsep(&cursor, ",")) != NULL) {
+		tok = strim(tok);
+		if (*tok && !strcmp(tok, name))
+			return true;
+	}
+
+	return false;
+}
+
+/*
  * No argument: skip every listener id >= 0x4000 (the secure-world side spins
  * forever on those on this TZ).  With a list, for example
  * alioth_tz_skip_lsn=0x4000,0xc000, only the listed ids are refused.
@@ -3001,6 +3054,13 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
 		pr_warn("App (%s) does'nt exist, loading apps for first time\n",
 			(char *)(load_img_req.img_name));
 
+		if (alioth_ta_skipped(load_img_req.img_name)) {
+			pr_warn("alioth: skipping TA load %s (alioth_skip_ta='%s')\n",
+				load_img_req.img_name, alioth_skip_ta_raw);
+			ret = -ENOENT;
+			goto loadapp_err;
+		}
+
 		ret = qseecom_vaddr_map(load_img_req.ifd_data_fd,
 				&pa, &vaddr, &sgt, &attach, &len, &dmabuf);
 		if (ret) {
@@ -3042,6 +3102,24 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
 		if (ret) {
 			pr_err("cache operation failed %d\n", ret);
 			goto loadapp_err;
+		}
+
+		/*
+		 * alioth: what is actually about to be handed to the TZ.
+		 * The 0x72000101 call hangs on some boots and not on others,
+		 * so record the payload's identity (ELF magic, lengths, phys
+		 * address, checksum) for exactly the call that hangs.
+		 */
+		{
+			const u32 *w = (const u32 *)vaddr;
+			u32 sum = 0, i;
+
+			for (i = 0; i < load_img_req.img_len / 4; i++)
+				sum += w[i];
+			pr_info("alioth: taload %s mdt=%u img=%u bufsz=%zu pa=%pa hdr=%08x,%08x,%08x,%08x sum=%08x\n",
+				load_img_req.img_name, load_img_req.mdt_len,
+				load_img_req.img_len, len, &pa,
+				w[0], w[1], w[2], w[3], sum);
 		}
 
 		/*  SCM_CALL  to load the app and get the app_id back */
