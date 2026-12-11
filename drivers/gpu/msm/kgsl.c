@@ -1271,6 +1271,48 @@ err:
 	return result;
 }
 
+/*
+ * alioth: start the GPU from the kernel, three seconds into the boot.
+ *
+ * The open path (kgsl_open_device -> ftbl->init/ftbl->start -> _adreno_start)
+ * is otherwise only reached from userland, and every Android boot so far ends
+ * (TEE hang, dump-writer wedge) before the composer or SurfaceFlinger gets
+ * there, so the open-stage markers never fired.  Doing it here asks the same
+ * question on a quiet machine: the last "alioth: kgsl open-stage" line in a
+ * dump is the step that hung.
+ *
+ * Not filp_open(): SELinux is enforcing by 1.6 s and the kernel domain has no
+ * access to /dev/kgsl-3d0 (-EACCES, measured).  Calling open_device() directly
+ * runs exactly the driver side of open(), which is what we want to probe.
+ */
+static struct kgsl_device *alioth_selfstart_device;
+
+static void alioth_kgsl_selfstart_fn(struct work_struct *work)
+{
+	struct kgsl_device *device = alioth_selfstart_device;
+	int ret;
+
+	if (!device)
+		return;
+
+	pr_info("alioth: kgsl self-start enter\n");
+	ret = kgsl_open_device(device);
+	pr_info("alioth: kgsl self-start open ret=%d\n", ret);
+	if (ret)
+		return;
+
+	kgsl_close_device(device);
+	pr_info("alioth: kgsl self-start closed\n");
+}
+
+static DECLARE_DELAYED_WORK(alioth_selfstart_work, alioth_kgsl_selfstart_fn);
+
+void alioth_kgsl_selfstart(struct kgsl_device *device)
+{
+	alioth_selfstart_device = device;
+	schedule_delayed_work(&alioth_selfstart_work, 3 * HZ);
+}
+
 static int kgsl_open(struct inode *inodep, struct file *filep)
 {
 	int result;

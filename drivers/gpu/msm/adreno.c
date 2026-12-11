@@ -1772,6 +1772,10 @@ out:
 		device->pdev = NULL;
 	}
 
+	/* alioth: ask the open path its question on a quiet machine. */
+	if (!status && ALIOTH_OPT(ALIOTH_OPT_KGSL_SELF_OPEN))
+		alioth_kgsl_selfstart(device);
+
 	return status;
 }
 

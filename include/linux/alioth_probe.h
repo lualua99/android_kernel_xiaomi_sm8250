@@ -24,10 +24,12 @@ struct task_struct;
  * can issue thousands of ioctls per second, so "every call" would flood). */
 #define ALIOTH_OPT_KGSL_VERBOSE	(1U << 2)
 #define ALIOTH_OPT_NO_TASKS	(1U << 3)	/* do not start the task dumper */
-/* Open /dev/kgsl-3d0 from a kernel thread ~3 s into the boot.  The kgsl open
- * path is otherwise only reached when Android's composer/SurfaceFlinger happens
- * to get that far, and the run usually ends (TEE or otherwise) before it does;
- * this makes the open path observable on an otherwise quiet machine. */
+/* Exercise the kgsl open path from the kernel ~3 s into the boot, by calling
+ * kgsl_open_device() directly (see drivers/gpu/msm/kgsl.c).  The path is
+ * otherwise only reached when Android's composer/SurfaceFlinger gets that far,
+ * and the run usually ends before it does -- outright filp_open() is no use
+ * here: SELinux is enforcing by 1.6 s and the "kernel" domain is denied the
+ * gpu_device node (-EACCES, measured md_g49_d7a1e1c9ad13_opt0010). */
 #define ALIOTH_OPT_KGSL_SELF_OPEN	(1U << 4)
 /* Load every TEE app as stock instead of honouring alioth_skip_ta (see
  * drivers/misc/qseecom.c).  A/B switch for the TA-load hang. */
@@ -71,6 +73,10 @@ extern void alioth_kgsl_probe(const char *stage, long ret);
  * when open() returns, so a hang inside open() and a userland that never
  * opened the device look identical in a dump; these markers separate them. */
 extern void alioth_kgsl_open_stage(const char *stage);
+/* Defined in drivers/gpu/msm/kgsl.c when ALIOTH_OPT_KGSL_SELF_OPEN is set;
+ * called from adreno_probe() to schedule the self-start. */
+struct kgsl_device;
+extern void alioth_kgsl_selfstart(struct kgsl_device *device);
 
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */
