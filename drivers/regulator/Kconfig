@@ -983,6 +983,22 @@ config REGULATOR_QCOM_RPMH
 	  control allows for voting on regulator state between multiple
 	  processors within the SoC.
 
+config REGULATOR_RPMH
+	tristate "Qualcomm Technologies, Inc. Legacy RPMh regulator driver"
+	depends on QCOM_RPMH || (QCOM_RPMH=n && COMPILE_TEST)
+	depends on QCOM_COMMAND_DB || (QCOM_COMMAND_DB=n && COMPILE_TEST)
+	help
+	  This driver supports control of PMIC regulators via the RPMh
+	  hardware block using the vendor device tree binding
+	  ("qcom,rpmh-vrm-regulator", "qcom,rpmh-arc-regulator" and
+	  "qcom,rpmh-xob-regulator" resource nodes which name their RPMh
+	  resource through qcom,resource-name).  It covers the VRM, ARC
+	  (CPR level) and XOB accelerators.
+
+	  This is not a replacement for REGULATOR_QCOM_RPMH: that one binds
+	  to the upstream per-PMIC "qcom,pm8150-rpmh-regulators" nodes and
+	  has no ARC support.  Select this one for vendor device trees.
+
 config REGULATOR_QCOM_SMD_RPM
 	tristate "Qualcomm SMD based RPM regulator driver"
 	depends on QCOM_SMD_RPM
