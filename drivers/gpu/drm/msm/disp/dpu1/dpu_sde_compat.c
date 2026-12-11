@@ -326,6 +326,61 @@ int alioth_sde_install_crtc_props(struct drm_crtc *crtc)
 }
 
 /*
+ * The connector's "capabilities" blob has to carry the vendor key=value text,
+ * not an empty placeholder.
+ *
+ * libsdedrm's sde_drm::DRMConnector::ParseCapabilities() walks this blob and
+ * sets DRMConnectorInfo::is_primary only when it finds the value "primary"
+ * (it compares a 7-char string, see 0x22304 in libsdedrm.so).  With an empty
+ * blob is_primary stayed false, sdm::HWCSession::CreatePrimaryDisplay()
+ * therefore returned -22 *without logging anything* (its only silent exit is
+ * "walked the display map and found no primary"), and HWCSession::Init()
+ * jumped into its Deinit() error path, which locks DisplayLocker[0] a second
+ * time while Init still holds it -- the composer deadlock.
+ *
+ * Keys and order mirror dsi_conn_set_info_blob() in the vendor 4.19 tree;
+ * only the keys libsdedrm actually reads are emitted (display type, panel
+ * name, panel mode, qsync/dfps/dyn bitclk support, mdp_transfer_time_us,
+ * panel orientation).  Values come from the k11a panel dtsi: command mode,
+ * DSC, no qsync/dfps, first timing's mdp-transfer-time-us = 14000.
+ */
+#define ALIOTH_PANEL_NAME "xiaomi 38 08 0a cmd mode dsc dsi panel"
+#define ALIOTH_CONN_CAPABILITIES			\
+	"display type=primary\n"			\
+	"panel name=" ALIOTH_PANEL_NAME "\n"		\
+	"panel mode=command\n"				\
+	"qsync support=false\n"			\
+	"dfps support=false\n"				\
+	"dyn bitclk support=false\n"			\
+	"mdp_transfer_time_us=14000\n"			\
+	"panel orientation=0\n"
+
+static void alioth_sde_add_conn_capabilities(struct drm_connector *conn)
+{
+	struct drm_property_blob *blob;
+	struct drm_property *prop;
+	int len = (int)strlen(ALIOTH_CONN_CAPABILITIES);
+
+	blob = drm_property_create_blob(conn->dev, len,
+					ALIOTH_CONN_CAPABILITIES);
+	if (IS_ERR(blob)) {
+		DRM_ERROR("failed to create connector capabilities blob\n");
+		return;
+	}
+
+	prop = drm_property_create(conn->dev,
+				   ALIOTH_SDE_FLAGS | DRM_MODE_PROP_BLOB,
+				   "capabilities", 0);
+	if (!prop) {
+		DRM_ERROR("failed to create connector capabilities property\n");
+		return;
+	}
+
+	/* Real blob id: libsdedrm reads it back with drmModeGetPropertyBlob. */
+	drm_object_attach_property(&conn->base, prop, blob->base.id);
+}
+
+/*
  * Connector properties, as sde_connector_init() does.  CreatePrimaryDisplay()
  * begins with the connector, so this is where it looks first.
  */
@@ -333,9 +388,24 @@ int alioth_sde_install_connector_props(struct drm_connector *conn)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(alioth_sde_conn_props); i++)
+	for (i = 0; i < ARRAY_SIZE(alioth_sde_conn_props); i++) {
+		/* capabilities is built with real content just below */
+		if (!strcmp(alioth_sde_conn_props[i].name, "capabilities"))
+			continue;
 		alioth_sde_add_plain(conn->dev, &conn->base,
 				     &alioth_sde_conn_props[i]);
+	}
+
+	/*
+	 * Only the DSI connector is the primary display.  A second connector
+	 * claiming "display type=primary" would make sdm's display map
+	 * ambiguous, so the others keep an empty blob.
+	 */
+	if (conn->connector_type == DRM_MODE_CONNECTOR_DSI)
+		alioth_sde_add_conn_capabilities(conn);
+	else
+		alioth_sde_add_plain(conn->dev, &conn->base,
+				     &alioth_sde_conn_props[0]);
 
 	alioth_sde_add_enum(conn->dev, &conn->base, "qsync_mode",
 			    alioth_sde_qsync_mode,
