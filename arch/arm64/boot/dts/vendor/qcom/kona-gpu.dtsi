@@ -390,16 +390,25 @@
 		 * The gcc ids are the gcc-sm8250 ones for the same reason as in the
 		 * kgsl node above.
 		 */
+		/*
+		 * alioth 6.1: the vendor sixth clock is gone.  4.19 has
+		 * <&clock_aop QDSS_CLK> as "apb_pclk", but clock_aop
+		 * (qcom,sm8250-aoss-qmp) needs an AOP mailbox that no driver in
+		 * this tree provides, so it defers forever and
+		 * gmu_clocks_probe() fails on the last name with -EPROBE_DEFER
+		 * ("dt: Couldn't get GMU clock: apb_pclk"), killing the whole
+		 * kgsl probe.  QDSS_CLK is the GPU trace clock only;
+		 * gmu_enable_clks() walks the array until it hits NULL, and
+		 * clks[0] (gmu_clk, the one that gets a rate) is untouched.
+		 */
 		clocks = <&clock_gpucc GPU_CC_CX_GMU_CLK>,
 				<&clock_gpucc GPU_CC_CXO_CLK>,
 				<&clock_gcc 21>,	/* GCC_DDRSS_GPU_AXI_CLK */
 				<&clock_gcc 37>,	/* GCC_GPU_MEMNOC_GFX_CLK */
-				<&clock_gpucc GPU_CC_AHB_CLK>,
-				<&clock_aop QDSS_CLK>;
+				<&clock_gpucc GPU_CC_AHB_CLK>;
 
 		clock-names = "gmu_clk", "cxo_clk", "axi_clk",
-				"memnoc_clk", "gpu_cc_ahb",
-				"apb_pclk";
+				"memnoc_clk", "gpu_cc_ahb";
 
 		/* AOP mailbox for sending ACD enable and disable messages */
 		mboxes = <&qmp_aop 0>;
