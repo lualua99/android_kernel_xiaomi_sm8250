@@ -18,6 +18,7 @@
 #include "adreno.h"
 #include "kgsl_device.h"
 #include "kgsl_gmu.h"
+#include "kgsl_iommu.h"
 
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "kgsl."
@@ -151,6 +152,16 @@ static int alloc_and_map(struct gmu_device *gmu, struct gmu_memdesc *md,
 
 	if (md->hostptr == NULL)
 		return -ENOMEM;
+
+	/*
+	 * nommu: gmu_iommu_init() skipped the context banks, so there is no
+	 * domain and iommu_map(NULL, ...) would dereference it.  The GMU will
+	 * not find this buffer through its own address translation, but the
+	 * allocation stays valid and start-up fails cleanly instead of
+	 * taking the kernel down.
+	 */
+	if (!domain)
+		return 0;
 
 	ret = iommu_map(domain, md->gmuaddr, md->physaddr, md->size, attrs);
 
@@ -364,6 +375,22 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 	struct gmu_iommu_context *ctx = NULL;
 	int ret, i;
 
+	/*
+	 * alioth 6.1: the GMU context banks are qsmmu-v500 like the GPU SMMU,
+	 * and this tree has no driver for that either, so
+	 * iommu_domain_alloc() hands back NULL ("gmu iommu fail to alloc
+	 * user domain") and kgsl probe dies with -ENODEV before
+	 * kgsl_iommu_probe() ever gets the chance to fall back to nommu.
+	 * Honour the same switch here: no vendor SMMU, no GMU context banks.
+	 * alloc_and_map() then runs with domain == NULL and only keeps the
+	 * physical allocation.
+	 */
+	if (!KGSL_IOMMU_VENDOR_SMMU_SUPPORTED) {
+		dev_info(&gmu->pdev->dev,
+			 "vendor SMMU register API unavailable, using nommu for GMU\n");
+		return 0;
+	}
+
 	of_platform_populate(node, NULL, NULL, &gmu->pdev->dev);
 
 	for (i = 0; i < ARRAY_SIZE(cbs); i++) {
@@ -414,10 +441,12 @@ static void gmu_memory_close(struct gmu_device *gmu)
 		md = &gmu->kmem_entries[i];
 		ctx = &gmu_ctx[md->ctx_idx];
 
-		if (!ctx->domain)
-			continue;
-
-		if (md->gmuaddr && md->mem_type != GMU_ITCM &&
+		/*
+		 * nommu: no domain means nothing was mapped, but the dma
+		 * allocation still has to be released -- skipping the whole
+		 * entry here leaked every GMU buffer on close.
+		 */
+		if (ctx->domain && md->gmuaddr && md->mem_type != GMU_ITCM &&
 				md->mem_type != GMU_DTCM)
 			iommu_unmap(ctx->domain, md->gmuaddr, md->size);
 

@@ -2764,10 +2764,9 @@ static const struct {
  * Reporting -ENODEV from probe lets kgsl_mmu_probe() fall through to the
  * nommu backend, so the character device and the ioctl path still come up
  * while the SMMU rework (qcom,adreno-smmu + adreno_smmu_priv) is pending.
- * Flip this to 1 when that rework lands.
+ * The switch itself lives in kgsl_iommu.h because gmu_iommu_init() honours
+ * it too.
  */
-#define KGSL_IOMMU_VENDOR_SMMU_SUPPORTED 0
-
 static int kgsl_iommu_probe(struct kgsl_device *device)
 {
 	int i;

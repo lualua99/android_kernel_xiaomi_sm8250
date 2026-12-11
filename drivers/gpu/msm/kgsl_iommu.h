@@ -8,6 +8,17 @@
 #include "kgsl_mmu.h"
 
 /*
+ * alioth 6.1: the vendor SMMU register-level API this backend was written
+ * against (DOMAIN_ATTR_CONTEXT_BANK / TTBR0 / CONTEXTIDR / PROCID /
+ * SECURE_VMID / FAULT_MODEL_*) was removed from the kernel, so context banks
+ * cannot be self-programmed any more.  With this at 0 both the GPU MMU
+ * (kgsl_iommu_probe) and the GMU context banks (gmu_iommu_init) skip the
+ * vendor path and kgsl comes up in nommu mode.  Flip to 1 once the
+ * qcom,adreno-smmu + adreno_smmu_priv rework lands.
+ */
+#define KGSL_IOMMU_VENDOR_SMMU_SUPPORTED	0
+
+/*
  * These defines control the address range for allocations that
  * are mapped into all pagetables.
  */
