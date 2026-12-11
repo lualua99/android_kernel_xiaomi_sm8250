@@ -275,4 +275,7 @@ config ALIOTH_BOOTLOG
 	  bootloader.  Used to debug bring-up hangs on devices that have no
 	  accessible UART and where ramoops does not survive a reset.
 
+
+source "drivers/soc/qcom/esoc/Kconfig"
+
 endmenu
