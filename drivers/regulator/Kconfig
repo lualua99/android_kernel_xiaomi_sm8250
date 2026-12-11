@@ -1022,6 +1022,18 @@ config REGULATOR_QCOM_SPMI
 	  Qualcomm SPMI PMICs as a module. The module will be named
 	  "qcom_spmi-regulator".
 
+config REGULATOR_QCOM_GDSC
+	tristate "Qualcomm GDSC as regulator shim"
+	depends on ARCH_QCOM || COMPILE_TEST
+	help
+	  Say Y here to expose the Qualcomm GDSC power switches described by
+	  "qcom,gdsc" device tree nodes as regulators, so drivers that model
+	  their power domains as supplies (kgsl's vddcx/vdd, mdss, camera...)
+	  can regulator_get() them.  This is the vendor 4.19 shim, ported.
+
+	  Say M here to build it as a module. The module will be named
+	  "qcom_gdsc_regulator".
+
 config REGULATOR_QCOM_USB_VBUS
 	tristate "Qualcomm USB Vbus regulator driver"
 	depends on SPMI || COMPILE_TEST
