@@ -376,18 +376,19 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 	int ret, i;
 
 	/*
-	 * alioth 6.1: the GMU context banks are qsmmu-v500 like the GPU SMMU,
-	 * and this tree has no driver for that either, so
-	 * iommu_domain_alloc() hands back NULL ("gmu iommu fail to alloc
-	 * user domain") and kgsl probe dies with -ENODEV before
-	 * kgsl_iommu_probe() ever gets the chance to fall back to nommu.
-	 * Honour the same switch here: no vendor SMMU, no GMU context banks.
-	 * alloc_and_map() then runs with domain == NULL and only keeps the
-	 * physical allocation.
+	 * alioth 6.1: the GMU context banks are qsmmu-v500 like the GPU SMMU.
+	 * drivers/iommu/qcom-qsmmuv500.c implements the plain IOMMU API for
+	 * them, which is all this function needs, so the GMU firmware buffers
+	 * get real IOMMU mappings even though the GPU MMU still runs nommu
+	 * (KGSL_IOMMU_VENDOR_SMMU_SUPPORTED == 0).
+	 *
+	 * If the provider is absent or refuses the attach, degrade to nommu
+	 * instead of failing the whole kgsl probe: the character device then
+	 * still comes up and the log says exactly which side is missing.
 	 */
-	if (!KGSL_IOMMU_VENDOR_SMMU_SUPPORTED) {
+	if (!KGSL_GMU_IOMMU_SUPPORTED) {
 		dev_info(&gmu->pdev->dev,
-			 "vendor SMMU register API unavailable, using nommu for GMU\n");
+			 "nommu for GMU (KGSL_GMU_IOMMU_SUPPORTED=0)\n");
 		return 0;
 	}
 
@@ -399,7 +400,7 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 			ctx = &gmu_ctx[cbs[i].index];
 			ret = gmu_iommu_cb_probe(gmu, ctx, child);
 			if (ret)
-				return ret;
+				goto nommu;
 			iommu_set_fault_handler(ctx->domain,
 					cbs[i].hdlr, ctx);
 			}
@@ -412,6 +413,22 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 				gmu_ctx[i].name);
 			return -EINVAL;
 		}
+	}
+
+	return 0;
+
+nommu:
+	dev_warn(&gmu->pdev->dev,
+		 "GMU %s context bank unavailable (%d), falling back to nommu\n",
+		 gmu_ctx[cbs[i].index].name, ret);
+
+	/* Release whatever the previous iterations managed to attach */
+	for (i = 0; i < ARRAY_SIZE(gmu_ctx); i++) {
+		if (!gmu_ctx[i].domain)
+			continue;
+		iommu_detach_device(gmu_ctx[i].domain, gmu_ctx[i].dev);
+		iommu_domain_free(gmu_ctx[i].domain);
+		gmu_ctx[i].domain = NULL;
 	}
 
 	return 0;
