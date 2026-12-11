@@ -2894,6 +2894,22 @@ void alioth_kgsl_probe(const char *stage, long ret)
 	pr_info("alioth: kgsl probe %s ret=%ld\n", stage ? stage : "?", ret);
 }
 
+/*
+ * Stage markers for the kgsl open path.
+ *
+ * md_g49_7560cc5afbad_opt0000 (2026-12-11): kmsg stops dead 0.03 s after
+ * surfaceflinger exec'd, and there is no "alioth: kgsl open" line.  That line
+ * is printed when open() *returns*, so "hung inside open" and "never called
+ * open" produce the same dump.  These markers are printed unconditionally and
+ * before the call they name, so the last one in a dump is the stage that hung.
+ * Removed together with the rest of the forensic probes (AGENTS 6.3).
+ */
+void alioth_kgsl_open_stage(const char *stage)
+{
+	pr_info("alioth: kgsl open-stage %s pid=%d comm=%s\n",
+		stage ? stage : "?", task_pid_nr(current), current->comm);
+}
+
 /* Called first thing in setup_arch(): read the gate, reset if it names the
  * entry point.  A site other than 0 keeps running, so the same image can be
  * asked about any single point just by patching the digit.

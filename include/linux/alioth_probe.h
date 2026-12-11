@@ -59,6 +59,10 @@ extern void alioth_kgsl_open(int tgid, int ret);
 extern void alioth_kgsl_close(int tgid, int ret);
 extern void alioth_kgsl_ioctl(unsigned int nr, long ret);
 extern void alioth_kgsl_probe(const char *stage, long ret);
+/* Stage markers for the kgsl open path.  "alioth: kgsl open" is printed only
+ * when open() returns, so a hang inside open() and a userland that never
+ * opened the device look identical in a dump; these markers separate them. */
+extern void alioth_kgsl_open_stage(const char *stage);
 
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */
@@ -98,6 +102,7 @@ extern bool alioth_is_display_tgid(int tgid);
 #define ALIOTH_KGSL_CLOSE(t, r)		alioth_kgsl_close(t, r)
 #define ALIOTH_KGSL_IOCTL(n, r)		alioth_kgsl_ioctl(n, r)
 #define ALIOTH_KGSL_PROBE(s, r)		alioth_kgsl_probe(s, r)
+#define ALIOTH_KGSL_OPEN_STAGE(s)	alioth_kgsl_open_stage(s)
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
 #define ALIOTH_TASK_BORN(p)		alioth_task_born(p)
@@ -120,6 +125,7 @@ extern bool alioth_is_display_tgid(int tgid);
 #define ALIOTH_KGSL_CLOSE(t, r)		do { } while (0)
 #define ALIOTH_KGSL_IOCTL(n, r)		do { } while (0)
 #define ALIOTH_KGSL_PROBE(s, r)		do { } while (0)
+#define ALIOTH_KGSL_OPEN_STAGE(s)	do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)
 #define ALIOTH_FUTEX_WAKE(u, n)		do { } while (0)
 #define ALIOTH_TASK_BORN(p)		do { } while (0)

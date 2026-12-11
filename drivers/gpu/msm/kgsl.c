@@ -1240,10 +1240,12 @@ static int kgsl_open_device(struct kgsl_device *device)
 		kgsl_sharedmem_set(device, &device->memstore, 0, 0,
 				device->memstore.size);
 
+		ALIOTH_KGSL_OPEN_STAGE("ftbl-init");
 		result = device->ftbl->init(device);
 		if (result)
 			goto err;
 
+		ALIOTH_KGSL_OPEN_STAGE("ftbl-start");
 		result = device->ftbl->start(device, 0);
 		if (result)
 			goto err;
@@ -1252,8 +1254,11 @@ static int kgsl_open_device(struct kgsl_device *device)
 		 * we start suspend or FT.
 		 */
 		complete_all(&device->hwaccess_gate);
+		ALIOTH_KGSL_OPEN_STAGE("state-active");
 		kgsl_pwrctrl_change_state(device, KGSL_STATE_ACTIVE);
+		ALIOTH_KGSL_OPEN_STAGE("active-count-put");
 		kgsl_active_count_put(device);
+		ALIOTH_KGSL_OPEN_STAGE("device-open-done");
 	}
 	device->open_count++;
 err:
@@ -1280,6 +1285,8 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 		return -ENODEV;
 	}
 
+	ALIOTH_KGSL_OPEN_STAGE("enter");
+
 	result = pm_runtime_get_sync(&device->pdev->dev);
 	if (result < 0) {
 		dev_err(device->dev,
@@ -1290,6 +1297,7 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 	}
 	result = 0;
 
+	ALIOTH_KGSL_OPEN_STAGE("private-create");
 	dev_priv = device->ftbl->device_private_create();
 	if (dev_priv == NULL) {
 		result = -ENOMEM;
@@ -1299,6 +1307,7 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 	dev_priv->device = device;
 	filep->private_data = dev_priv;
 
+	ALIOTH_KGSL_OPEN_STAGE("device-open");
 	result = kgsl_open_device(device);
 	if (result)
 		goto err;
@@ -1308,6 +1317,7 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 	 * after the first start so that the global pagetable mappings
 	 * are set up before we create the per-process pagetable.
 	 */
+	ALIOTH_KGSL_OPEN_STAGE("process-private");
 	dev_priv->process_priv = kgsl_process_private_open(device);
 	if (IS_ERR(dev_priv->process_priv)) {
 		result = PTR_ERR(dev_priv->process_priv);

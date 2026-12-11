@@ -2221,6 +2221,8 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 	unsigned int pmqos_wakeup_vote = device->pwrctrl.pm_qos_wakeup_latency;
 	unsigned int pmqos_active_vote = device->pwrctrl.pm_qos_active_latency;
 
+	ALIOTH_KGSL_OPEN_STAGE("adreno-start");
+
 	/* make sure ADRENO_DEVICE_STARTED is not set here */
 	WARN_ON(test_bit(ADRENO_DEVICE_STARTED, &adreno_dev->priv));
 
@@ -2251,6 +2253,7 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 			KGSL_GPU_CFG_PATH_HIGH);
 
 	/* Put the GPU in a responsive state */
+	ALIOTH_KGSL_OPEN_STAGE("pwr-aware");
 	status = kgsl_pwrctrl_change_state(device, KGSL_STATE_AWARE);
 	if (status)
 		goto error_pwr_off;
@@ -2275,6 +2278,7 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 	 * here to ensure GPU wake-up doesn't fail because of
 	 * halted GPU transactions.
 	 */
+	ALIOTH_KGSL_OPEN_STAGE("gbif-halt");
 	adreno_deassert_gbif_halt(adreno_dev);
 
 	/*
@@ -2283,21 +2287,26 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 	 * timeout fault. If fault flag is set in start path CP init fails.
 	 * Clear gpu fault to avoid such race.
 	 */
+	ALIOTH_KGSL_OPEN_STAGE("gpu-fault");
 	adreno_clear_gpu_fault(adreno_dev);
 
+	ALIOTH_KGSL_OPEN_STAGE("rb-global");
 	adreno_ringbuffer_set_global(adreno_dev, 0);
 
+	ALIOTH_KGSL_OPEN_STAGE("mmu-start");
 	status = kgsl_mmu_start(device);
 	if (status)
 		goto error_boot_oob_clear;
 
 	/* Send OOB request to turn on the GX */
+	ALIOTH_KGSL_OPEN_STAGE("oob-set");
 	status = gmu_core_dev_oob_set(device, oob_gpu);
 	if (status) {
 		gmu_core_snapshot(device);
 		goto error_mmu_off;
 	}
 
+	ALIOTH_KGSL_OPEN_STAGE("hfi-start");
 	status = gmu_core_dev_hfi_start_msg(device);
 	if (status) {
 		gmu_core_snapshot(device);
