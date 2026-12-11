@@ -1310,7 +1310,10 @@ static DECLARE_DELAYED_WORK(alioth_selfstart_work, alioth_kgsl_selfstart_fn);
 void alioth_kgsl_selfstart(struct kgsl_device *device)
 {
 	alioth_selfstart_device = device;
-	schedule_delayed_work(&alioth_selfstart_work, 3 * HZ);
+	/* Half a second, not seconds: md_g49_c440a0a1a32d_opt0010 died at 4.3 s,
+	 * before a 3 s delay would have fired, and the point of this probe is to
+	 * ask the question while the machine is certainly still alive. */
+	schedule_delayed_work(&alioth_selfstart_work, HZ / 2);
 }
 
 static int kgsl_open(struct inode *inodep, struct file *filep)
