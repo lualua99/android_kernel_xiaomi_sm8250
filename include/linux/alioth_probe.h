@@ -79,6 +79,13 @@ extern void alioth_futex_requeue(unsigned long uaddr1, unsigned long uaddr2, int
  * composer's uevent thread is the only thing that can wake the wait that
  * follows GetMaxDisplaysSupported, so we need to know if it ever fires. */
 extern void alioth_drm_event(const char *what, const char *detail);
+/* Is this tgid the display composer?  Needed where a probe cannot rely on
+ * current->comm: the composer renames its threads (uevent, binder). */
+extern bool alioth_is_display_tgid(int tgid);
+/* Experiment: emit one connector hotplug for every connector.  If the
+ * composer's uevent thread is what unblocks the condvar wait after
+ * GetMaxDisplaysSupported, this fires it on demand. */
+extern void alioth_drm_kick_hotplug(void);
 
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
@@ -102,6 +109,8 @@ extern void alioth_drm_event(const char *what, const char *detail);
 #define ALIOTH_CLONE_FAIL(e)		alioth_clone_fail(e)
 #define ALIOTH_FUTEX_REQUEUE(a, b, r)	alioth_futex_requeue(a, b, r)
 #define ALIOTH_DRM_EVENT(w, d)		alioth_drm_event(w, d)
+#define ALIOTH_IS_DISPLAY_TGID(t)	alioth_is_display_tgid(t)
+#define ALIOTH_DRM_KICK_HOTPLUG()	alioth_drm_kick_hotplug()
 #else
 #define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
@@ -123,6 +132,8 @@ extern void alioth_drm_event(const char *what, const char *detail);
 #define ALIOTH_CLONE_FAIL(e)		do { } while (0)
 #define ALIOTH_FUTEX_REQUEUE(a, b, r)	do { } while (0)
 #define ALIOTH_DRM_EVENT(w, d)		do { } while (0)
+#define ALIOTH_IS_DISPLAY_TGID(t)	false
+#define ALIOTH_DRM_KICK_HOTPLUG()	do { } while (0)
 #endif
 
 #endif /* __LINUX_ALIOTH_PROBE_H */

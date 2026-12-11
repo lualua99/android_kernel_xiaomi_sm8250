@@ -32,6 +32,7 @@
  */
 
 #include <linux/anon_inodes.h>
+#include <linux/alioth_probe.h>
 #include <linux/dma-fence.h>
 #include <linux/file.h>
 #include <linux/module.h>
@@ -649,6 +650,11 @@ __poll_t drm_poll(struct file *filp, struct poll_table_struct *wait)
 {
 	struct drm_file *file_priv = filp->private_data;
 	__poll_t mask = 0;
+
+	if (ALIOTH_IS_DISPLAY_TGID(task_tgid_vnr(current)))
+		pr_info("alioth: drm poll pid=%d tgid=%d comm=%s pending=%d\n",
+			task_pid_nr(current), task_tgid_vnr(current),
+			current->comm, !list_empty(&file_priv->event_list));
 
 	poll_wait(filp, &file_priv->event_wait, wait);
 

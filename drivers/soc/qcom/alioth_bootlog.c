@@ -3484,12 +3484,27 @@ static int alioth_late_dump_thread(void *unused)
 static unsigned int alioth_display_exec_t;
 static int alioth_display_pid;
 
+static void alioth_hotplug_kick_work_fn(struct work_struct *w)
+{
+	pr_info("alioth: drm kick hotplug (composer is up)\n");
+	ALIOTH_DRM_KICK_HOTPLUG();
+}
+static DECLARE_DELAYED_WORK(alioth_hotplug_kick_work,
+			    alioth_hotplug_kick_work_fn);
+
 void alioth_note_exec(const char *file, int pid)
 {
 	if (file && strstr(file, "composer-service")) {
 		WRITE_ONCE(alioth_display_pid, pid);
 		WRITE_ONCE(alioth_display_exec_t,
 			   (unsigned int)ktime_get_seconds());
+		/* alioth 6.1 experiment: the composer parks in a condvar wait
+		 * right after GetMaxDisplaysSupported and the only thread that
+		 * could signal it is its uevent thread, which is waiting for a
+		 * DRM uevent.  The kernel emits connector hotplugs once at
+		 * DRM init (t~1s), long before the composer starts, so send one
+		 * again on its behalf. */
+		schedule_delayed_work(&alioth_hotplug_kick_work, HZ);
 	}
 }
 
@@ -3521,6 +3536,11 @@ static atomic_t alioth_futex_budget = ATOMIC_INIT(600);
 static bool alioth_futex_is_ours(int tgid)
 {
 	return tgid == READ_ONCE(alioth_display_pid) || alioth_kgsl_is_tgid(tgid);
+}
+
+bool alioth_is_display_tgid(int tgid)
+{
+	return tgid && tgid == READ_ONCE(alioth_display_pid);
 }
 
 void alioth_futex_wait(unsigned long uaddr, unsigned int op)
