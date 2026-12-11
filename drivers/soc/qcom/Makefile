@@ -32,3 +32,5 @@ obj-$(CONFIG_QCOM_ICC_BWMON)	+= icc-bwmon.o
 obj-$(CONFIG_QCOM_SCM_LEGACY)	+= scm.o qtee_shmbridge.o
 obj-$(CONFIG_ALIOTH_CRYPTO_QTI)	+= alioth_crypto_qti.o
 obj-$(CONFIG_ALIOTH_BOOTLOG)	+= alioth_bootlog.o
+obj-$(CONFIG_QPNP_REVID)	+= qpnp-revid.o
+obj-$(CONFIG_QPNP_PBS)	+= qpnp-pbs.o
