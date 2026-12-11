@@ -84,4 +84,10 @@ msm_bus_pdata_from_node(struct device_node *np, const char *name)
 	return NULL;
 }
 
+static inline struct msm_bus_scale_pdata *
+msm_bus_cl_get_pdata_from_dev(struct device *dev)
+{
+	return NULL;
+}
+
 #endif

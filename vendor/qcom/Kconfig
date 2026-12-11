@@ -22,6 +22,7 @@ if VENDOR_QCOM
 
 source "vendor/qcom/drivers/Kconfig"
 source "vendor/qcom/techpack/Kconfig"
+source "vendor/qcom/wlan/Kconfig"
 
 endif # VENDOR_QCOM
 

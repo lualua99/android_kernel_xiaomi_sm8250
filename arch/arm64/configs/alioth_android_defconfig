@@ -272,6 +272,27 @@ CONFIG_BT_MRVL_SDIO=m
 CONFIG_BT_QCOMSMD=m
 CONFIG_CFG80211=m
 CONFIG_MAC80211=m
+
+#
+# Qualcomm WLAN stack ported from 4.19 (vendor/qcom/wlan): cnss2 + MHI.
+# See notes/wlan-port.md.  Phase 1 turns on the platform/transport part only;
+# the qcacld body (CONFIG_QCA_CLD_WLAN) still needs porting.
+#
+CONFIG_WCNSS_MEM_PRE_ALLOC=y
+CONFIG_IPC_LOGGING=y
+CONFIG_QCOM_WLAN_VENDOR_MHI=y
+CONFIG_WLAN_PCI_RC_STUB=y
+CONFIG_CNSS2=y
+CONFIG_CNSS2_QMI=y
+CONFIG_CNSS_ASYNC=y
+CONFIG_BUS_AUTO_SUSPEND=y
+CONFIG_CNSS_QCA6390=y
+CONFIG_CNSS_GENL=y
+# Phase 2: qcacld-3.0 does not compile on 6.1 yet (see notes/wlan-port.md).
+# Turning it on also requires CONFIG_CFG80211=y *and* CONFIG_RFKILL=y:
+# kconfig clamps cfg80211 to m while rfkill is m, because CFG80211 depends on
+# "RFKILL || !RFKILL".
+# CONFIG_QCA_CLD_WLAN is not set
 CONFIG_MAC80211_LEDS=y
 CONFIG_RFKILL=m
 CONFIG_RFKILL_INPUT=y
