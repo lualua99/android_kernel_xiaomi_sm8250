@@ -186,22 +186,6 @@ config MSM_IOMMU
 
 	  If unsure, say N here.
 
-# Qualcomm QSMMU-v500 (SMMU-500 derivative embedded in a QCOM subsystem)
-config QCOM_QSMMUV500
-	bool "Qualcomm QSMMU-v500 IOMMU support"
-	depends on ARM64 || COMPILE_TEST
-	depends on OF
-	select IOMMU_API
-	select IOMMU_IO_PGTABLE_LPAE
-	help
-	  Support for the Qualcomm "QSMMU-v500" SMMU-500 derived IOMMU that
-	  sits inside a subsystem such as the GPU (the Adreno GMU and the GPU
-	  itself).  On locked devices the stream mapping table is owned by the
-	  bootloader (qcom,skip-init), so this driver only reads that table
-	  back and programs the context banks it is asked to attach.
-
-	  If unsure, say N here.
-
 source "drivers/iommu/amd/Kconfig"
 source "drivers/iommu/intel/Kconfig"
 

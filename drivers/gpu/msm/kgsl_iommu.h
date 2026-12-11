@@ -10,27 +10,13 @@
 /*
  * alioth 6.1: the vendor SMMU register-level API this backend was written
  * against (DOMAIN_ATTR_CONTEXT_BANK / TTBR0 / CONTEXTIDR / PROCID /
- * SECURE_VMID / FAULT_MODEL_*) was removed from the kernel, so the GPU MMU
- * cannot self-program its context banks any more.  kgsl_iommu.c additionally
- * needs DOMAIN_ATTR_TTBR0 to switch pagetables on every context switch, which
- * has no upstream equivalent at all.  With this at 0 kgsl_iommu_probe()
- * reports -ENODEV and kgsl_mmu_probe() falls through to the nommu backend.
- *
- * Flip to 1 only together with the qcom,adreno-smmu + adreno_smmu_priv rework
- * (gpu + gmu through a single provider that hands out TTBR0 programming).
+ * SECURE_VMID / FAULT_MODEL_*) was removed from the kernel, so context banks
+ * cannot be self-programmed any more.  With this at 0 both the GPU MMU
+ * (kgsl_iommu_probe) and the GMU context banks (gmu_iommu_init) skip the
+ * vendor path and kgsl comes up in nommu mode.  Flip to 1 once the
+ * qcom,adreno-smmu + adreno_smmu_priv rework lands.
  */
 #define KGSL_IOMMU_VENDOR_SMMU_SUPPORTED	0
-
-/*
- * alioth 6.1: the GMU context banks are qsmmu-v500 too, but unlike the GPU
- * MMU they only need the plain IOMMU API - gmu_iommu_init() does
- * iommu_domain_alloc() + iommu_attach_device() + iommu_map() and never asks
- * for DOMAIN_ATTR_*.  drivers/iommu/qcom-qsmmuv500.c provides exactly that,
- * so the GMU firmware buffers can be mapped even while the GPU MMU stays on
- * the nommu backend.  If that provider is missing, gmu_iommu_init() degrades
- * back to nommu instead of failing the whole kgsl probe.
- */
-#define KGSL_GMU_IOMMU_SUPPORTED		1
 
 /*
  * These defines control the address range for allocations that
