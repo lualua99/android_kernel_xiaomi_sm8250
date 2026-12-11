@@ -71,6 +71,14 @@ extern void alioth_task_exit(long code);
 /* clone()/pthread_create() failures for the composer: a worker that was
  * never created looks exactly like a worker that never notified. */
 extern void alioth_clone_fail(long err);
+/* Requeue is the one futex operation that moves a waiter without calling
+ * futex_wake(), so a condvar broadcast done this way is invisible to the
+ * wait/wake pair above. */
+extern void alioth_futex_requeue(unsigned long uaddr1, unsigned long uaddr2, int ret);
+/* Every DRM uevent (hotplug / connector status) the kernel emits.  The
+ * composer's uevent thread is the only thing that can wake the wait that
+ * follows GetMaxDisplaysSupported, so we need to know if it ever fires. */
+extern void alioth_drm_event(const char *what, const char *detail);
 
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
@@ -92,6 +100,8 @@ extern void alioth_clone_fail(long err);
 #define ALIOTH_TASK_BORN(p)		alioth_task_born(p)
 #define ALIOTH_TASK_EXIT(c)		alioth_task_exit(c)
 #define ALIOTH_CLONE_FAIL(e)		alioth_clone_fail(e)
+#define ALIOTH_FUTEX_REQUEUE(a, b, r)	alioth_futex_requeue(a, b, r)
+#define ALIOTH_DRM_EVENT(w, d)		alioth_drm_event(w, d)
 #else
 #define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
@@ -111,6 +121,8 @@ extern void alioth_clone_fail(long err);
 #define ALIOTH_TASK_BORN(p)		do { } while (0)
 #define ALIOTH_TASK_EXIT(c)		do { } while (0)
 #define ALIOTH_CLONE_FAIL(e)		do { } while (0)
+#define ALIOTH_FUTEX_REQUEUE(a, b, r)	do { } while (0)
+#define ALIOTH_DRM_EVENT(w, d)		do { } while (0)
 #endif
 
 #endif /* __LINUX_ALIOTH_PROBE_H */

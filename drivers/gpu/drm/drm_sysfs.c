@@ -11,6 +11,7 @@
  */
 
 #include <linux/acpi.h>
+#include <linux/alioth_probe.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/export.h>
@@ -404,6 +405,7 @@ void drm_sysfs_hotplug_event(struct drm_device *dev)
 	char *envp[] = { event_string, NULL };
 
 	DRM_DEBUG("generating hotplug event\n");
+	ALIOTH_DRM_EVENT("hotplug", dev_name(dev->dev));
 
 	kobject_uevent_env(&dev->primary->kdev->kobj, KOBJ_CHANGE, envp);
 }
@@ -429,6 +431,8 @@ void drm_sysfs_connector_hotplug_event(struct drm_connector *connector)
 	drm_dbg_kms(connector->dev,
 		    "[CONNECTOR:%d:%s] generating connector hotplug event\n",
 		    connector->base.id, connector->name);
+
+	ALIOTH_DRM_EVENT("connector-hotplug", connector->name);
 
 	kobject_uevent_env(&dev->primary->kdev->kobj, KOBJ_CHANGE, envp);
 }

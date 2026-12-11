@@ -3,6 +3,7 @@
 #include <linux/sched/signal.h>
 
 #include "futex.h"
+#include <linux/alioth_probe.h>
 #include "../locking/rtmutex_common.h"
 
 /*
@@ -686,6 +687,7 @@ out_unlock:
 	double_unlock_hb(hb1, hb2);
 	wake_up_q(&wake_q);
 	futex_hb_waiters_dec(hb2);
+	ALIOTH_FUTEX_REQUEUE((unsigned long)uaddr1, (unsigned long)uaddr2, ret);
 	return ret ? ret : task_count;
 }
 

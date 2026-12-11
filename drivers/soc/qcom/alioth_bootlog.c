@@ -3589,6 +3589,33 @@ void alioth_task_born(struct task_struct *p)
 		task_pid_nr(p), tgid, p->comm);
 }
 
+void alioth_futex_requeue(unsigned long uaddr1, unsigned long uaddr2, int ret)
+{
+	int tgid = task_tgid_vnr(current);
+	int i;
+
+	for (i = 0; i < alioth_futex_nr; i++)
+		if (alioth_futex_addr[i] == uaddr1 || alioth_futex_addr[i] == uaddr2)
+			break;
+	if (i == alioth_futex_nr && !alioth_futex_is_ours(tgid))
+		return;
+	if (atomic_dec_if_positive(&alioth_futex_budget) < 0)
+		return;
+
+	pr_info("alioth: futex requeue uaddr1=0x%lx uaddr2=0x%lx ret=%d pid=%d tgid=%d comm=%s\n",
+		uaddr1, uaddr2, ret, task_pid_nr(current), tgid, current->comm);
+}
+
+static atomic_t alioth_drm_event_budget = ATOMIC_INIT(400);
+
+void alioth_drm_event(const char *what, const char *detail)
+{
+	if (atomic_dec_if_positive(&alioth_drm_event_budget) < 0)
+		return;
+	pr_info("alioth: drm event %s %s\n", what ? what : "?",
+		detail ? detail : "");
+}
+
 void alioth_clone_fail(long err)
 {
 	int tgid = task_tgid_vnr(current);
