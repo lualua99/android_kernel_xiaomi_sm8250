@@ -1561,6 +1561,8 @@ static bool alioth_ta_skipped(const char *name)
 		return false;
 	if (alioth_opt(ALIOTH_OPT_TA_KEEP_ALL))
 		return false;
+	if (alioth_opt(ALIOTH_OPT_TA_SKIP_ALL))
+		return true;
 
 	strscpy(list, alioth_skip_ta_raw, sizeof(list));
 	while ((tok = strsep(&cursor, ",")) != NULL) {
