@@ -17,9 +17,20 @@
 	status = "ok";
 };
 
+/*
+ * NFC: i2c@984000 carries the NXP NCI controller at 0x28.
+ * The shipped userspace HAL (nfc_nci.nqx.default.hw.so) opens
+ * /dev/nq-nci and drives it with the QTI vendor ioctl ABI, so the
+ * node binds drivers/nfc/nq-nci.c (CONFIG_NFC_NQ). An upstream
+ * nxp,nxp-nci-i2c node would expose /dev/nfc0 instead and is
+ * documented in notes/nfc-port.md as the alternate path.
+ *
+ * Bus speed is 1 MHz as in the 4.19 tree: geni i2c reads
+ * "clock-frequency" (not qcom,clk-freq-out) and supports 1 MHz.
+ */
 &qupv3_se1_i2c {
 	status = "ok";
-	qcom,clk-freq-out = <1000000>;
+	clock-frequency = <1000000>;
 	#address-cells = <1>;
 	#size-cells = <0>;
 	nq@28 {
@@ -32,11 +43,11 @@
 		interrupt-parent = <&tlmm>;
 		interrupts = <111 0>;
 		interrupt-names = "nfc_irq";
-		pinctrl-names = "nfc_active", "nfc_suspend";
+		/* driver has no pinctrl calls: let the device core mux the
+		 * active states through the "default" state */
+		pinctrl-names = "default";
 		pinctrl-0 = <&nfc_int_active &nfc_enable_active
 				&nfc_clk_req_active>;
-		pinctrl-1 = <&nfc_int_suspend &nfc_enable_suspend
-				&nfc_clk_req_suspend>;
 	};
 };
 
