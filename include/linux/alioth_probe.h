@@ -68,6 +68,9 @@ extern void alioth_futex_wake(unsigned long uaddr, int nwoken);
  * by the once-per-second task sampler). */
 extern void alioth_task_born(struct task_struct *p);
 extern void alioth_task_exit(long code);
+/* clone()/pthread_create() failures for the composer: a worker that was
+ * never created looks exactly like a worker that never notified. */
+extern void alioth_clone_fail(long err);
 
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
@@ -88,6 +91,7 @@ extern void alioth_task_exit(long code);
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
 #define ALIOTH_TASK_BORN(p)		alioth_task_born(p)
 #define ALIOTH_TASK_EXIT(c)		alioth_task_exit(c)
+#define ALIOTH_CLONE_FAIL(e)		alioth_clone_fail(e)
 #else
 #define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
@@ -106,6 +110,7 @@ extern void alioth_task_exit(long code);
 #define ALIOTH_FUTEX_WAKE(u, n)		do { } while (0)
 #define ALIOTH_TASK_BORN(p)		do { } while (0)
 #define ALIOTH_TASK_EXIT(c)		do { } while (0)
+#define ALIOTH_CLONE_FAIL(e)		do { } while (0)
 #endif
 
 #endif /* __LINUX_ALIOTH_PROBE_H */

@@ -3553,12 +3553,16 @@ void alioth_futex_wake(unsigned long uaddr, int nwoken)
 	int tgid = task_tgid_vnr(current);
 	int i;
 
-	if (nwoken <= 0 || !alioth_futex_nr)
+	if (nwoken <= 0)
 		return;
+
+	/* Log if this wake targets a recorded address (whoever sends it), or if
+	 * the sender itself is one of our tasks (so the whole wake graph of the
+	 * composer is visible, not just the wakes aimed at the stuck thread). */
 	for (i = 0; i < alioth_futex_nr; i++)
 		if (alioth_futex_addr[i] == uaddr)
 			break;
-	if (i == alioth_futex_nr)
+	if (i == alioth_futex_nr && !alioth_futex_is_ours(task_tgid_vnr(current)))
 		return;
 	if (atomic_dec_if_positive(&alioth_futex_budget) < 0)
 		return;
@@ -3583,6 +3587,18 @@ void alioth_task_born(struct task_struct *p)
 		return;
 	pr_info("alioth: thread born pid=%d tgid=%d comm=%s\n",
 		task_pid_nr(p), tgid, p->comm);
+}
+
+void alioth_clone_fail(long err)
+{
+	int tgid = task_tgid_vnr(current);
+
+	if (!alioth_futex_is_ours(tgid))
+		return;
+	if (atomic_dec_if_positive(&alioth_futex_budget) < 0)
+		return;
+	pr_info("alioth: clone fail pid=%d tgid=%d err=%ld comm=%s\n",
+		task_pid_nr(current), tgid, err, current->comm);
 }
 
 void alioth_task_exit(long code)
