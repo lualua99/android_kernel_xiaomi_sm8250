@@ -309,6 +309,105 @@ static void alioth_sde_add_range(struct drm_device *dev,
  * not cost the rest of the table, because the HAL dereferences whatever it
  * looks up and the symptom of a missing entry appears far away from here.
  */
+/*
+ * The CRTC's "capabilities" blob is where sdm reads the core clock and the
+ * bandwidth limits from: HWInfoDRM::GetHWResourceInfo prints "MaxSDEClock"
+ * and "Max Bw" straight out of it, and with no blob at all it printed
+ * "MaxSDEClock = 0 Hz".  DisplayBase::Init then failed right after
+ * "ResourceImpl::RegisterDisplay" with
+ *
+ *   DisplayBase::Init: Display 32 comp manager registration failed!
+ *   HWCDisplay::Init: Display create failed. Error = 10
+ *   HWCSession::CreatePrimaryDisplay: Primary display creation has failed! -22
+ *
+ * i.e. the composer got past is_primary (capabilities blob) and then could
+ * not register the display with the composition manager.
+ *
+ * Keys and units mirror sde_crtc_set_info_blob() in vendor 4.19: bandwidth
+ * and IB numbers are kbps * 1000, max_mdp_clk is dpu_core_perf's
+ * max_core_clk_rate, and core_clk_ff / comp_ratio_* are decimal strings.
+ */
+static const char *alioth_sde_qseed_name(u32 qseed_type)
+{
+	switch (qseed_type) {
+	case DPU_SSPP_SCALER_QSEED3:
+		return "qseed3";
+	case DPU_SSPP_SCALER_QSEED3LITE:
+		return "qseed3lite";
+	case DPU_SSPP_SCALER_QSEED2:
+		return "qseed2";
+	default:
+		return "none";
+	}
+}
+
+static void alioth_sde_add_crtc_capabilities(struct drm_crtc *crtc)
+{
+	struct drm_device *dev = crtc->dev;
+	struct msm_drm_private *priv = dev->dev_private;
+	struct dpu_kms *dpu_kms = to_dpu_kms(priv->kms);
+	const struct dpu_mdss_cfg *catalog = dpu_kms->catalog;
+	const struct dpu_caps *caps = catalog->caps;
+	const struct dpu_perf_cfg *perf = catalog->perf;
+	struct drm_property_blob *blob;
+	struct drm_property *prop;
+	char buf[1024];
+	int len = 0;
+
+	len += scnprintf(buf + len, sizeof(buf) - len, "hw_version=%u\n",
+			 dpu_kms->core_rev);
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_linewidth=%u\n",
+			 caps->max_linewidth);
+	len += scnprintf(buf + len, sizeof(buf) - len,
+			 "max_blendstages=%u\n", caps->max_mixer_blendstages);
+	len += scnprintf(buf + len, sizeof(buf) - len, "has_src_split=%u\n",
+			 caps->has_src_split ? 1 : 0);
+	len += scnprintf(buf + len, sizeof(buf) - len, "qseed_type=%s\n",
+			 alioth_sde_qseed_name(caps->qseed_type));
+	if (perf) {
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "max_bandwidth_low=%llu\n",
+				 (u64)perf->max_bw_low * 1000ULL);
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "max_bandwidth_high=%llu\n",
+				 (u64)perf->max_bw_high * 1000ULL);
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "min_core_ib=%llu\n",
+				 (u64)perf->min_core_ib * 1000ULL);
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "min_llcc_ib=%llu\n",
+				 (u64)perf->min_llcc_ib * 1000ULL);
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "min_dram_ib=%llu\n",
+				 (u64)perf->min_dram_ib * 1000ULL);
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "core_clk_ff=%u.%02u\n",
+				 perf->clk_inefficiency_factor / 100,
+				 perf->clk_inefficiency_factor % 100);
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "comp_ratio_rt=1.0\n");
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "comp_ratio_nrt=1.0\n");
+	}
+	len += scnprintf(buf + len, sizeof(buf) - len, "max_mdp_clk=%llu\n",
+			 dpu_kms->perf.max_core_clk_rate);
+
+	blob = drm_property_create_blob(dev, len, buf);
+	if (IS_ERR(blob)) {
+		DRM_ERROR("failed to create crtc capabilities blob\n");
+		return;
+	}
+
+	prop = drm_property_create(dev, ALIOTH_SDE_FLAGS | DRM_MODE_PROP_BLOB,
+				   "capabilities", 0);
+	if (!prop) {
+		DRM_ERROR("failed to create crtc capabilities property\n");
+		return;
+	}
+
+	drm_object_attach_property(&crtc->base, prop, blob->base.id);
+}
+
 int alioth_sde_install_crtc_props(struct drm_crtc *crtc)
 {
 	unsigned int i;
@@ -316,6 +415,8 @@ int alioth_sde_install_crtc_props(struct drm_crtc *crtc)
 	for (i = 0; i < ARRAY_SIZE(alioth_sde_cp_props); i++)
 		alioth_sde_add_blob(crtc->dev, &crtc->base,
 				    alioth_sde_cp_props[i]);
+
+	alioth_sde_add_crtc_capabilities(crtc);
 
 	BUILD_BUG_ON(ARRAY_SIZE(alioth_sde_cp_props) > 40);
 
