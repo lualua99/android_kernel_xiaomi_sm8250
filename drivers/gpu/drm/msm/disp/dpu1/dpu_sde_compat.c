@@ -380,14 +380,23 @@ static void alioth_sde_add_crtc_capabilities(struct drm_crtc *crtc)
 		len += scnprintf(buf + len, sizeof(buf) - len,
 				 "min_dram_ib=%llu\n",
 				 (u64)perf->min_dram_ib * 1000ULL);
+		/*
+		 * The comp ratios are not a scalar: libsdedrm's
+		 * DRMCrtc::ParseCompRatio() splits on spaces and then on '/',
+		 * and indexes the resulting vector directly -- a plain "1.0"
+		 * throws std::out_of_range and the composer aborts inside
+		 * CoreImpl::Init().  Use the exact vendor defaults from
+		 * sde_hw_catalog.c (DEFAULT_COMP_RATIO_RT / _NRT) and the
+		 * vendor fudge-factor strings.
+		 */
 		len += scnprintf(buf + len, sizeof(buf) - len,
-				 "core_clk_ff=%u.%02u\n",
-				 perf->clk_inefficiency_factor / 100,
-				 perf->clk_inefficiency_factor % 100);
+				 "core_ib_ff=6.0\n");
 		len += scnprintf(buf + len, sizeof(buf) - len,
-				 "comp_ratio_rt=1.0\n");
+				 "core_clk_ff=1.0\n");
 		len += scnprintf(buf + len, sizeof(buf) - len,
-				 "comp_ratio_nrt=1.0\n");
+				 "comp_ratio_rt=NV12/5/1/1.23 AB24/5/1/1.23 XB24/5/1/1.23\n");
+		len += scnprintf(buf + len, sizeof(buf) - len,
+				 "comp_ratio_nrt=NV12/5/1/1.25 AB24/5/1/1.25 XB24/5/1/1.25\n");
 	}
 	len += scnprintf(buf + len, sizeof(buf) - len, "max_mdp_clk=%llu\n",
 			 dpu_kms->perf.max_core_clk_rate);
