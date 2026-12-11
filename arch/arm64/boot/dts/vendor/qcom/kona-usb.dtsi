@@ -1,4 +1,4 @@
-#include <dt-bindings/clock/qcom,gcc-kona.h>
+#include <dt-bindings/clock/qcom,gcc-sm8250.h>	/* upstream ids, see kona.dtsi */
 #include <dt-bindings/phy/qcom,kona-qmp-usb3.h>
 
 &soc {
@@ -325,15 +325,22 @@
 			 USB3_DP_COM_SWI_CTRL
 			 USB3_DP_PCS_CLAMP_ENABLE>;
 
+		/*
+		 * alioth 6.1: "pipe_clk_ext_src" is gone.  The vendor header
+		 * names it USB3_PHY_WRAPPER_GCC_USB30_PIPE_CLK (vendor id 1), a
+		 * gcc *HW clock* - the PHY's pipe output seen from the gcc side.
+		 * gcc-sm8250 registers no HW clocks at all (ids 0..2 of the
+		 * vendor namespace simply do not exist in it), and upstream
+		 * models that same pipe as the GCC_USB3_PRIM_PHY_PIPE_CLK
+		 * branch, which is already the "pipe_clk" entry above.
+		 */
 		clocks = <&clock_gcc GCC_USB3_PRIM_PHY_AUX_CLK>,
 			<&clock_gcc GCC_USB3_PRIM_PHY_PIPE_CLK>,
 			<&clock_gcc GCC_USB3_PRIM_PHY_PIPE_CLK_SRC>,
-			<&clock_gcc USB3_PHY_WRAPPER_GCC_USB30_PIPE_CLK>,
 			<&clock_rpmh RPMH_CXO_CLK>,
 			<&clock_gcc GCC_USB3_PRIM_PHY_COM_AUX_CLK>;
 		clock-names = "aux_clk", "pipe_clk", "pipe_clk_mux",
-				"pipe_clk_ext_src", "ref_clk_src",
-				"com_aux_clk";
+				"ref_clk_src", "com_aux_clk";
 
 		resets = <&clock_gcc GCC_USB3_DP_PHY_PRIM_BCR>,
 			<&clock_gcc GCC_USB3_PHY_PRIM_BCR>;
@@ -580,15 +587,21 @@
 				 USB3_UNI_PCS_SW_RESET
 				 USB3_UNI_PCS_START_CONTROL>;
 
+		/*
+		 * alioth 6.1: "pipe_clk_ext_src" is gone, same reason as the
+		 * primary PHY above: vendor USB3_UNI_PHY_SEC_GCC_USB30_PIPE_CLK
+		 * (vendor id 2) is a gcc HW clock, and gcc-sm8250 has none; the
+		 * pipe is the GCC_USB3_SEC_PHY_PIPE_CLK branch already listed as
+		 * "pipe_clk".
+		 */
 		clocks = <&clock_gcc GCC_USB3_SEC_PHY_AUX_CLK>,
 			 <&clock_gcc GCC_USB3_SEC_PHY_PIPE_CLK>,
 			 <&clock_gcc GCC_USB3_SEC_PHY_PIPE_CLK_SRC>,
-			 <&clock_gcc USB3_UNI_PHY_SEC_GCC_USB30_PIPE_CLK>,
 			 <&clock_rpmh RPMH_CXO_CLK>,
 			 <&clock_gcc GCC_USB3_SEC_CLKREF_EN>,
 			 <&clock_gcc GCC_USB3_SEC_PHY_COM_AUX_CLK>;
 		clock-names = "aux_clk", "pipe_clk", "pipe_clk_mux",
-				"pipe_clk_ext_src", "ref_clk_src",
+				"ref_clk_src",
 				"ref_clk", "com_aux_clk";
 
 		resets = <&clock_gcc GCC_USB3_PHY_SEC_BCR>,
