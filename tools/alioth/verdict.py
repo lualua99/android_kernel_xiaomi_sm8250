@@ -479,6 +479,12 @@ def composer_section(v, n):
     maxdisp, maxdisp_raw = v.counts('GetMaxDisplaysSupported')
     out.append(f"                GetMaxDisplaysSupported {maxdisp} "
                f"(raw {maxdisp_raw})")
+    # Successor of GetMaxDisplaysSupported in HWCSession::Init.  When the
+    # capabilities blob carries "display type=primary" this line appears and
+    # the five HAL registrations follow right behind it.
+    created, created_raw = v.counts('Created primary display')
+    out.append(f"                Created primary display {created} "
+               f"(raw {created_raw})")
     if sdms:
         out.append(f"                first/last composer (SDM) line:")
         out.append(f"                  {pretty(sdms[0])}")
