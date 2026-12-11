@@ -258,6 +258,25 @@ config QCOM_SCM_LEGACY
 	  It also builds the qtee shared-memory bridge used to pass the
 	  extra SCM arguments.
 
+config QCOM_SCM_LEGACY_PAS
+	bool "Alioth: run the qcom_scm PAS API on the legacy SCM stack"
+	depends on QCOM_SCM_LEGACY && QCOM_SCM
+	default y
+	help
+	  Expose drivers/soc/qcom/scm.c (the QTI vendor ABI that this board's
+	  secure monitor actually implements) through drivers/firmware/
+	  qcom_scm.c, so qcom_scm_is_available() becomes true without a
+	  "qcom,scm" device tree node and the PAS calls used by remoteproc
+	  (ADSP), the ICE capability probes and arm-smmu-qcom have a transport.
+
+	  The SMC itself is still issued by scm_call2(), including the 4.19
+	  SCM_INTERRUPTED register write-back resume; the upstream qcom_scm-64.c
+	  resume path is not used (it hangs EL3 on this firmware).
+
+	  Say N to restore the old behaviour where qcom_scm_is_available() is
+	  false and every PAS consumer keeps deferring forever.  It can also be
+	  disabled at boot with scm_pas.disabled=1.
+
 config ALIOTH_CRYPTO_QTI
 	bool "Alioth QTI inline crypto via legacy SCM"
 	depends on QCOM_SCM_LEGACY
