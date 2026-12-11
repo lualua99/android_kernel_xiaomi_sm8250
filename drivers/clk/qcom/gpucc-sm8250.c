@@ -227,6 +227,20 @@ static struct clk_branch gpu_cc_hlos1_vote_gpu_smmu_clk = {
 	},
 };
 
+/*
+ * alioth 6.1: the vendor kgsl does not take this GDSC as a power domain -- it
+ * used to keep it on through the "GDSC as a regulator" shim (vddcx), which
+ * this tree does not have.  With the GDSC off, gmu_start() cannot enable
+ * gpu_cc_cx_gmu_clk at all:
+ *
+ *   gpu_cc_cx_gmu_clk status stuck at 'off'
+ *   platform 3d6a000.qcom,gmu: fail to enable gpucc clk idx 0
+ *   platform 3d6a000.qcom,gmu: GMU doesn't boot
+ *   kgsl open ... ret=-110 (ETIMEDOUT)
+ *
+ * Keep CX powered the way the phone's firmware does (the CX rail is on for
+ * every other subsystem anyway) so the GPU clocks become gateable again.
+ */
 static struct gdsc gpu_cx_gdsc = {
 	.gdscr = 0x106c,
 	.gds_hw_ctrl = 0x1540,
@@ -234,7 +248,7 @@ static struct gdsc gpu_cx_gdsc = {
 		.name = "gpu_cx_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = VOTABLE,
+	.flags = VOTABLE | ALWAYS_ON,
 };
 
 static struct gdsc gpu_gx_gdsc = {
