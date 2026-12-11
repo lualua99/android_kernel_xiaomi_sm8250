@@ -19,6 +19,13 @@
 #include <linux/slab.h>
 #include <linux/soc/qcom/llcc-qcom.h>
 
+/*
+ * Vendor 4.19 device trees describe LLCC as a single flat "llcc_base" region
+ * with every bank at a fixed stride, instead of giving each bank its own
+ * reg region the way upstream 6.1 device trees do.
+ */
+#define LLCC_BANK_OFFSET              0x80000
+
 #define ACTIVATE                      BIT(0)
 #define DEACTIVATE                    BIT(1)
 #define ACT_CTRL_OPCODE_ACTIVATE      BIT(0)
@@ -747,10 +754,9 @@ static int qcom_llcc_remove(struct platform_device *pdev)
 	return 0;
 }
 
-static struct regmap *qcom_llcc_init_mmio(struct platform_device *pdev, u8 index,
-					  const char *name)
+static struct regmap *qcom_llcc_init_mmio_at(struct platform_device *pdev,
+					     void __iomem *base, const char *name)
 {
-	void __iomem *base;
 	struct regmap_config llcc_regmap_config = {
 		.reg_bits = 32,
 		.reg_stride = 4,
@@ -758,12 +764,20 @@ static struct regmap *qcom_llcc_init_mmio(struct platform_device *pdev, u8 index
 		.fast_io = true,
 	};
 
+	llcc_regmap_config.name = name;
+	return devm_regmap_init_mmio(&pdev->dev, base, &llcc_regmap_config);
+}
+
+static struct regmap *qcom_llcc_init_mmio(struct platform_device *pdev, u8 index,
+					  const char *name)
+{
+	void __iomem *base;
+
 	base = devm_platform_ioremap_resource(pdev, index);
 	if (IS_ERR(base))
 		return ERR_CAST(base);
 
-	llcc_regmap_config.name = name;
-	return devm_regmap_init_mmio(&pdev->dev, base, &llcc_regmap_config);
+	return qcom_llcc_init_mmio_at(pdev, base, name);
 }
 
 static int qcom_llcc_probe(struct platform_device *pdev)
@@ -771,12 +785,15 @@ static int qcom_llcc_probe(struct platform_device *pdev)
 	u32 num_banks;
 	struct device *dev = &pdev->dev;
 	int ret, i;
-	struct platform_device *llcc_edac;
+	struct platform_device *llcc_edac, *llcc_perfmon;
 	const struct qcom_llcc_config *cfg;
 	const struct llcc_slice_config *llcc_cfg;
 	u32 sz;
 	u32 version;
 	struct regmap *regmap;
+	struct resource *banks_res, *bcast_res;
+	void __iomem *banks_base, *bcast_base;
+	bool flat;
 
 	if (!IS_ERR(drv_data))
 		return -EBUSY;
@@ -787,8 +804,19 @@ static int qcom_llcc_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-	/* Initialize the first LLCC bank regmap */
-	regmap = qcom_llcc_init_mmio(pdev, 0, "llcc0_base");
+	/*
+	 * Initialize the first LLCC bank regmap.  Keep the mapping around: the
+	 * flat 4.19 layout derives every other bank from this same region, and
+	 * devm_platform_ioremap_resource() reserves the region, so it must not
+	 * be mapped a second time.
+	 */
+	banks_base = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(banks_base)) {
+		ret = PTR_ERR(banks_base);
+		goto err;
+	}
+
+	regmap = qcom_llcc_init_mmio_at(pdev, banks_base, "llcc0_base");
 	if (IS_ERR(regmap)) {
 		ret = PTR_ERR(regmap);
 		goto err;
@@ -812,21 +840,59 @@ static int qcom_llcc_probe(struct platform_device *pdev)
 
 	drv_data->regmaps[0] = regmap;
 
+	/*
+	 * xiaomi/kona 4.19 device trees hand us one flat "llcc_base" plus a
+	 * "llcc_broadcast_base", while upstream 6.1 ones give every bank its own
+	 * region.  Detect the former by the absence of llcc1_base and slice the
+	 * flat mapping per bank; otherwise keep the index based mapping.
+	 */
+	flat = platform_get_resource_byname(pdev, IORESOURCE_MEM, "llcc1_base") == NULL;
+	if (flat)
+		banks_res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+							 "llcc_base");
+
 	/* Initialize rest of LLCC bank regmaps */
 	for (i = 1; i < num_banks; i++) {
+		struct regmap *bank_map;
 		char *base = kasprintf(GFP_KERNEL, "llcc%d_base", i);
 
-		drv_data->regmaps[i] = qcom_llcc_init_mmio(pdev, i, base);
-		if (IS_ERR(drv_data->regmaps[i])) {
-			ret = PTR_ERR(drv_data->regmaps[i]);
+		if (flat) {
+			if (!banks_res ||
+			    i * LLCC_BANK_OFFSET >= resource_size(banks_res)) {
+				kfree(base);
+				ret = -EINVAL;
+				goto err;
+			}
+			bank_map = qcom_llcc_init_mmio_at(pdev,
+					banks_base + i * LLCC_BANK_OFFSET, base);
+		} else {
+			bank_map = qcom_llcc_init_mmio(pdev, i, base);
+		}
+
+		if (IS_ERR(bank_map)) {
+			ret = PTR_ERR(bank_map);
 			kfree(base);
 			goto err;
 		}
 
+		drv_data->regmaps[i] = bank_map;
 		kfree(base);
 	}
 
-	drv_data->bcast_regmap = qcom_llcc_init_mmio(pdev, i, "llcc_broadcast_base");
+	if (flat) {
+		bcast_res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+							 "llcc_broadcast_base");
+		bcast_base = devm_ioremap_resource(dev, bcast_res);
+		if (IS_ERR(bcast_base)) {
+			ret = PTR_ERR(bcast_base);
+			goto err;
+		}
+		drv_data->bcast_regmap = qcom_llcc_init_mmio_at(pdev, bcast_base,
+							"llcc_broadcast_base");
+	} else {
+		drv_data->bcast_regmap = qcom_llcc_init_mmio(pdev, i,
+							"llcc_broadcast_base");
+	}
 	if (IS_ERR(drv_data->bcast_regmap)) {
 		ret = PTR_ERR(drv_data->bcast_regmap);
 		goto err;
@@ -878,6 +944,20 @@ static int qcom_llcc_probe(struct platform_device *pdev)
 						sizeof(*drv_data));
 		if (IS_ERR(llcc_edac))
 			dev_err(dev, "Failed to register llcc edac driver\n");
+	}
+
+	/*
+	 * Vendor 4.19 instantiated llcc_perfmon the same way from llcc-slice.c:
+	 * it binds by platform name only, so it needs the platform_data copy of
+	 * drv_data to find the per-bank regmaps.  Keep that wiring here because
+	 * upstream 6.1 has no in-tree llcc perfmon client.
+	 */
+	if (IS_ENABLED(CONFIG_QCOM_LLCC_PERFMON)) {
+		llcc_perfmon = platform_device_register_data(&pdev->dev,
+						"qcom_llcc_perfmon", -1, drv_data,
+						sizeof(*drv_data));
+		if (IS_ERR(llcc_perfmon))
+			dev_err(dev, "Failed to register llcc perfmon device\n");
 	}
 
 	return 0;
