@@ -275,4 +275,23 @@ config ALIOTH_BOOTLOG
 	  bootloader.  Used to debug bring-up hangs on devices that have no
 	  accessible UART and where ramoops does not survive a reset.
 
+config ALIOTH_MSM_BUS_ICC
+	bool "alioth: msm_bus -> interconnect compatibility layer"
+	depends on ARCH_QCOM || COMPILE_TEST
+	help
+	  Vendor 4.19 drivers (kgsl, camera techpack, WLAN, display) vote for
+	  DDR/NoC bandwidth through msm_bus.  Upstream 6.1 only has the
+	  interconnect (icc) framework.  This option builds an adapter that
+	  parses the same "qcom,msm-bus,*" device-tree tables the vendor kernel
+	  uses and can forward the votes to icc providers.
+
+	  The runtime default is off (alioth_msm_bus.mode=0), which keeps the
+	  old "no pdata, never vote" behaviour.  Boot with
+	  alioth_msm_bus.mode=1 to let the vendor drivers find their bus tables
+	  again (votes are only recorded in debugfs), or mode=2 to vote through
+	  interconnect where a provider exists.
+
+	  Say N to remove the adapter entirely and go back to the static no-op
+	  stubs in <linux/msm-bus.h>.
+
 endmenu
