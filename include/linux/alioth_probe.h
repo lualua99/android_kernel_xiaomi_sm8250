@@ -24,7 +24,12 @@ struct task_struct;
  * can issue thousands of ioctls per second, so "every call" would flood). */
 #define ALIOTH_OPT_KGSL_VERBOSE	(1U << 2)
 #define ALIOTH_OPT_NO_TASKS	(1U << 3)	/* do not start the task dumper */
-#define ALIOTH_OPT_ALL		0x0fU
+/* Open /dev/kgsl-3d0 from a kernel thread ~3 s into the boot.  The kgsl open
+ * path is otherwise only reached when Android's composer/SurfaceFlinger happens
+ * to get that far, and the run usually ends (TEE or otherwise) before it does;
+ * this makes the open path observable on an otherwise quiet machine. */
+#define ALIOTH_OPT_KGSL_SELF_OPEN	(1U << 4)
+#define ALIOTH_OPT_ALL		0x1fU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through

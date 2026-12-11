@@ -41,6 +41,8 @@
 #include <linux/utsname.h>
 #include <linux/vmalloc.h>
 #include <linux/clk.h>
+#include <linux/fcntl.h>	/* O_RDWR, for the kgsl self-open probe */
+#include <linux/file.h>		/* filp_open()/filp_close() */
 #include <linux/namei.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
@@ -3824,6 +3826,40 @@ static int alioth_beat_thread(void *unused)
 	return 0;
 }
 
+/*
+ * Opt bit 4: open /dev/kgsl-3d0 from the kernel, three seconds in.
+ *
+ * The kgsl open path (kgsl_open -> kgsl_open_device -> _adreno_start) is only
+ * reached from userland, and every Android boot so far has died somewhere in
+ * the TEE or the composer before reaching it -- so the open-stage markers never
+ * fired and "where does the GPU hang" stayed unanswered.  This thread asks the
+ * question on an otherwise quiet machine: the last open-stage line in the dump
+ * is then the step that hung, without depending on SurfaceFlinger's timing.
+ *
+ * The fd is closed right away so nothing stays open across the boot; the cost
+ * is that the GPU is started and then powered down once.
+ */
+static int alioth_kgsl_self_open_thread(void *unused)
+{
+	struct file *file;
+	int ret;
+
+	alioth_spin_ms(3000);
+
+	pr_info("alioth: kgsl self-open start\n");
+	file = filp_open("/dev/kgsl-3d0", O_RDWR | O_LARGEFILE, 0);
+	if (IS_ERR(file)) {
+		ret = PTR_ERR(file);
+		pr_info("alioth: kgsl self-open failed ret=%d\n", ret);
+		return 0;
+	}
+
+	pr_info("alioth: kgsl self-open ok\n");
+	filp_close(file, NULL);
+	pr_info("alioth: kgsl self-open closed\n");
+	return 0;
+}
+
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
@@ -3833,7 +3869,6 @@ static int __init alioth_bootlog_init(void)
 	 * never be mistaken for one from a different gate/opt combination. */
 	pr_info("alioth: opt=0x%04x gate=%d\n", ALIOTH_OPT_BITS(),
 		alioth_probe_level);
-
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)
 		return -ENOMEM;
@@ -3850,6 +3885,13 @@ static int __init alioth_bootlog_init(void)
 	task = kthread_run(alioth_bb_thread, NULL, "alioth-bb");
 	if (IS_ERR(task))
 		pr_emerg("alioth-bootlog: no black box thread\n");
+
+	if (alioth_opt(ALIOTH_OPT_KGSL_SELF_OPEN)) {
+		task = kthread_run(alioth_kgsl_self_open_thread, NULL,
+				   "alioth-gpuopen");
+		if (IS_ERR(task))
+			pr_emerg("alioth-bootlog: no kgsl self-open thread\n");
+	}
 
 	if (alioth_probe_level == ALIOTH_LOOP_DUMP_GATE ||
 	    alioth_probe_level == 46 || alioth_probe_level == 48) {
