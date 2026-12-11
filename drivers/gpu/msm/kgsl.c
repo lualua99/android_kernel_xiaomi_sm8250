@@ -4,6 +4,8 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/jiffies.h>
+#include <linux/kthread.h>
 #include <uapi/linux/sched/types.h>
 #include <linux/alioth_probe.h>
 #include <linux/ctype.h>
@@ -1285,35 +1287,43 @@ err:
  * access to /dev/kgsl-3d0 (-EACCES, measured).  Calling open_device() directly
  * runs exactly the driver side of open(), which is what we want to probe.
  */
-static struct kgsl_device *alioth_selfstart_device;
-
-static void alioth_kgsl_selfstart_fn(struct work_struct *work)
+static int alioth_kgsl_selfstart_thread(void *arg)
 {
-	struct kgsl_device *device = alioth_selfstart_device;
+	struct kgsl_device *device = arg;
+	unsigned long end = jiffies + HZ / 2;
 	int ret;
 
-	if (!device)
-		return;
+	/*
+	 * Busy-wait on jiffies, do not sleep: on this port a thread that sleeps
+	 * is never woken again (alioth_bootlog.c says the same about msleep and
+	 * its earlier thread-based probes), which is exactly why the delayed
+	 * work in c440a0a1a never printed anything -- md_g49_dc0e2922fc86
+	 * showed "self-start scheduled" and then silence.
+	 */
+	while (time_before(jiffies, end))
+		cpu_relax();
 
 	pr_info("alioth: kgsl self-start enter\n");
 	ret = kgsl_open_device(device);
 	pr_info("alioth: kgsl self-start open ret=%d\n", ret);
 	if (ret)
-		return;
+		return 0;
 
 	kgsl_close_device(device);
 	pr_info("alioth: kgsl self-start closed\n");
+	return 0;
 }
-
-static DECLARE_DELAYED_WORK(alioth_selfstart_work, alioth_kgsl_selfstart_fn);
 
 void alioth_kgsl_selfstart(struct kgsl_device *device)
 {
-	alioth_selfstart_device = device;
-	/* Half a second, not seconds: md_g49_c440a0a1a32d_opt0010 died at 4.3 s,
-	 * before a 3 s delay would have fired, and the point of this probe is to
-	 * ask the question while the machine is certainly still alive. */
-	schedule_delayed_work(&alioth_selfstart_work, HZ / 2);
+	struct task_struct *task;
+
+	pr_info("alioth: kgsl self-start scheduled\n");
+	task = kthread_run(alioth_kgsl_selfstart_thread, device,
+			   "alioth-gpuopen");
+	if (IS_ERR(task))
+		pr_info("alioth: kgsl self-start thread failed %ld\n",
+			PTR_ERR(task));
 }
 
 static int kgsl_open(struct inode *inodep, struct file *filep)
