@@ -3564,8 +3564,23 @@ void alioth_futex_wait(unsigned long uaddr, unsigned int op)
 	if (i == alioth_futex_nr && i < ALIOTH_FUTEX_ADDRS)
 		alioth_futex_addr[alioth_futex_nr++] = uaddr;
 
-	pr_info("alioth: futex wait uaddr=0x%lx val=0x%08x op=0x%x pid=%d tgid=%d comm=%s\n",
-		uaddr, val, op, task_pid_nr(current), tgid, current->comm);
+	/*
+	 * The address alone only says *which* global; the call site says why the
+	 * thread is stuck there.  pt_regs holds the user return address of the
+	 * svc, so log pc/lr together with the executable's mapping base
+	 * (start_code) -- subtracting it locally recovers the vaddr in the
+	 * binary even with ASLR on.
+	 */
+	{
+		struct pt_regs *regs = task_pt_regs(current);
+		unsigned long pc = regs ? regs->pc : 0;
+		unsigned long lr = regs ? regs->regs[30] : 0;
+		unsigned long base = current->mm ? current->mm->start_code : 0;
+
+		pr_info("alioth: futex wait uaddr=0x%lx val=0x%08x op=0x%x pid=%d tgid=%d comm=%s pc=0x%lx lr=0x%lx code=0x%lx\n",
+			uaddr, val, op, task_pid_nr(current), tgid, current->comm,
+			pc, lr, base);
+	}
 }
 
 void alioth_futex_wake(unsigned long uaddr, int nwoken)
