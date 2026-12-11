@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SENSORS_SSC
+	bool "Sensors SSC control device (/dev/sensors, /sys/kernel/boot_slpi)"
+	depends on REMOTEPROC
+	help
+	  Vendor 4.19 sensors SSC glue: exposes /dev/sensors (32 kHz SLPI slow
+	  timer reads for the Android sensor HAL) and /sys/kernel/boot_slpi,
+	  whose "boot"/"ssr" attributes bring the SLPI remoteproc up or
+	  restart it.  The sensors themselves run in SLPI (sensor PD inside
+	  ADSP) and are reached over QMI/QRTR by the vendor HAL; this driver
+	  is only the AP-side control and timestamp interface.
