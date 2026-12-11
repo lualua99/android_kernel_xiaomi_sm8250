@@ -1,5 +1,78 @@
 #include <dt-bindings/clock/qcom,gcc-kona.h>
 
+/*
+ * alioth 6.1: re-point the PCIe clock ids at the gcc-sm8250 numbering.
+ *
+ * clock_gcc is compatible = "qcom,gcc-sm8250" (see kona.dtsi), and that driver
+ * indexes its clk table with the qcom,gcc-sm8250.h ids, but kona.dtsi includes
+ * the *vendor* qcom,gcc-kona.h.  The vendor header carries ten extra UFS
+ * *_HW_CTL_CLK entries, so from GCC_AGGRE_NOC_PCIE_TBU_CLK onwards every id is
+ * shifted and each PCIe clock would resolve to a different, wrong clock
+ * (e.g. the vendor id for pcie_0_pipe_clk, 54, is pcie_0_slv_axi_clk for
+ * gcc-sm8250).  clk_get() still succeeds because the id is in range, so this
+ * fails silently until the link refuses to train.
+ *
+ * Same treatment, same reason, as the dispcc/gpucc headers chosen at the top of
+ * kona.dtsi.  Only kona-pcie.dtsi uses GCC_PCIE*, so redefining them here
+ * cannot leak into the later-included usb/display/gpu nodes.  The PCIe BCR
+ * (reset) ids are identical in both headers and need no remapping.
+ *
+ * The proper fix is to switch the whole tree to qcom,gcc-sm8250.h in one
+ * coordinated commit; this block is then redundant but still correct.
+ */
+#undef  GCC_AGGRE_NOC_PCIE_TBU_CLK
+#define GCC_AGGRE_NOC_PCIE_TBU_CLK               4
+#undef  GCC_DDRSS_PCIE_SF_TBU_CLK
+#define GCC_DDRSS_PCIE_SF_TBU_CLK                22
+#undef  GCC_PCIE0_PHY_REFGEN_CLK
+#define GCC_PCIE0_PHY_REFGEN_CLK                 46
+#undef  GCC_PCIE1_PHY_REFGEN_CLK
+#define GCC_PCIE1_PHY_REFGEN_CLK                 47
+#undef  GCC_PCIE2_PHY_REFGEN_CLK
+#define GCC_PCIE2_PHY_REFGEN_CLK                 48
+#undef  GCC_PCIE_0_AUX_CLK
+#define GCC_PCIE_0_AUX_CLK                       49
+#undef  GCC_PCIE_0_CFG_AHB_CLK
+#define GCC_PCIE_0_CFG_AHB_CLK                   51
+#undef  GCC_PCIE_0_MSTR_AXI_CLK
+#define GCC_PCIE_0_MSTR_AXI_CLK                  52
+#undef  GCC_PCIE_0_PIPE_CLK
+#define GCC_PCIE_0_PIPE_CLK                      53
+#undef  GCC_PCIE_0_SLV_AXI_CLK
+#define GCC_PCIE_0_SLV_AXI_CLK                   54
+#undef  GCC_PCIE_0_SLV_Q2A_AXI_CLK
+#define GCC_PCIE_0_SLV_Q2A_AXI_CLK               55
+#undef  GCC_PCIE_1_AUX_CLK
+#define GCC_PCIE_1_AUX_CLK                       56
+#undef  GCC_PCIE_1_CFG_AHB_CLK
+#define GCC_PCIE_1_CFG_AHB_CLK                   58
+#undef  GCC_PCIE_1_MSTR_AXI_CLK
+#define GCC_PCIE_1_MSTR_AXI_CLK                  59
+#undef  GCC_PCIE_1_PIPE_CLK
+#define GCC_PCIE_1_PIPE_CLK                      60
+#undef  GCC_PCIE_1_SLV_AXI_CLK
+#define GCC_PCIE_1_SLV_AXI_CLK                   61
+#undef  GCC_PCIE_1_SLV_Q2A_AXI_CLK
+#define GCC_PCIE_1_SLV_Q2A_AXI_CLK               62
+#undef  GCC_PCIE_2_AUX_CLK
+#define GCC_PCIE_2_AUX_CLK                       63
+#undef  GCC_PCIE_2_CFG_AHB_CLK
+#define GCC_PCIE_2_CFG_AHB_CLK                   65
+#undef  GCC_PCIE_2_MSTR_AXI_CLK
+#define GCC_PCIE_2_MSTR_AXI_CLK                  66
+#undef  GCC_PCIE_2_PIPE_CLK
+#define GCC_PCIE_2_PIPE_CLK                      67
+#undef  GCC_PCIE_2_SLV_AXI_CLK
+#define GCC_PCIE_2_SLV_AXI_CLK                   68
+#undef  GCC_PCIE_2_SLV_Q2A_AXI_CLK
+#define GCC_PCIE_2_SLV_Q2A_AXI_CLK               69
+#undef  GCC_PCIE_MDM_CLKREF_EN
+#define GCC_PCIE_MDM_CLKREF_EN                   70
+#undef  GCC_PCIE_WIFI_CLKREF_EN
+#define GCC_PCIE_WIFI_CLKREF_EN                  73
+#undef  GCC_PCIE_WIGIG_CLKREF_EN
+#define GCC_PCIE_WIGIG_CLKREF_EN                 74
+
 &soc {
 	pcie0: qcom,pcie@1c00000 {
 		compatible = "qcom,pci-msm";
@@ -590,7 +663,19 @@
 				&pcie2_perst_default
 				&pcie2_wake_default>;
 
-		gdsc-vdd-supply = <&pcie_2_gdsc>;
+		/*
+		 * alioth 6.1: gdsc-vdd-supply is dropped here for the same
+		 * reason as on pcie0 above -- <&pcie_2_gdsc> is the vendor
+		 * "GDSC as a regulator" node, which has no driver in 6.1
+		 * (mainline folds it into gcc-sm8250 as PCIE_2_GDSC genpd), so
+		 * the lookup would defer for ever and RC2 would never probe.
+		 * Without the property msm_pcie_get_vreg() gets the dummy
+		 * regulator and accepts it.
+		 *
+		 * pcie2 carries the external SDX55M modem that GNSS rides on
+		 * (qrtr -> MHI "IPCR" -> pcie2), so RC2 must actually reach
+		 * probe for that whole line to have a chance.
+		 */
 		vreg-1p8-supply = <&pm8150_l9>;
 		vreg-0p9-supply = <&pm8150_l5>;
 		vreg-cx-supply = <&VDD_CX_LEVEL>;
