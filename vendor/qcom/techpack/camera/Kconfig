@@ -19,8 +19,9 @@ config SPECTRA_CAMERA
 
 	  cam_req_mgr is the node the vendor camera HAL (camera.qcom.so) drives
 	  through /dev/media%d and VIDIOC_CAM_CONTROL.  The hardware modules
-	  (ISP, sensor/CCI/CSIPHY, ICP, JPEG, FD, LRME, custom) are not part of
-	  this option yet; see notes/cam-port.md for the phase-2 plan.
+	  (ISP, sensor/CCI/CSIPHY, ICP, JPEG, FD, LRME, custom) each have their
+	  own SPECTRA_CAMERA_* switch below; see notes/cam-port.md (phase 1) and
+	  notes/cam-phase2.md (phase 2) for what is in each one.
 
 	  The external prerequisites that are still being ported separately
 	  (apps_smmu, camcc/GDSC, msm_bus, synx, RPMh ARC regulators) are
@@ -28,3 +29,95 @@ config SPECTRA_CAMERA
 	  enough to bring the camera up, but it never breaks the build.
 
 	  If unsure, say N.
+
+#
+# Phase 2: hardware modules.
+#
+# Each one is a separate switch.  Turning all of them off leaves exactly the
+# phase-1 framework (cam_req_mgr + cam_sync + cam_smmu + cam_cpas + cam_cdm)
+# building and probing on its own, which is the supported bring-up baseline
+# while the external prerequisites (apps_smmu, camcc/GDSC, RPMh, synx,
+# msm_bus) are still being ported in their own branches.
+
+config SPECTRA_CAMERA_ISP
+	bool "Spectra camera: ISP / IFE hw manager (cam_isp)"
+	depends on SPECTRA_CAMERA
+	default y
+	help
+	  ISP block: isp_hw_mgr (cam_isp_hw_mgr, cam_ife_hw_mgr, the VFE480
+	  "vfe17x" register layer, the IFE-CSID 17x layer and the shared
+	  tasklet/irq-controller/packet-parser helpers), plus the cam-isp
+	  media entity (cam_isp_dev / cam_isp_context).
+
+	  Runtime note: cam_ife_mgr_start_hw() calls
+	  scm_call2(TZ_SVC_SMMU_PROGRAM, TZ_SAFE_SYSCALL_ID) once per first
+	  streaming context.  That is a stream-start path, not a probe path,
+	  and a failure only fails the stream (-EFAULT).  If EL3 rejects the
+	  call on this device you can drop this block without touching the
+	  rest of the stack.
+
+config SPECTRA_CAMERA_SENSOR
+	bool "Spectra camera: sensor module (CCI / CSIPHY / sensor / actuator / flash / OIS / EEPROM)"
+	depends on SPECTRA_CAMERA
+	default y
+	help
+	  The whole cam_sensor_module subtree: cam_res_mgr (clk/regulator/gpio
+	  resource lookup), cam_sensor_utils, cam_sensor_io, cam_cci (the I2C
+	  master used by every sensor sub-device), cam_csiphy, cam_sensor,
+	  cam_actuator, cam_eeprom, cam_flash and cam_ois.
+
+	  External prerequisites: camcc clocks + the titan-top GDSC must be
+	  reachable (cam_cpas), otherwise every device here stays in
+	  -EPROBE_DEFER.  CSIPHY additionally calls
+	  scm_call2(SCM_SVC_CAMERASS, 0x7) but only from the secure-camera
+	  path and only after the CPAS fuse bit reports secure camera support
+	  - it is never reached during probe.
+
+config SPECTRA_CAMERA_JPEG
+	bool "Spectra camera: JPEG (cam_jpeg)"
+	depends on SPECTRA_CAMERA
+	default y
+	help
+	  JPEG encoder block (cam_jpeg_dev / cam_jpeg_context and the
+	  jpeg_hw enc/dma managers).  Needs CPAS, CDM and apps_smmu only.
+
+config SPECTRA_CAMERA_FD
+	bool "Spectra camera: face detection (cam_fd)"
+	depends on SPECTRA_CAMERA
+	default y
+	help
+	  Face-detection block (cam_fd_dev / cam_fd_context and the fd_hw
+	  A5 manager).  Needs CPAS, CDM and apps_smmu only.
+
+config SPECTRA_CAMERA_LRME
+	bool "Spectra camera: low-res motion estimation (cam_lrme)"
+	depends on SPECTRA_CAMERA
+	default y
+	help
+	  LRME block (cam_lrme_dev / cam_lrme_context and the lrme_hw
+	  manager).  Needs CPAS, CDM and apps_smmu only.
+
+config SPECTRA_CAMERA_ICP
+	bool "Spectra camera: image compute processor (cam_icp)"
+	depends on SPECTRA_CAMERA
+	default y
+	help
+	  ICP block: cam_icp_subdev / cam_icp_context / hfi and the icp_hw
+	  managers (a5, bps, ipe).  The ICP firmware is loaded through the
+	  CDSP PIL, which does not exist on this 6.1 tree yet, so probe is
+	  expected to fail or time out until that lands.  Kept as its own
+	  switch for exactly that reason.
+
+config SPECTRA_CAMERA_CUST
+	bool "Spectra camera: custom hw framework (cam_cust)"
+	depends on SPECTRA_CAMERA
+	depends on SPECTRA_CAMERA_ISP
+	default n
+	help
+	  Vendor "custom" hardware framework (cam_custom_dev /
+	  cam_custom_context and the custom hw-manager + custom CSID
+	  blocks).  It reuses the ISP hw-manager headers and the IFE-CSID
+	  device layer, so it can only be built with SPECTRA_CAMERA_ISP.
+
+	  Default n: nothing on the alioth camera feature set needs it unless
+	  the vendor HAL explicitly opens the custom device node.
