@@ -30,6 +30,7 @@
 #include <linux/platform_device.h>
 #include <linux/of_device.h>
 #include <linux/ion.h>
+#include <linux/alioth_ion.h>
 #include <linux/msm_ion.h>
 #include <linux/namei.h>
 #include <linux/workqueue.h>
@@ -295,23 +296,34 @@ static const struct dma_buf_ops alioth_ion_dmabuf_ops = {
 	.end_cpu_access = alioth_ion_dmabuf_end_cpu_access,
 };
 
-static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags)
+/*
+ * Allocate a buffer behind a dma_buf instead of an fd.
+ *
+ * Used by in-kernel clients: the vendor camera stack (techpack/camera,
+ * cam_mem_mgr) needs an opaque handle plus an fd, exactly like the old
+ * ion_alloc().  The 4.19 kernel had that entry point in ion_kernel.h; there is
+ * no upstream equivalent in 6.1, so it lives here next to the only buffer
+ * allocator this device has.
+ *
+ * The returned dma_buf carries one reference for the caller; the caller owns
+ * it and frees it with dma_buf_put().
+ */
+struct dma_buf *alioth_ion_alloc_dmabuf(size_t len, u32 heap_mask)
 {
 	struct alioth_ion_buffer *buf;
 	struct alioth_ion_heap *heap;
 	struct dma_buf *dmabuf;
 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
-	int fd;
 
 	heap = alioth_ion_find_heap(heap_mask);
 	if (!heap) {
 		pr_err("no heap for mask %#x\n", heap_mask);
-		return -EINVAL;
+		return ERR_PTR(-EINVAL);
 	}
 
 	buf = alioth_ion_alloc_buffer(heap, len);
 	if (IS_ERR(buf))
-		return PTR_ERR(buf);
+		return ERR_CAST(buf);
 
 	exp_info.ops = &alioth_ion_dmabuf_ops;
 	exp_info.size = buf->size;
@@ -322,9 +334,21 @@ static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags)
 	dmabuf = dma_buf_export(&exp_info);
 	if (IS_ERR(dmabuf)) {
 		alioth_ion_free_buffer(buf);
-		return PTR_ERR(dmabuf);
+		return dmabuf;
 	}
 	buf->dmabuf = dmabuf;
+
+	return dmabuf;
+}
+
+static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags)
+{
+	struct dma_buf *dmabuf;
+	int fd;
+
+	dmabuf = alioth_ion_alloc_dmabuf(len, heap_mask);
+	if (IS_ERR(dmabuf))
+		return PTR_ERR(dmabuf);
 
 	fd = dma_buf_fd(dmabuf, O_CLOEXEC);
 	if (fd < 0) {

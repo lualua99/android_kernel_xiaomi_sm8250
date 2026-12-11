@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/include/uapi
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_req_mgr
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_core
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_cpas/include
+#ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_cpas/cpas_top
+#ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_cpas/camss_top
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_utils
+# dt-bindings/msm/msm-camera.h (CAM_CPAS_* DT properties) lives in the shared
+# vendor dt-bindings tree.  It is added only here, not globally, so it cannot
+# shadow upstream's dt-bindings/* headers for the rest of the kernel.
+ccflags-y += -I$(srctree)/vendor/qcom/include
+ccflags-y += -I$(srctree)
+
+obj-$(CONFIG_SPECTRA_CAMERA) += cpas_top/
+obj-$(CONFIG_SPECTRA_CAMERA) += camss_top/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_cpas_soc.o cam_cpas_intf.o cam_cpas_hw.o

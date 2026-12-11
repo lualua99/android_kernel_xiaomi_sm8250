@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Qualcomm Spectra camera (techpack/camera), ported from the 4.19 alioth tree.
+#
+# Phase 1 = framework only.  Everything here is deliberately kept behind
+# SPECTRA_CAMERA so the rest of the kernel still builds when the camera stack
+# (or any of its external prerequisites) is left out.
+
+config SPECTRA_CAMERA
+	bool "Qualcomm Spectra camera framework (techpack/camera)"
+	depends on VENDOR_QCOM
+	depends on MEDIA_SUPPORT && VIDEO_DEV && MEDIA_CONTROLLER
+	default y
+	help
+	  Vendor camera kernel driver carried over from the 4.19 alioth tree:
+	  cam_utils (cam_io / cam_debug / cam_soc_util / cam_packet_util),
+	  cam_core (cam_context / cam_node / cam_subdev), cam_sync,
+	  cam_smmu, cam_cpas, cam_cdm and cam_req_mgr.
+
+	  cam_req_mgr is the node the vendor camera HAL (camera.qcom.so) drives
+	  through /dev/media%d and VIDIOC_CAM_CONTROL.  The hardware modules
+	  (ISP, sensor/CCI/CSIPHY, ICP, JPEG, FD, LRME, custom) are not part of
+	  this option yet; see notes/cam-port.md for the phase-2 plan.
+
+	  The external prerequisites that are still being ported separately
+	  (apps_smmu, camcc/GDSC, msm_bus, synx, RPMh ARC regulators) are
+	  compile-time optional on purpose: turning this option on is not
+	  enough to bring the camera up, but it never breaks the build.
+
+	  If unsure, say N.

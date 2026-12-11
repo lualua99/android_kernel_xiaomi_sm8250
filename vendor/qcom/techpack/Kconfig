@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 #
-# Vendor techpack Kconfig entries land here in M5. M2 only validates the hook.
+# Vendor techpack (display / audio / camera) ported from the 4.19 tree.
 
 comment "Qualcomm vendor techpack (alioth)"
+
+source "vendor/qcom/techpack/camera/Kconfig"
