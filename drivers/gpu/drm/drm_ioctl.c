@@ -910,13 +910,22 @@ long drm_ioctl(struct file *filp,
 	 * name and its error code so dmesg/minidump shows which DRM object the
 	 * SDE userspace trips over.  Bounded, and only for the composer.
 	 */
-	if (retcode && !strncmp(current->comm, "vendor.qti.hard", 15)) {
+	if (!strncmp(current->comm, "vendor.qti.hard", 15)) {
 		static unsigned int drm_calls;
 
+		/*
+		 * alioth 6.1: log every composer DRM ioctl, not only the
+		 * failing ones -- the interesting datum is which ioctl was the
+		 * last one before the process parked in futex_wait forever
+		 * (HWCSession::CreatePrimaryDisplay runs a GetDisplaysStatus
+		 * ioctl right there), and a pid/tgid so it can be charged to a
+		 * specific thread.
+		 */
 		if (drm_calls++ < 400)
-			pr_info("alioth: drmioctl %s nr=0x%02x ret=%d\n",
+			pr_info("alioth: drmioctl %s nr=0x%02x ret=%d pid=%d tgid=%d comm=%s\n",
 				ioctl && ioctl->name ? ioctl->name : "?",
-				nr, retcode);
+				nr, retcode, task_pid_nr(current),
+				task_tgid_vnr(current), current->comm);
 	}
 	return retcode;
 }
