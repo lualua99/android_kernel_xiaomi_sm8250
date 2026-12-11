@@ -78,6 +78,11 @@ msm_bus_cl_get_pdata(struct platform_device *pdev)
 	return NULL;
 }
 
+static inline void
+msm_bus_cl_clear_pdata(struct msm_bus_scale_pdata *pdata)
+{
+}
+
 static inline struct msm_bus_scale_pdata *
 msm_bus_pdata_from_node(struct device_node *np, const char *name)
 {

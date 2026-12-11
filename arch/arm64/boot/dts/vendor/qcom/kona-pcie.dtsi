@@ -43,7 +43,26 @@
 				&pcie0_perst_default
 				&pcie0_wake_default>;
 
-		gdsc-vdd-supply = <&pcie_0_gdsc>;
+		/*
+		 * alioth 6.1: gdsc-vdd-supply is dropped.  It pointed at
+		 * <&pcie_0_gdsc>, the vendor "GDSC as a regulator" shim, whose
+		 * DT node (kona.dtsi: qcom,gdsc@16b004) has no driver in this
+		 * tree -- mainline 6.1 folds the PCIe GDSC into gcc-sm8250 as a
+		 * genpd (PCIE_0_GDSC) instead of a standalone platform device.
+		 * While the property is present regulator_dev_lookup() returns
+		 * -EPROBE_DEFER for ever and pci-msm never probes; without it
+		 * of_get_regulator() returns NULL, the lookup fails with -ENODEV
+		 * and devm_regulator_get(dev, "gdsc-vdd") hands back the dummy
+		 * regulator, which msm_pcie_get_vreg() accepts.  Same reasoning
+		 * and same treatment as the kgsl/gmu nodes in kona-gpu.dtsi.
+		 *
+		 * The real PCIe GDSC gate still needs to be modelled as
+		 * power-domains = <&clock_gcc PCIE_0_GDSC> in phase 2, together
+		 * with the driver-side collapse logic; until then RC0 keeps
+		 * running on whatever power state the bootloader left the GDSC
+		 * in.  vreg-1p8/0p9/3p3 and the CX rail are untouched: they are
+		 * real RPMH/SPMI regulators with drivers in this tree.
+		 */
 		vreg-1p8-supply = <&pm8150_l9>;
 		vreg-0p9-supply = <&pm8150_l5>;
 		vreg-cx-supply = <&VDD_CX_LEVEL>;
