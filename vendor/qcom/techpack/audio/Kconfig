@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# techpack/audio ported from the alioth 4.19 tree.
+#
+# Stage 1 (this menu): the leaf drivers that the vendor DTS already references
+# and that have no upstream 6.1 equivalent.  They are the bottom of the
+# techpack dependency graph:
+#
+#   apr -> q6core -> q6afe/q6asm/q6adm -> msm-dai-* / msm-pcm-*  (not yet)
+#     \-> snd_event  <->  codec (bolero/wcd938x)                 (client side)
+#                     \-> msm-cdc-pinctrl / msm-cdc-supply      (this menu)
+
+config VENDOR_QCOM_TECHPACK_AUDIO
+	bool "techpack/audio glue (4.19 -> 6.1 port, stage 1)"
+	default y
+	select REGULATOR
+	help
+	  Leaf drivers carried over from alioth-4.19 techpack/audio:
+
+	    snd_event.c        - include/soc/snd_event.{c,h}: the SND_EVENT
+	                         master/client sequencing bus.  Every techpack
+	                         codec/client uses it to order codec power
+	                         transitions against the ADSP power state.
+	    msm-cdc-pinctrl.c  - binds the "qcom,msm-cdc-pinctrl" nodes that
+	                         alioth-audio-overlay.dtsi already contains and
+	                         drives aud_active/aud_sleep pin states.
+	    msm-cdc-supply.c   - regulator sequencer used by wcd938x/bolero.
+
+	  Alioth has no 6.1 vendor source and the 4.19 .ko files are 4.19
+	  vermagic, so these are rebuilt in-tree.  module_init() paths become
+	  built-in initcalls.
+
+	  Say Y for alioth audio.
