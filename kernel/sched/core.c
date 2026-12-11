@@ -6,6 +6,7 @@
  *
  *  Copyright (C) 1991-2002  Linus Torvalds
  */
+#include <linux/alioth_probe.h>
 #include <linux/highmem.h>
 #include <linux/hrtimer_api.h>
 #include <linux/ktime_api.h>
@@ -4902,6 +4903,7 @@ u64 to_ratio(u64 period, u64 runtime)
  */
 void wake_up_new_task(struct task_struct *p)
 {
+	ALIOTH_TASK_BORN(p);
 	struct rq_flags rf;
 	struct rq *rq;
 

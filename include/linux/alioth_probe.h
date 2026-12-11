@@ -2,6 +2,8 @@
 #ifndef __LINUX_ALIOTH_PROBE_H
 #define __LINUX_ALIOTH_PROBE_H
 
+struct task_struct;
+
 #include <linux/stddef.h>	/* false, for the stubs below */
 #include <linux/types.h>	/* bool, u64 */
 
@@ -58,6 +60,15 @@ extern void alioth_kgsl_close(int tgid, int ret);
 extern void alioth_kgsl_ioctl(unsigned int nr, long ret);
 extern void alioth_kgsl_probe(const char *stage, long ret);
 
+/* Futex tracing for the display composer (and anything holding kgsl), used to
+ * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */
+extern void alioth_futex_wait(unsigned long uaddr, unsigned int op);
+extern void alioth_futex_wake(unsigned long uaddr, int nwoken);
+/* Thread birth/exit for the composer (transient SyncTask workers are missed
+ * by the once-per-second task sampler). */
+extern void alioth_task_born(struct task_struct *p);
+extern void alioth_task_exit(long code);
+
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
 /* Paint the whole panel in a stage colour; the last colour reached is where
@@ -73,6 +84,10 @@ extern void alioth_kgsl_probe(const char *stage, long ret);
 #define ALIOTH_KGSL_CLOSE(t, r)		alioth_kgsl_close(t, r)
 #define ALIOTH_KGSL_IOCTL(n, r)		alioth_kgsl_ioctl(n, r)
 #define ALIOTH_KGSL_PROBE(s, r)		alioth_kgsl_probe(s, r)
+#define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
+#define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
+#define ALIOTH_TASK_BORN(p)		alioth_task_born(p)
+#define ALIOTH_TASK_EXIT(c)		alioth_task_exit(c)
 #else
 #define ALIOTH_PROBE_START()	do { } while (0)
 #define ALIOTH_PROBE(n)		do { } while (0)
@@ -87,6 +102,10 @@ extern void alioth_kgsl_probe(const char *stage, long ret);
 #define ALIOTH_KGSL_CLOSE(t, r)		do { } while (0)
 #define ALIOTH_KGSL_IOCTL(n, r)		do { } while (0)
 #define ALIOTH_KGSL_PROBE(s, r)		do { } while (0)
+#define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)
+#define ALIOTH_FUTEX_WAKE(u, n)		do { } while (0)
+#define ALIOTH_TASK_BORN(p)		do { } while (0)
+#define ALIOTH_TASK_EXIT(c)		do { } while (0)
 #endif
 
 #endif /* __LINUX_ALIOTH_PROBE_H */

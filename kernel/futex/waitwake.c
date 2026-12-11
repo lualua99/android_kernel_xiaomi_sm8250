@@ -3,6 +3,7 @@
 #include <linux/sched/task.h>
 #include <linux/sched/signal.h>
 #include <linux/freezer.h>
+#include <linux/alioth_probe.h>
 
 #include "futex.h"
 #include <trace/hooks/futex.h>
@@ -187,6 +188,8 @@ int futex_wake(u32 __user *uaddr, unsigned int flags, int nr_wake, u32 bitset)
 	spin_unlock(&hb->lock);
 	wake_up_q(&wake_q);
 	trace_android_vh_futex_wake_up_q_finish(nr_wake, target_nr);
+	/* alioth: only prints when uaddr is one the composer/kgsl tasks wait on */
+	ALIOTH_FUTEX_WAKE((unsigned long)uaddr, ret);
 	return ret;
 }
 
@@ -647,6 +650,7 @@ int futex_wait(u32 __user *uaddr, unsigned int flags, u32 val, ktime_t *abs_time
 	if (!bitset)
 		return -EINVAL;
 	q.bitset = bitset;
+	ALIOTH_FUTEX_WAIT((unsigned long)uaddr, flags);
 	trace_android_vh_futex_wait_start(flags, bitset);
 
 	to = futex_setup_timer(abs_time, &timeout, flags,

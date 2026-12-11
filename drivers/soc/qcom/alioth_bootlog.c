@@ -37,6 +37,7 @@
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/uaccess.h>
 #include <linux/utsname.h>
 #include <linux/vmalloc.h>
 #include <linux/clk.h>
@@ -3490,6 +3491,110 @@ void alioth_note_exec(const char *file, int pid)
 		WRITE_ONCE(alioth_display_exec_t,
 			   (unsigned int)ktime_get_seconds());
 	}
+}
+
+/*
+ * alioth 6.1 futex trace for the composer.
+ *
+ * The composer's main thread and one of its worker threads are both parked in
+ * futex_wait() while none of the five HALs it owes ever gets registered, and
+ * a kernel stack cannot tell a condvar wait from a mutex wait -- nor whether
+ * anyone ever wakes the address.  Log the uaddr together with the 32-bit word
+ * the waiter compared against, for the composer and for any task that holds
+ * kgsl (the vendor EGL renderer may be another process), and log every wake
+ * that targets a recorded address, whoever sends it.
+ *
+ * How to read the word:
+ *   - bionic pthread mutex: bit0 = waiter flag, bits 1.. = owner tid << 1.
+ *     owner == the waiter's own tid  => the waiter holds it, i.e. self
+ *     deadlock; in that case it is really the owner field to trust.
+ *   - pthread condvar: the word is futex_seq/futex_waiters, no owner in it.
+ *
+ * Volume: the whole trace has a fixed budget so a misbehaving client cannot
+ * wash the 2 MiB ring away.
+ */
+#define ALIOTH_FUTEX_ADDRS	16
+static unsigned long alioth_futex_addr[ALIOTH_FUTEX_ADDRS];
+static int alioth_futex_nr;
+static atomic_t alioth_futex_budget = ATOMIC_INIT(600);
+
+static bool alioth_futex_is_ours(int tgid)
+{
+	return tgid == READ_ONCE(alioth_display_pid) || alioth_kgsl_is_tgid(tgid);
+}
+
+void alioth_futex_wait(unsigned long uaddr, unsigned int op)
+{
+	u32 val = 0;
+	int tgid = task_tgid_vnr(current);
+	int i;
+
+	if (!alioth_futex_is_ours(tgid))
+		return;
+	if (atomic_dec_if_positive(&alioth_futex_budget) < 0)
+		return;
+
+	/* A fault here just loses the word, not the address. */
+	if (get_user(val, (u32 __user *)uaddr))
+		val = 0;
+
+	for (i = 0; i < alioth_futex_nr; i++)
+		if (alioth_futex_addr[i] == uaddr)
+			break;
+	if (i == alioth_futex_nr && i < ALIOTH_FUTEX_ADDRS)
+		alioth_futex_addr[alioth_futex_nr++] = uaddr;
+
+	pr_info("alioth: futex wait uaddr=0x%lx val=0x%08x op=0x%x pid=%d tgid=%d comm=%s\n",
+		uaddr, val, op, task_pid_nr(current), tgid, current->comm);
+}
+
+void alioth_futex_wake(unsigned long uaddr, int nwoken)
+{
+	int tgid = task_tgid_vnr(current);
+	int i;
+
+	if (nwoken <= 0 || !alioth_futex_nr)
+		return;
+	for (i = 0; i < alioth_futex_nr; i++)
+		if (alioth_futex_addr[i] == uaddr)
+			break;
+	if (i == alioth_futex_nr)
+		return;
+	if (atomic_dec_if_positive(&alioth_futex_budget) < 0)
+		return;
+
+	pr_info("alioth: futex wake uaddr=0x%lx nwoken=%d pid=%d tgid=%d comm=%s\n",
+		uaddr, nwoken, task_pid_nr(current), tgid, current->comm);
+}
+
+/*
+ * A thread the composer creates and loses again between two one-second task
+ * samples (the SyncTask worker's start-up handshake is the prime suspect for
+ * the main thread's condvar wait) never shows up in alioth_show_tasks(), so
+ * log births and exits of the composer's threads directly.
+ */
+void alioth_task_born(struct task_struct *p)
+{
+	int tgid = task_tgid_vnr(p);
+
+	if (!alioth_futex_is_ours(tgid))
+		return;
+	if (atomic_dec_if_positive(&alioth_futex_budget) < 0)
+		return;
+	pr_info("alioth: thread born pid=%d tgid=%d comm=%s\n",
+		task_pid_nr(p), tgid, p->comm);
+}
+
+void alioth_task_exit(long code)
+{
+	int tgid = task_tgid_vnr(current);
+
+	if (!alioth_futex_is_ours(tgid))
+		return;
+	if (atomic_dec_if_positive(&alioth_futex_budget) < 0)
+		return;
+	pr_info("alioth: thread exit pid=%d tgid=%d code=%ld comm=%s\n",
+		task_pid_nr(current), tgid, code, current->comm);
 }
 
 /*
