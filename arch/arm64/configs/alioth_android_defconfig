@@ -1633,3 +1633,14 @@ CONFIG_ESOC_MDM_4x=y
 CONFIG_ESOC_MDM_DRV=y
 CONFIG_ESOC_MDM_DBG_ENG=y
 CONFIG_MDM_DBG_REQ_ENG=y
+
+# PMIC PON: qpnp_pon_modem_pwr_off() = the SDX55M's only power-on / warm-reset
+# path (PMIC S2 SPMI write, no reset GPIO).  ESOC_MDM_PON_SPMI is auto-enabled
+# by this.  =y is required: boot.img is built-in only, no insmod.
+CONFIG_QPNP_PON=y
+# MHI over PCIe2 is how the SDX55M is reached (no vendor mhi_arch_qcom here,
+# the upstream PCIe host driver is the transport).  All =y for the same reason.
+CONFIG_MHI_BUS=y
+CONFIG_MHI_BUS_PCI_GENERIC=y
+CONFIG_QRTR=y
+CONFIG_QRTR_MHI=y
