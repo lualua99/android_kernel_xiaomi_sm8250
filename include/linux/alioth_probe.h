@@ -34,7 +34,10 @@ struct task_struct;
 /* Load every TEE app as stock instead of honouring alioth_skip_ta (see
  * drivers/misc/qseecom.c).  A/B switch for the TA-load hang. */
 #define ALIOTH_OPT_TA_KEEP_ALL	(1U << 5)
-#define ALIOTH_OPT_ALL		0x3fU
+/* Refuse *every* first-time TEE app load, to see whether a boot without any
+ * TA load gets all the way through (diagnostic; breaks TA-backed services). */
+#define ALIOTH_OPT_TA_SKIP_ALL	(1U << 6)
+#define ALIOTH_OPT_ALL		0x7fU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through
@@ -76,7 +79,7 @@ extern void alioth_kgsl_open_stage(const char *stage);
 /* Defined in drivers/gpu/msm/kgsl.c when ALIOTH_OPT_KGSL_SELF_OPEN is set;
  * called from adreno_probe() to schedule the self-start. */
 struct kgsl_device;
-extern void alioth_kgsl_selfstart(struct kgsl_device *device);
+extern int alioth_kgsl_selfstart(struct kgsl_device *device);
 
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */

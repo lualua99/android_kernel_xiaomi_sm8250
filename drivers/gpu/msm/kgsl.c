@@ -1287,43 +1287,26 @@ err:
  * access to /dev/kgsl-3d0 (-EACCES, measured).  Calling open_device() directly
  * runs exactly the driver side of open(), which is what we want to probe.
  */
-static int alioth_kgsl_selfstart_thread(void *arg)
+/*
+ * Run it right here, in the probe context: every Android boot so far ends
+ * somewhere between 1.2 s and 112 s (a qseecom TA load that never returns, a
+ * kmsg/logbuf wedge, ...), so anything that waits its turn is a lottery.  The
+ * probe has just finished at this point (~1.15 s), which is also the earliest
+ * moment at which starting the GPU means anything.
+ */
+int alioth_kgsl_selfstart(struct kgsl_device *device)
 {
-	struct kgsl_device *device = arg;
-	unsigned long end = jiffies + HZ / 2;
 	int ret;
-
-	/*
-	 * Busy-wait on jiffies, do not sleep: on this port a thread that sleeps
-	 * is never woken again (alioth_bootlog.c says the same about msleep and
-	 * its earlier thread-based probes), which is exactly why the delayed
-	 * work in c440a0a1a never printed anything -- md_g49_dc0e2922fc86
-	 * showed "self-start scheduled" and then silence.
-	 */
-	while (time_before(jiffies, end))
-		cpu_relax();
 
 	pr_info("alioth: kgsl self-start enter\n");
 	ret = kgsl_open_device(device);
 	pr_info("alioth: kgsl self-start open ret=%d\n", ret);
 	if (ret)
-		return 0;
+		return ret;
 
 	kgsl_close_device(device);
 	pr_info("alioth: kgsl self-start closed\n");
 	return 0;
-}
-
-void alioth_kgsl_selfstart(struct kgsl_device *device)
-{
-	struct task_struct *task;
-
-	pr_info("alioth: kgsl self-start scheduled\n");
-	task = kthread_run(alioth_kgsl_selfstart_thread, device,
-			   "alioth-gpuopen");
-	if (IS_ERR(task))
-		pr_info("alioth: kgsl self-start thread failed %ld\n",
-			PTR_ERR(task));
 }
 
 static int kgsl_open(struct inode *inodep, struct file *filep)
