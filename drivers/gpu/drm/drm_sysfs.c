@@ -538,29 +538,3 @@ void drm_class_device_unregister(struct device *dev)
 	return device_unregister(dev);
 }
 EXPORT_SYMBOL_GPL(drm_class_device_unregister);
-
-/* alioth 6.1: re-emit a connector hotplug for every connector on the device we
- * saw registering a connector.  The composer's uevent thread is the only
- * thread that can release its condvar wait after GetMaxDisplaysSupported, and
- * it only reacts to a DRM uevent; the kernel sends one at DRM init (t~1s),
- * long before the composer starts.  This lets the exec hook re-send it. */
-void alioth_drm_kick_hotplug(void)
-{
-	struct drm_connector *conn;
-	struct drm_connector_list_iter iter;
-	unsigned int n = 0;
-
-	if (!alioth_kick_dev) {
-		pr_info("alioth: drm kick hotplug: no device yet\n");
-		return;
-	}
-
-	drm_connector_list_iter_begin(alioth_kick_dev, &iter);
-	while ((conn = drm_connector_list_iter_next(&iter))) {
-		drm_sysfs_connector_hotplug_event(conn);
-		n++;
-	}
-	drm_connector_list_iter_end(&iter);
-
-	pr_info("alioth: drm kick hotplug sent %u connector event(s)\n", n);
-}

@@ -3484,27 +3484,15 @@ static int alioth_late_dump_thread(void *unused)
 static unsigned int alioth_display_exec_t;
 static int alioth_display_pid;
 
-static void alioth_hotplug_kick_work_fn(struct work_struct *w)
-{
-	pr_info("alioth: drm kick hotplug (composer is up)\n");
-	ALIOTH_DRM_KICK_HOTPLUG();
-}
-static DECLARE_DELAYED_WORK(alioth_hotplug_kick_work,
-			    alioth_hotplug_kick_work_fn);
-
 void alioth_note_exec(const char *file, int pid)
 {
 	if (file && strstr(file, "composer-service")) {
 		WRITE_ONCE(alioth_display_pid, pid);
 		WRITE_ONCE(alioth_display_exec_t,
 			   (unsigned int)ktime_get_seconds());
-		/* alioth 6.1 experiment: the composer parks in a condvar wait
-		 * right after GetMaxDisplaysSupported and the only thread that
-		 * could signal it is its uevent thread, which is waiting for a
-		 * DRM uevent.  The kernel emits connector hotplugs once at
-		 * DRM init (t~1s), long before the composer starts, so send one
-		 * again on its behalf. */
-		schedule_delayed_work(&alioth_hotplug_kick_work, HZ);
+		/* The "missing DRM hotplug" theory was tested here (a kick was
+		 * fired one second after exec and the composer did not move);
+		 * it is dead, so nothing is scheduled any more. */
 	}
 }
 
@@ -3577,9 +3565,31 @@ void alioth_futex_wait(unsigned long uaddr, unsigned int op)
 		unsigned long lr = regs ? regs->regs[30] : 0;
 		unsigned long base = current->mm ? current->mm->start_code : 0;
 
-		pr_info("alioth: futex wait uaddr=0x%lx val=0x%08x op=0x%x pid=%d tgid=%d comm=%s pc=0x%lx lr=0x%lx code=0x%lx\n",
+		char frames[128];
+		unsigned long fp = regs ? regs->regs[29] : 0;
+		unsigned long sp = regs ? regs->sp : 0;
+		int k, off = 0;
+
+		/* Android builds with frame pointers, so the x29 chain from the
+		 * syscall frame reaches libc -> libc++ -> libsdm -> composer.
+		 * pc/lr only ever point into libc (the svc return site). */
+		off += scnprintf(frames + off, sizeof(frames) - off, " pc=0x%lx lr=0x%lx", pc, lr);
+		for (k = 0; k < 8 && fp && off < (int)sizeof(frames) - 20; k++) {
+			unsigned long nxt, ret;
+
+			if (fp < sp || fp - sp > (1UL << 20) || (fp & 7))
+				break;
+			if (get_user(nxt, (unsigned long __user *)fp) ||
+			    get_user(ret, (unsigned long __user *)(fp + 8)))
+				break;
+			off += scnprintf(frames + off, sizeof(frames) - off,
+					 " u%d=0x%lx", k, ret);
+			fp = nxt;
+		}
+
+		pr_info("alioth: futex wait uaddr=0x%lx val=0x%08x op=0x%x pid=%d tgid=%d comm=%s code=0x%lx%s\n",
 			uaddr, val, op, task_pid_nr(current), tgid, current->comm,
-			pc, lr, base);
+			base, frames);
 	}
 }
 
