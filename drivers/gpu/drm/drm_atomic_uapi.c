@@ -977,6 +977,23 @@ int drm_atomic_set_property(struct drm_atomic_state *state,
 	struct drm_mode_object *ref;
 	int ret;
 
+	/*
+	 * alioth bring-up: the vendor display HAL writes a handful of
+	 * properties that the SDE compatibility shim only exposes as read-only
+	 * placeholders (RETIRE_FENCE, input_fence, sde_drm_roi_v1, LP, ...).
+	 * Failing the whole atomic commit with -EINVAL for them keeps
+	 * SurfaceFlinger from presenting a single frame, so swallow writes to
+	 * immutable properties instead of rejecting the commit.  The values
+	 * stay inert -- see notes/sf-prereq-audit.md for the real (per-property
+	 * get/set callback) fix.
+	 */
+	if (prop->flags & DRM_MODE_PROP_IMMUTABLE) {
+		drm_dbg_atomic(state->dev,
+			       "[OBJ:%d] write to immutable '%s' ignored\n",
+			       obj->id, prop->name);
+		return 0;
+	}
+
 	if (!drm_property_change_valid_get(prop, prop_value, &ref))
 		return -EINVAL;
 
