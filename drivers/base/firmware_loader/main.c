@@ -485,7 +485,21 @@ static const char * const fw_path[] = {
 	"/lib/firmware/updates/" UTS_RELEASE,
 	"/lib/firmware/updates",
 	"/lib/firmware/" UTS_RELEASE,
-	"/lib/firmware"
+	"/lib/firmware",
+	/*
+	 * alioth 6.1: Android keeps firmware on the vendor partition, not in
+	 * the generic /lib/firmware tree.  The vendor 4.19 build had these in
+	 * its search list; without them request_firmware("a650_sqe.fw") fails
+	 * with -ENOENT even though the file is right there in /vendor/firmware,
+	 * and kgsl_open() then rejects every GPU client:
+	 *
+	 *   kgsl kgsl-3d0: Direct firmware load for a650_sqe.fw failed with error -2
+	 *   libEGL: eglInitialize() failed (EGL_BAD_ALLOC)   -> SurfaceFlinger abort
+	 */
+	"/vendor/firmware_mnt/image/",
+	"/vendor/firmware/",
+	"/vendor/lib/firmware/",
+	"/odm/firmware/"
 };
 
 static char strpath[PATH_SIZE * CUSTOM_FW_PATH_COUNT];
