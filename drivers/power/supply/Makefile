@@ -111,3 +111,4 @@ obj-$(CONFIG_BATTERY_SURFACE)	+= surface_battery.o
 obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
 obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
 obj-$(CONFIG_POWER_SUPPLY)	+= qcom/
+obj-$(CONFIG_BQ2597X_CHARGE_PUMP)	+= ti/
