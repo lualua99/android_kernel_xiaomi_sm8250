@@ -5,11 +5,51 @@
 	qupv3_0: qcom,qupv3_0_geni_se@9c0000 {
 		compatible = "qcom,geni-se-qup", "qcom,qupv3-geni-se";
 		reg = <0x9c0000 0x2000>;
+		/*
+		 * 6.1 geni-se (drivers/soc/qcom/qcom-geni-se.c) owns the QUP
+		 * wrapper AHB clocks itself and keeps them enabled for the SEs
+		 * below it; 4.19 kept them on each SE node instead.
+		 */
+		clock-names = "m-ahb", "s-ahb";
+		clocks = <&clock_gcc GCC_QUPV3_WRAP_0_M_AHB_CLK>,
+			<&clock_gcc GCC_QUPV3_WRAP_0_S_AHB_CLK>;
+		/*
+		 * 6.1 puts the SE nodes under the wrapper (the SE driver finds
+		 * the wrapper through dev->parent); the vendor DT kept them as
+		 * siblings of it and pointed at the wrapper with
+		 * qcom,wrapper-core, which 6.1 spi-geni-qcom no longer reads.
+		 */
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
 		qcom,bus-mas-id = <MSM_BUS_MASTER_QUP_0>;
 		qcom,bus-slv-id = <MSM_BUS_SLAVE_EBI_CH0>;
 		iommus = <&apps_smmu 0x5a3 0x0>;
 		qcom,iommu-dma-addr-pool = <0x40000000 0xc0000000>;
 		qcom,iommu-dma = "fastmap";
+
+		/* QUPV3_0_SE4: FocalTech FT3658 touch (alioth) */
+		qupv3_se4_spi: spi@990000 {
+			compatible = "qcom,geni-spi", "qcom,spi-geni";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x990000 0x4000>;
+			reg-names = "se_phys";
+			clock-names = "se", "m-ahb", "s-ahb";
+			clocks = <&clock_gcc GCC_QUPV3_WRAP0_S4_CLK>,
+				<&clock_gcc GCC_QUPV3_WRAP_0_M_AHB_CLK>,
+				<&clock_gcc GCC_QUPV3_WRAP_0_S_AHB_CLK>;
+			pinctrl-names = "default", "sleep";
+			pinctrl-0 = <&qupv3_se4_spi_active>;
+			pinctrl-1 = <&qupv3_se4_spi_sleep>;
+			interrupts = <GIC_SPI 605 IRQ_TYPE_LEVEL_HIGH>;
+			spi-max-frequency = <50000000>;
+			qcom,wrapper-core = <&qupv3_0>;
+			dmas = <&gpi_dma0 0 4 1 64 0>,
+				<&gpi_dma0 1 4 1 64 0>;
+			dma-names = "tx", "rx";
+			status = "disabled";
+		};
 	};
 
 	/* QUPV3_0_SE0 */
@@ -354,27 +394,6 @@
 		status = "disabled";
 	};
 
-	qupv3_se4_spi: spi@990000 {
-		compatible = "qcom,geni-spi", "qcom,spi-geni";
-		#address-cells = <1>;
-		#size-cells = <0>;
-		reg = <0x990000 0x4000>;
-		reg-names = "se_phys";
-		clock-names = "se-clk", "m-ahb", "s-ahb";
-		clocks = <&clock_gcc GCC_QUPV3_WRAP0_S4_CLK>,
-			<&clock_gcc GCC_QUPV3_WRAP_0_M_AHB_CLK>,
-			<&clock_gcc GCC_QUPV3_WRAP_0_S_AHB_CLK>;
-		pinctrl-names = "default", "sleep";
-		pinctrl-0 = <&qupv3_se4_spi_active>;
-		pinctrl-1 = <&qupv3_se4_spi_sleep>;
-		interrupts = <GIC_SPI 605 IRQ_TYPE_LEVEL_HIGH>;
-		spi-max-frequency = <50000000>;
-		qcom,wrapper-core = <&qupv3_0>;
-		dmas = <&gpi_dma0 0 4 1 64 0>,
-			<&gpi_dma0 1 4 1 64 0>;
-		dma-names = "tx", "rx";
-		status = "disabled";
-	};
 
 	qupv3_se5_spi: spi@994000 {
 		compatible = "qcom,geni-spi", "qcom,spi-geni";
