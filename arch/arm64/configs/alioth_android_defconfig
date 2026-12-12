@@ -1622,3 +1622,13 @@ CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK=y
 CONFIG_ALIOTH_ION=y
 CONFIG_QSEECOM=y
 CONFIG_QCOM_KGSL=y
+
+# Which task stopped running, and which CPU stopped taking RCU callbacks.
+# notes/reset-hangdump.md: both detectors are off today, and the built-in RCU
+# stall timeout (21 s) races the watchdog reset (~20-40 s).  Caveat: these are
+# two threads that sleep, and a thread that sleeps is not woken again on this
+# port -- they may never fire.  They cannot make anything worse if they don't.
+CONFIG_DETECT_HUNG_TASK=y
+CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=10
+CONFIG_SOFTLOCKUP_DETECTOR=y
+CONFIG_RCU_CPU_STALL_TIMEOUT=5

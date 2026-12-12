@@ -821,6 +821,63 @@ static void alioth_block_map(void)
 #define ALIOTH_BB_PAGE		60
 #define ALIOTH_BB_LAST		69
 #define ALIOTH_BB_DIAG		60	/* instead of page 0 */
+
+/*
+ * Write ladder: which step of a dump died?
+ *
+ * The dump paths do header -> collect kmsg -> block write.  A dump that shows
+ * up "half written" (header of round N, payload whose last marker is N-1) says
+ * nothing about *which* step hung, and the kmsg read path is lock-free on 6.1
+ * (notes/reset-hangdump.md 0.2), so "stuck in collect" is not an explanation
+ * either.  Record the step in DDR before and after each blocking call: DDR is
+ * what survives the reset, the partition is what may not.
+ *
+ * Lives in the last 4 KiB of the black box page, so it can neither collide with
+ * the log text (0x20 .. ALIOTH_BB_TEXT) nor need a DT or Kconfig change.
+ */
+#define ALIOTH_BBL_MAGIC	0x4c444241U	/* "ABDL" */
+#define ALIOTH_BBL_OFF		(ALIOTH_BB_BYTES - 4096)
+#define ALIOTH_BBL_REC		64
+
+enum alioth_bbl_tag {
+	ALIOTH_BBL_ROUND_HDR = 1,	/* loop writer: round header laid out */
+	ALIOTH_BBL_ROUND_COLLECT,	/* loop writer: kmsg collected */
+	ALIOTH_BBL_ROUND_WRITE_IN,	/* loop writer: block write entered */
+	ALIOTH_BBL_ROUND_WRITE_OUT,	/* loop writer: block write returned */
+	ALIOTH_BBL_LATE_HDR,		/* late writer: header written */
+	ALIOTH_BBL_LATE_COLLECT,	/* late writer: payload collected */
+	ALIOTH_BBL_LATE_WRITE_IN,	/* late writer: payload write entered */
+	ALIOTH_BBL_LATE_WRITE_OUT,	/* late writer: payload write returned */
+	ALIOTH_BBL_BB_STORE,		/* black box thread: page written */
+};
+
+struct alioth_bbl_rec {
+	u32 tag;
+	u32 arg;
+	u64 t_ms;
+};
+
+struct alioth_bbl {
+	u32 magic;
+	u32 head;
+	struct alioth_bbl_rec rec[ALIOTH_BBL_REC];
+};
+
+static void alioth_bbl(u32 tag, u32 arg)
+{
+	struct alioth_bbl *l = (struct alioth_bbl *)
+		((unsigned long)__va(ALIOTH_BB_PHYS) + ALIOTH_BBL_OFF);
+	u32 i = l->head % ALIOTH_BBL_REC;
+
+	l->rec[i].tag = tag;
+	l->rec[i].arg = arg;
+	l->rec[i].t_ms = div_u64(ktime_get_ns(), 1000000);
+	dsb(sy);
+	l->head = i + 1;
+	l->magic = ALIOTH_BBL_MAGIC;
+	dsb(sy);
+	dcache_clean_inval_poc((unsigned long)l, (unsigned long)l + sizeof(*l));
+}
 #define ALIOTH_BB_LOOP		59	/* tail page, then reset to loop */
 #define ALIOTH_BB_LOOP_DELAY	60
 /*
@@ -909,6 +966,36 @@ static void alioth_bb_take(void)
 	alioth_bb_snap_stamp = h->stamp;
 }
 
+/*
+ * Replay the write ladder the previous boot left behind, oldest first, so the
+ * next dump can say which step of which writer it died in.
+ */
+static void __init alioth_bbl_replay(void)
+{
+	struct alioth_bbl *l = (struct alioth_bbl *)
+		((unsigned long)__va(ALIOTH_BB_PHYS) + ALIOTH_BBL_OFF);
+	struct alioth_bbl snap;
+	unsigned int i, n;
+
+	dcache_inval_poc((unsigned long)l, (unsigned long)l + sizeof(*l));
+	if (l->magic != ALIOTH_BBL_MAGIC)
+		return;
+
+	memcpy(&snap, l, sizeof(snap));
+	n = snap.head;
+	if (n > ALIOTH_BBL_REC)
+		n = ALIOTH_BBL_REC;
+
+	pr_info("alioth: bbl recap head=%u\n", snap.head);
+	for (i = 0; i < n; i++) {
+		unsigned int idx = (snap.head - n + i) % ALIOTH_BBL_REC;
+
+		pr_info("alioth: bbl %2u tag=%u arg=%u t=%llums\n", i,
+			snap.rec[idx].tag, snap.rec[idx].arg,
+			(unsigned long long)snap.rec[idx].t_ms);
+	}
+}
+
 static int alioth_bb_thread(void *unused)
 {
 	unsigned long start = (unsigned long)__va(ALIOTH_BB_PHYS);
@@ -934,8 +1021,15 @@ static int alioth_bb_thread(void *unused)
 		dsb(sy);
 
 		dcache_clean_inval_poc(start, start + ALIOTH_BB_HDR + len);
-		/* Fast enough to catch a boot that dies a couple of seconds in. */
-		msleep(200);
+		alioth_bbl(ALIOTH_BBL_BB_STORE, len);
+		/*
+		 * Busy-wait, not msleep(): on this port a thread that sleeps is
+		 * not woken again (see the note at the loop dump gate), so the
+		 * msleep(200) that used to sit here meant this writer most
+		 * likely wrote once and then slept for the rest of the boot --
+		 * which is why the black box has never been useful.
+		 */
+		alioth_spin_ms(200);
 	}
 
 	return 0;
@@ -3341,10 +3435,14 @@ static int alioth_loop_dump_thread(void *unused)
 				 i, (unsigned int)ktime_get_seconds(),
 				 alioth_dtb_stamp(), alioth_probe_level,
 				 ALIOTH_OPT_BITS());
+		alioth_bbl(ALIOTH_BBL_ROUND_HDR, i);
 		memcpy(alioth_logbuf, live, hlen);
 		len = hlen + alioth_collect_log_at(hlen);
 		alioth_log_len = len;
+		alioth_bbl(ALIOTH_BBL_ROUND_COLLECT, len);
+		alioth_bbl(ALIOTH_BBL_ROUND_WRITE_IN, len);
 		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
+		alioth_bbl(ALIOTH_BBL_ROUND_WRITE_OUT, alioth_write_ret);
 
 		/* Last in the round on purpose: fbcon redraws its text on every
 		 * printk above, so the bars have to be the final thing written to
@@ -3472,6 +3570,7 @@ static int alioth_late_dump_thread(void *unused)
 		 * degraded mode the beats overwrite each other and only the
 		 * newest survives.  The normal path keeps one slot per beat.
 		 */
+		alioth_bbl(ALIOTH_BBL_LATE_HDR, beat);
 		if (alioth_dump_bdev)
 			alioth_write_bdev(alioth_dump_bdev, off, hdr, hlen);
 		else
@@ -3485,11 +3584,14 @@ static int alioth_late_dump_thread(void *unused)
 				 sizeof(alioth_latebuf) - len,
 				 "==== late %d done t=%us ====\n", beat,
 				 (unsigned int)ktime_get_seconds());
+		alioth_bbl(ALIOTH_BBL_LATE_COLLECT, len);
+		alioth_bbl(ALIOTH_BBL_LATE_WRITE_IN, len);
 		if (alioth_dump_bdev)
 			alioth_write_bdev(alioth_dump_bdev, off, alioth_latebuf,
 					  len);
 		else
 			alioth_write_oops(alioth_latebuf, len);
+		alioth_bbl(ALIOTH_BBL_LATE_WRITE_OUT, len);
 	}
 
 	return 0;
@@ -3908,6 +4010,7 @@ static int __init alioth_bootlog_init(void)
 	/* Read the previous boot's log first: the writer below starts replacing
 	 * it with this boot's log immediately. */
 	alioth_bb_take();
+	alioth_bbl_replay();
 	task = kthread_run(alioth_bb_thread, NULL, "alioth-bb");
 	if (IS_ERR(task))
 		pr_emerg("alioth-bootlog: no black box thread\n");
