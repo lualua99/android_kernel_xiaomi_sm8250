@@ -4748,25 +4748,27 @@ static void __init alioth_report_wdt(void)
  * heartbeat got before the machine stopped.  Cheap enough to write on every
  * beat -- it is SPMI, not storage, so a stalled block layer cannot hide it.
  *
- * The last 32 bytes of the 256-byte SDAM are used; the fuel gauge owns the
- * beginning of this module ("fg_sdam" in the PMIC overlay) and is not running
- * in this tree yet.
+ * Offsets: qcom-spmi-sdam only accepts offsets from its own SDAM_MEM_START
+ * (0x40) upwards, and the memory size is a register only that driver can
+ * read.  A first attempt at 0xe0 came back "Invalid SDAM offset 0xe0 len=16",
+ * so start at 0x40 and step up 16 bytes until a write is accepted.
  */
-#define ALIOTH_SDAM_OFF		0xe0
 #define ALIOTH_SDAM_MAGIC	0x414c4f54U	/* "ALOT" */
+#define ALIOTH_SDAM_OFF_MIN	0x40
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
 static u32 alioth_sdam_base;
+static u32 alioth_sdam_off = ALIOTH_SDAM_OFF_MIN;
 static bool alioth_sdam_reported;
 static unsigned int alioth_sdam_tries;
 
 /*
- * Resolve the SDAM through the nvmem device the qcom-spmi-sdam driver
- * registers.  Called from the heartbeat thread and retried, because the SPMI
- * bus probes the PMIC after core_initcall: an eager resolve there would only
- * print "unreachable".  (The PMIC node is an spmi_device, so it cannot be
- * reached with of_find_device_by_node() to borrow its regmap.)
+ * Two ways in, because this runs from a kthread and the PMIC probes after
+ * core_initcall: the nvmem device qcom-spmi-sdam registers, or -- the route
+ * alioth_pon_reason.c already proves -- the parent PMIC's regmap reached
+ * through the platform device that qcom-spmi-pmic's of_platform_populate
+ * creates for every child node.
  */
 static bool alioth_sdam_resolve(void)
 {
@@ -4778,15 +4780,10 @@ static bool alioth_sdam_resolve(void)
 		return true;
 
 	for_each_compatible_node(np, NULL, "qcom,spmi-sdam") {
-		/* First way in: the nvmem device qcom-spmi-sdam registers. */
 		alioth_sdam = nvmem_device_find(np, device_match_of_node);
 		if (IS_ERR(alioth_sdam))
 			alioth_sdam = NULL;
 
-		/* Second way in, the one this tree already proves in
-		 * alioth_pon_reason.c: qcom-spmi-pmic runs
-		 * devm_of_platform_populate(), so the child node is also a
-		 * platform device whose parent holds the PMIC regmap. */
 		if (!alioth_sdam && !of_address_to_resource(np, 0, &res)) {
 			pdev = of_find_device_by_node(np);
 			if (pdev) {
@@ -4806,10 +4803,10 @@ static bool alioth_sdam_resolve(void)
 static int alioth_sdam_read_buf(u8 *buf, size_t len)
 {
 	if (alioth_sdam)
-		return nvmem_device_read(alioth_sdam, ALIOTH_SDAM_OFF, len, buf);
+		return nvmem_device_read(alioth_sdam, alioth_sdam_off, len, buf);
 	if (alioth_sdam_regmap)
 		return regmap_bulk_read(alioth_sdam_regmap,
-					alioth_sdam_base + ALIOTH_SDAM_OFF,
+					alioth_sdam_base + alioth_sdam_off,
 					buf, len);
 	return -ENODEV;
 }
@@ -4817,11 +4814,11 @@ static int alioth_sdam_read_buf(u8 *buf, size_t len)
 static int alioth_sdam_write_buf(const u8 *buf, size_t len)
 {
 	if (alioth_sdam)
-		return nvmem_device_write(alioth_sdam, ALIOTH_SDAM_OFF, len,
+		return nvmem_device_write(alioth_sdam, alioth_sdam_off, len,
 					  (void *)buf);
 	if (alioth_sdam_regmap)
 		return regmap_bulk_write(alioth_sdam_regmap,
-					 alioth_sdam_base + ALIOTH_SDAM_OFF,
+					 alioth_sdam_base + alioth_sdam_off,
 					 buf, len);
 	return -ENODEV;
 }
@@ -4829,23 +4826,37 @@ static int alioth_sdam_write_buf(const u8 *buf, size_t len)
 static void alioth_sdam_put(u32 magic, u32 jiffies32, u32 beat, u32 misc)
 {
 	u8 buf[16];
+	int rc;
 
 	put_unaligned_le32(magic, buf);
 	put_unaligned_le32(jiffies32, buf + 4);
 	put_unaligned_le32(beat, buf + 8);
 	put_unaligned_le32(misc, buf + 12);
-	alioth_sdam_write_buf(buf, sizeof(buf));
+
+	rc = alioth_sdam_write_buf(buf, sizeof(buf));
+	/* -EINVAL from the nvmem driver means "past the end of the memory
+	 * area": walk up a slot at a time until it takes one. */
+	while (rc == -EINVAL && alioth_sdam_off < 0x80) {
+		alioth_sdam_off += 0x10;
+		rc = alioth_sdam_write_buf(buf, sizeof(buf));
+	}
+	if (rc == -EINVAL)
+		pr_info("alioth: pmic sdam rejected every offset up to %#x\n",
+			alioth_sdam_off);
 }
 
-/* Print what the previous boot left behind.  Called once, before the first
+/* Print what the previous boot left behind; called once, before the first
  * beat overwrites it. */
 static void alioth_sdam_report(void)
 {
 	u8 buf[16];
 	u32 magic, j, beat, misc;
+	int rc;
 
-	if (alioth_sdam_read_buf(buf, sizeof(buf)) < 0) {
-		pr_info("alioth: pmic sdam unreachable\n");
+	rc = alioth_sdam_read_buf(buf, sizeof(buf));
+	if (rc < 0) {
+		pr_info("alioth: pmic sdam unreadable rc=%d off=%#x\n",
+			rc, alioth_sdam_off);
 		return;
 	}
 	magic = get_unaligned_le32(buf);
@@ -4853,11 +4864,12 @@ static void alioth_sdam_report(void)
 	beat = get_unaligned_le32(buf + 8);
 	misc = get_unaligned_le32(buf + 12);
 	if (magic != ALIOTH_SDAM_MAGIC) {
-		pr_info("alioth: pmic sdam empty (magic %08x)\n", magic);
+		pr_info("alioth: pmic sdam empty (magic %08x off=%#x)\n",
+			magic, alioth_sdam_off);
 		return;
 	}
-	pr_info("alioth: pmic sdam last beat=%u jiffies=%u mask=%02x gate=%u\n",
-		beat, j, misc & 0xff, (misc >> 8) & 0xff);
+	pr_info("alioth: pmic sdam last beat=%u jiffies=%u mask=%02x gate=%u off=%#x\n",
+		beat, j, misc & 0xff, (misc >> 8) & 0xff, alioth_sdam_off);
 }
 
 /*
