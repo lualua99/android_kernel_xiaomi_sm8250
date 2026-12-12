@@ -43,6 +43,9 @@ BBL_TAGS = {
     10: "bb-tick",
 }
 
+# enum alioth_mark_tag, include/linux/alioth_probe.h
+MARK_TAGS = {1: "SMC_ENTER", 2: "SMC_EXIT", 3: "TA_ENTER", 4: "TA_EXIT"}
+
 # qpnp_poff_reason[], vendor drivers/input/misc/qpnp-power-on.c
 POFF = {
     0: "none", 1: "PS_HOLD (APSS/EL3 pulled it)", 2: "PMIC_WD (PMIC watchdog)",
@@ -57,9 +60,12 @@ POWERUP = {0: "HWRST", 1: "SMPL", 2: "RTC", 3: "DC_CHG", 4: "USB_CHG",
            5: "PON1", 6: "CABLE", 7: "KPD", 8: "WARMRST", 9: "LPK"}
 
 
-def lines_of(path):
+LIVE_SLOT = 2 * 1024 * 1024
+
+
+def lines_of(path, limit=None):
     with open(path, "rb") as f:
-        blob = f.read()
+        blob = f.read() if limit is None else f.read(limit)
     text = blob.decode("utf-8", errors="replace")
     return [ln for ln in text.split("\n") if ln.strip()]
 
@@ -216,9 +222,19 @@ def main():
         print("  missing: this dump predates d4ba12aa9")
     else:
         for h in hits[:12]:
-            print(f"  {h.strip()}")
+            m = re.search(r"mark (open )?cpu=(\d+) tag=(\d+) arg=([0-9a-f]+)", h)
+            if m:
+                name = MARK_TAGS.get(int(m.group(3)), f"tag {m.group(3)}")
+                where = "OPEN " if m.group(1) else ""
+                print(f"  {where}cpu={m.group(2)} {name:<9} arg=0x{int(m.group(4), 16):x}")
+            else:
+                print(f"  {h.strip()}")
         if any("mark open" in h for h in hits):
             verdicts.append(("EL3 never returned", "YES", "newest breadcrumb is an ENTER"))
+
+    recap = grep(lines, r"alioth: hang recap")
+    if recap:
+        print(f"  {recap[0].strip()}")
 
     section("7  pstore -- last printk that survives without any thread")
     if grep(lines, r"alioth: ramoops console"):
@@ -226,8 +242,17 @@ def main():
     else:
         print("  no ramoops line: this dump predates 97d329cae")
 
-    section("tail (last lines, byte order)")
-    tail = [ln for ln in raw if ln.strip()][-nlines:]
+    section("version")
+    versions = sorted({m.group(0) for m in
+                       (re.search(r"6\.1\.193-g[0-9a-f]+", ln) for ln in raw) if m})
+    for v in versions:
+        print(f"  {v}")
+    if len(versions) > 1:
+        print("  MORE THAN ONE KERNEL IN THE WINDOW: stale slots, read section 1-6 with care")
+
+    section("tail (live slot only, byte order)")
+    live = lines_of(path, LIVE_SLOT)
+    tail = [ln for ln in live if ln.strip()][-nlines:]
     for ln in tail:
         print("  " + ln.strip()[:150])
 
