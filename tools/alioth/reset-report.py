@@ -169,6 +169,24 @@ def main():
 
     verdicts = []
 
+    section("0b pmic sdam -- the only black box that survives the reset")
+    hits = grep(lines, r"alioth: pmic sdam (.*)")
+    if not hits:
+        print("  missing: this dump predates 720c0d22f (SDAM black box)")
+    else:
+        for h in hits[-3:]:
+            m = re.search(r"alioth: pmic sdam (.*)", h)
+            print(f"  {m.group(1)}")
+            beat = re.search(r"last beat=(\d+) jiffies=(\d+) mask=([0-9a-f]+)", m.group(1))
+            if beat:
+                b, j, mask = int(beat.group(1)), int(beat.group(2)), beat.group(3)
+                print(f"  -> the previous boot's heartbeat stopped after {b} beats"
+                      f" ({b * 250} ms), jiffies={j}, live CPUs=0x{mask}")
+                if int(mask, 16) != 0xff:
+                    print("     (a CPU was already missing from the tick mask)")
+                verdicts.append(("last heartbeat", "MEASURED",
+                                 f"{b} beats ~ {b * 250} ms, mask=0x{mask}"))
+
     section("1  bb boot=N -- does DDR survive the reset?")
     hits = grep(lines, r"alioth: bb boot=(\d+)")
     if not hits:

@@ -4755,51 +4755,70 @@ static void __init alioth_report_wdt(void)
 #define ALIOTH_SDAM_MAGIC	0x414c4f54U	/* "ALOT" */
 
 static struct nvmem_device *alioth_sdam;
+static bool alioth_sdam_reported;
+static unsigned int alioth_sdam_tries;
 
-static void alioth_sdam_resolve(void)
+/*
+ * Resolve the SDAM through the nvmem device the qcom-spmi-sdam driver
+ * registers.  Called from the heartbeat thread and retried, because the SPMI
+ * bus probes the PMIC after core_initcall: an eager resolve there would only
+ * print "unreachable".  (The PMIC node is an spmi_device, so it cannot be
+ * reached with of_find_device_by_node() to borrow its regmap.)
+ */
+static bool alioth_sdam_resolve(void)
 {
 	struct device_node *np;
 
-	for_each_compatible_node(np, NULL, "qcom,spmi-sdam") {
-		struct nvmem_device *nv;
+	if (alioth_sdam)
+		return true;
 
-		/* of_nvmem_device_get() wants a *consumer* node with an
-		 * "nvmem-cells" phandle; here we already have the provider. */
-		nv = nvmem_device_find(np, device_match_of_node);
+	for_each_compatible_node(np, NULL, "qcom,spmi-sdam") {
+		alioth_sdam = nvmem_device_find(np, device_match_of_node);
 		of_node_put(np);
-		if (!IS_ERR_OR_NULL(nv)) {
-			alioth_sdam = nv;
-			return;
-		}
+		if (IS_ERR(alioth_sdam))
+			alioth_sdam = NULL;
+		if (alioth_sdam)
+			return true;
 	}
+
+	return false;
+}
+
+static int alioth_sdam_read_buf(u8 *buf, size_t len)
+{
+	if (!alioth_sdam)
+		return -ENODEV;
+	return nvmem_device_read(alioth_sdam, ALIOTH_SDAM_OFF, len, buf);
+}
+
+static int alioth_sdam_write_buf(const u8 *buf, size_t len)
+{
+	if (!alioth_sdam)
+		return -ENODEV;
+	return nvmem_device_write(alioth_sdam, ALIOTH_SDAM_OFF, len,
+				  (void *)buf);
 }
 
 static void alioth_sdam_put(u32 magic, u32 jiffies32, u32 beat, u32 misc)
 {
 	u8 buf[16];
 
-	if (!alioth_sdam)
-		return;
 	put_unaligned_le32(magic, buf);
 	put_unaligned_le32(jiffies32, buf + 4);
 	put_unaligned_le32(beat, buf + 8);
 	put_unaligned_le32(misc, buf + 12);
-	nvmem_device_write(alioth_sdam, ALIOTH_SDAM_OFF, sizeof(buf), buf);
+	alioth_sdam_write_buf(buf, sizeof(buf));
 }
 
+/* Print what the previous boot left behind.  Called once, before the first
+ * beat overwrites it. */
 static void alioth_sdam_report(void)
 {
 	u8 buf[16];
 	u32 magic, j, beat, misc;
-	int ret;
 
-	if (!alioth_sdam) {
-		pr_info("alioth: pmic sdam not reachable\n");
-		return;
-	}
-	ret = nvmem_device_read(alioth_sdam, ALIOTH_SDAM_OFF, sizeof(buf), buf);
-	if (ret < 0) {
-		pr_info("alioth: pmic sdam read failed %d\n", ret);
+	if (alioth_sdam_read_buf(buf, sizeof(buf)) < 0) {
+		pr_info("alioth: pmic sdam unreachable\n");
 		return;
 	}
 	magic = get_unaligned_le32(buf);
@@ -4859,8 +4878,21 @@ static int alioth_hb_thread(void *unused)
 		alioth_ladder(3, ALIOTH_LADDER_HB_IN,
 			      ((u64)jiffies << 8) | (mask & 0xff));
 		pr_info("alioth: hb %u j=%lu mask=%02x\n", n, jiffies, mask);
-		alioth_sdam_put(ALIOTH_SDAM_MAGIC, (u32)jiffies, n,
-				(mask & 0xff) | (alioth_probe_level << 8));
+		/* The PMIC may still be probing on the first few beats; keep
+		 * trying for a while, then say so once and stop. */
+		if (!alioth_sdam_reported && alioth_sdam_tries < 40) {
+			alioth_sdam_tries++;
+			if (alioth_sdam_resolve()) {
+				alioth_sdam_report();
+				alioth_sdam_reported = true;
+			} else if (alioth_sdam_tries == 40) {
+				pr_info("alioth: pmic sdam never appeared\n");
+			}
+		}
+		if (alioth_sdam_reported)
+			alioth_sdam_put(ALIOTH_SDAM_MAGIC, (u32)jiffies, n,
+					(mask & 0xff) |
+					(alioth_probe_level << 8));
 		alioth_ladder(3, ALIOTH_LADDER_HB_OUT, n);
 	}
 
@@ -4889,12 +4921,9 @@ static int __init alioth_bootlog_init(void)
 
 	alioth_report_powerup_reason();
 	alioth_report_wdt();
-	alioth_sdam_resolve();
-	/* Report what the previous boot left *before* overwriting it. */
-	alioth_sdam_report();
-	/* Mark this boot as ours: beat 0, jiffies 0, gate in the misc word. */
-	alioth_sdam_put(ALIOTH_SDAM_MAGIC, 0, 0,
-			(alioth_probe_level << 8) | 0x80);
+	/* The SDAM is resolved lazily from the heartbeat thread: at
+	 * core_initcall the SPMI bus has not probed the PMIC yet, and a
+	 * resolve here would only print "unreachable". */
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)
 		return -ENOMEM;
