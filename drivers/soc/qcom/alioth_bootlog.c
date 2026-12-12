@@ -259,7 +259,14 @@ static int alioth_sync_buffer_bounded(struct buffer_head *bh)
 	unsigned long end;
 	int ret = 0;
 
-	lock_buffer(bh);
+	/*
+	 * trylock, not lock: lock_buffer() waits for whoever holds the buffer,
+	 * and that wait is what the 3 s timeout below cannot bound.  A ladder
+	 * record that cannot get its buffer is not worth blocking the machine
+	 * for -- skip it and count the skip.
+	 */
+	if (!trylock_buffer(bh))
+		return -EAGAIN;
 	if (!test_clear_buffer_dirty(bh)) {
 		unlock_buffer(bh);
 		return 0;
