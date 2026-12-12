@@ -3824,6 +3824,65 @@ static int alioth_beat_thread(void *unused)
 	return 0;
 }
 
+/*
+ * Why did the previous boot stop?
+ *
+ * The vendor kernel read /chosen:pureason (early_init_dt_check_for_powerup_reason)
+ * and exposed it as /sys/bootinfo/powerup_reason; 6.1 dropped all of that, so
+ * after a hang-and-reset we could only guess.  ABL still supplies the value and
+ * alioth_dtb.c now copies it into the built-in tree, so print it first thing:
+ * a boot that ends in the watchdog shows the reason on the next attempt.
+ */
+static void __init alioth_report_powerup_reason(void)
+{
+	struct device_node *chosen;
+	const __be32 *prop;
+	int len;
+
+	chosen = of_find_node_by_path("/chosen");
+	if (!chosen)
+		return;
+
+	prop = of_get_property(chosen, "pureason", &len);
+	if (prop && len >= 4)
+		pr_info("alioth: pureason=0x%08x (previous reset reason)\n",
+			be32_to_cpup(prop));
+	else
+		pr_info("alioth: no pureason in /chosen\n");
+
+	of_node_put(chosen);
+}
+
+/*
+ * Who owns the APSS watchdog?  notes/retro-reset.md: the bootloader arms
+ * qcom,wdt@17c10000, the vendor kernel pets it from drivers/soc/qcom/
+ * watchdog_v2.c, and that file was never ported -- so on this tree a hung
+ * kernel is reset ~30 s later with nothing to show for it.  Print whether the
+ * node is even bound; deliberately no MMIO here (a read of an unclocked block
+ * is what wedged the bus before).
+ */
+static void __init alioth_report_wdt(void)
+{
+	struct device_node *np;
+	struct platform_device *pdev;
+	const char *name = "none";
+
+	np = of_find_compatible_node(NULL, NULL, "qcom,msm-watchdog");
+	if (!np)
+		return;
+
+	pdev = of_find_device_by_node(np);
+	if (pdev) {
+		if (pdev->dev.driver)
+			name = pdev->dev.driver->name;
+		put_device(&pdev->dev);
+	}
+
+	pr_info("alioth: wdt %pOFn inserted=%d bound=%s\n", np,
+		of_device_is_available(np), name);
+	of_node_put(np);
+}
+
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
@@ -3833,6 +3892,9 @@ static int __init alioth_bootlog_init(void)
 	 * never be mistaken for one from a different gate/opt combination. */
 	pr_info("alioth: opt=0x%04x gate=%d\n", ALIOTH_OPT_BITS(),
 		alioth_probe_level);
+
+	alioth_report_powerup_reason();
+	alioth_report_wdt();
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)
 		return -ENOMEM;

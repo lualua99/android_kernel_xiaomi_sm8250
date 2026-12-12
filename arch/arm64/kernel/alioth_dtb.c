@@ -90,6 +90,12 @@ static const char * const alioth_chosen_props[] = {
 	"kaslr-seed",
 	"stdout-path",
 	"linux,stdout-path",
+	/*
+	 * ABL puts the reason for the *previous* reset here (vendor
+	 * early_init_dt_check_for_powerup_reason()).  Without it a boot that
+	 * hangs and is reset by the watchdog cannot say why it died.
+	 */
+	"pureason",
 };
 
 /*
