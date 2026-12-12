@@ -989,6 +989,8 @@ enum alioth_bbl_tag {
 	ALIOTH_BBL_LATE_WRITE_IN,	/* late writer: payload write entered */
 	ALIOTH_BBL_LATE_WRITE_OUT,	/* late writer: payload write returned */
 	ALIOTH_BBL_BB_STORE,		/* black box thread: page written */
+	ALIOTH_BBL_TA_ENTER = 16,	/* qseecom: first-time TA load begins */
+	ALIOTH_BBL_TA_EXIT,		/* qseecom: that load returned */
 };
 
 struct alioth_bbl_rec {
@@ -1133,13 +1135,15 @@ struct alioth_ladder_rec {
 };
 
 /* One buffer per writer thread, so no lock is needed around the fill-in. */
-static char alioth_ladder_buf[2][ALIOTH_BLOCK_SIZE];
+/* One buffer per caller, so no lock is needed around the fill-in: [0] loop
+ * writer, [1] late writer, [2] anybody else (the TA breadcrumbs in qseecom). */
+static char alioth_ladder_buf[3][ALIOTH_BLOCK_SIZE];
 static u32 alioth_ladder_seq;
 
 static void alioth_ladder(int which, u32 tag, u64 arg)
 {
 	struct alioth_ladder_rec *r = (struct alioth_ladder_rec *)
-		alioth_ladder_buf[which & 1];
+		alioth_ladder_buf[which % 3];
 	loff_t off;
 	u32 seq, sum;
 
@@ -1161,8 +1165,14 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 
 	off = ALIOTH_LADDER_OFF +
 		(loff_t)(seq & (ALIOTH_LADDER_SLOTS - 1)) * ALIOTH_BLOCK_SIZE;
-	alioth_write_block(alioth_dump_bdev, off, alioth_ladder_buf[which & 1],
+	alioth_write_block(alioth_dump_bdev, off, alioth_ladder_buf[which % 3],
 			   ALIOTH_BLOCK_SIZE);
+}
+
+/* For callers outside this file (qseecom TA loads). */
+void alioth_ladder_mark(u32 tag, u64 arg)
+{
+	alioth_ladder(2, tag, arg);
 }
 
 /*

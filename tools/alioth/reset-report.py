@@ -41,6 +41,8 @@ BBL_TAGS = {
     8: "late-write-out",
     9: "bb-store",
     10: "bb-tick",
+    16: "TA-ENTER",   # qseecom: arg = (img_len << 32) | fnv1a(name)
+    17: "TA-EXIT",    # qseecom: arg = return code
 }
 
 # enum alioth_mark_tag, include/linux/alioth_probe.h

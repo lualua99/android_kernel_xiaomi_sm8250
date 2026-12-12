@@ -1556,6 +1556,7 @@ static bool alioth_ta_skipped(const char *name)
 {
 	char list[sizeof(alioth_skip_ta_raw)];
 	char *cursor = list, *tok;
+	bool allowlist;
 
 	if (!name || !*name)
 		return false;
@@ -1565,13 +1566,24 @@ static bool alioth_ta_skipped(const char *name)
 		return true;
 
 	strscpy(list, alioth_skip_ta_raw, sizeof(list));
+
+	/*
+	 * "!name1,name2" is the inverse: everything except these is refused.
+	 * That turns "skip the three that hung so far" (whack-a-mole, the next
+	 * unknown TA still kills the boot) into "allow keymaster and start from
+	 * there", which is how the poisonous TA can be bisected in a handful of
+	 * rounds.  See notes/next-walls.md.
+	 */
+	allowlist = (list[0] == '!');
+	cursor = allowlist ? list + 1 : list;
+
 	while ((tok = strsep(&cursor, ",")) != NULL) {
 		tok = strim(tok);
 		if (*tok && !strcmp(tok, name))
-			return true;
+			return !allowlist;
 	}
 
-	return false;
+	return allowlist;
 }
 
 /*
@@ -3124,9 +3136,30 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
 				w[0], w[1], w[2], w[3], sum);
 		}
 
+		/*
+		 * Which TA was in flight when the machine stopped?  The answer has
+		 * to live on the block device: after a crash the reset is a PMIC
+		 * watchdog power-cycle, so DDR is empty (notes/reboot-investigation.md
+		 * 3.9).  arg packs a name hash and the image length so the record
+		 * names the TA even though the tag has no room for a string.
+		 */
+		{
+			u64 hash = 1469598103934665603ULL;	/* FNV-1a */
+			const char *n = load_img_req.img_name;
+
+			while (*n) {
+				hash ^= (u8)*n++;
+				hash *= 1099511628211ULL;
+			}
+			ALIOTH_LADDER(ALIOTH_LADDER_TA_ENTER,
+				      ((u64)load_img_req.img_len << 32) |
+				      (hash & 0xffffffff));
+		}
+
 		/*  SCM_CALL  to load the app and get the app_id back */
 		ret = qseecom_scm_call(SCM_SVC_TZSCHEDULER, 1, cmd_buf,
 			cmd_len, &resp, sizeof(resp));
+		ALIOTH_LADDER(ALIOTH_LADDER_TA_EXIT, (u64)(long)ret);
 		if (ret) {
 			pr_err("scm_call to load app failed\n");
 			ret = -EINVAL;

@@ -104,6 +104,19 @@ enum alioth_mark_tag {
 };
 extern void alioth_mark(u32 tag, u64 arg);
 
+/*
+ * The same breadcrumb idea, but written to the minidump partition instead of
+ * DDR: the reset that ends these boots is a PMIC watchdog power-cycle, so DDR
+ * is empty afterwards (notes/reboot-investigation.md 3.9).  Cheap enough for a
+ * TA load, which happens a handful of times per boot.
+ */
+extern void alioth_ladder_mark(u32 tag, u64 arg);
+#define ALIOTH_LADDER(t, a)		alioth_ladder_mark(t, a)
+
+/* Tag values shared with drivers/soc/qcom/qseecom.c and reset-report.py. */
+#define ALIOTH_LADDER_TA_ENTER		16
+#define ALIOTH_LADDER_TA_EXIT		17
+
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */
 extern void alioth_futex_wait(unsigned long uaddr, unsigned int op);
@@ -168,6 +181,7 @@ extern bool alioth_is_display_tgid(int tgid);
 #define ALIOTH_KGSL_PROBE(s, r)		do { } while (0)
 #define ALIOTH_KGSL_OPEN_STAGE(s)	do { } while (0)
 #define ALIOTH_MARK(t, a)		do { } while (0)
+#define ALIOTH_LADDER(t, a)		do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)
 #define ALIOTH_FUTEX_WAKE(u, n)		do { } while (0)
 #define ALIOTH_TASK_BORN(p)		do { } while (0)
