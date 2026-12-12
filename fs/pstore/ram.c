@@ -1006,11 +1006,59 @@ static int __init ramoops_memreserve(char *p)
 }
 early_param("ramoops_memreserve", ramoops_memreserve);
 
+/*
+ * alioth 6.1: no cmdline, no DT -- but we still want a console log.
+ *
+ * CONFIG_CMDLINE_FROM_BOOTLOADER=y makes the defconfig's
+ * "ramoops_memreserve=4M" unreachable (measured: not one pstore line in any
+ * dump), and a DT node must not be used here: kona.dtsi:385 says why --
+ * declaring the range in DT drops it from the linear mapping, and it is not
+ * part of the bootloader's reserved layout.  So default it here instead.
+ *
+ * 1 MiB of console-only ramoops at 0xb0400000: immediately after the 4 MiB the
+ * vendor 4.19 kernel keeps at 0xb0000000 (so a stock boot cannot scribble on
+ * it) and clear of the alioth black box at 0xb0000000+0..0x80000.
+ *
+ * Console records are written from the printk path itself -- no thread, no
+ * block device, no scheduler -- which is the only channel that survives the way
+ * these boots die (notes/reboot-investigation.md, notes/reset-capture.md).
+ */
+#define ALIOTH_RAMOOPS_ADDR	0xb0400000ULL
+#define ALIOTH_RAMOOPS_SIZE	0x100000UL
+
+static bool __init alioth_ramoops_default(void)
+{
+	if (mem_size)
+		return true;
+
+	mem_address = ALIOTH_RAMOOPS_ADDR;
+	mem_size = ALIOTH_RAMOOPS_SIZE;
+	ramoops_console_size = ALIOTH_RAMOOPS_SIZE;
+	ramoops_pmsg_size = 0;
+	ramoops_ftrace_size = 0;
+	record_size = 0;
+
+	if (memblock_reserve(mem_address, mem_size)) {
+		pr_warn("alioth: ramoops: cannot reserve 0x%llx+0x%lx\n",
+			mem_address, mem_size);
+		mem_size = 0;
+		return false;
+	}
+
+	pr_info("alioth: ramoops console 0x%llx+0x%lx (printk path, no thread)\n",
+		mem_address, mem_size);
+	return true;
+}
+
 static int __init ramoops_init(void)
 {
 	int ret;
 
+	if (!alioth_ramoops_default())
+		return 0;
+
 	ramoops_register_dummy();
+
 	ret = platform_driver_register(&ramoops_driver);
 	if (ret != 0)
 		ramoops_unregister_dummy();

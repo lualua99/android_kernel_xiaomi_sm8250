@@ -408,6 +408,23 @@ void __init arm64_memblock_init(void)
 
 	early_init_fdt_scan_reserved_mem();
 
+	/*
+	 * alioth 6.1: console-only ramoops for the reboot investigation.
+	 *
+	 * It has to be reserved *here*: fs/pstore/ram.c sets the pstore
+	 * parameters from module parameters, and doing the memblock_reserve()
+	 * there (postcore_initcall) is too late -- mem_init() has already
+	 * handed that memory to the buddy allocator by then.  The DT must not
+	 * describe the range either; kona.dtsi:385 explains why (a no-map node
+	 * drops it from the linear mapping, and it is not part of the
+	 * bootloader's reserved layout).
+	 *
+	 * 0xb0400000+1MiB sits right after the 4 MiB the vendor 4.19 kernel
+	 * keeps at 0xb0000000, so a stock boot cannot scribble on it, and it is
+	 * clear of the alioth black box at 0xb0000000.
+	 */
+	memblock_reserve(0xb0400000, 0x100000);
+
 	if (!defer_reserve_crashkernel())
 		reserve_crashkernel();
 
