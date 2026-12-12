@@ -21,6 +21,7 @@
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
 #include <linux/sched.h>
+#include <linux/alioth_probe.h>	/* ALIOTH_MARK(): SMC breadcrumbs */
 
 #include <asm/cacheflush.h>
 
@@ -116,6 +117,21 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 			x1, x2, x3, x4);
 
 	/*
+	 * Breadcrumb, not printk: this goes to the DDR black box, which is
+	 * still there after the reset that kills the log (see
+	 * notes/reset-hangdump.md 0.4).  Playback rule: an SMC_ENTER with no
+	 * matching SMC_EXIT means that call never came back from EL3.
+	 *
+	 * Outside the asm block, and immediately in front of it on purpose: a
+	 * call here only forces the compiler to reload x0-x6 from their spill
+	 * slots, so the "=r"/"r" contract and the .ifnc checks are untouched;
+	 * and nothing that can block sits between the mark and the "smc #0"
+	 * (moving it above the trace pr_info() would let a printk stall
+	 * replay as "EL3 did not return").
+	 */
+	ALIOTH_MARK(ALIOTH_MARK_SMC_ENTER, fn);
+
+	/*
 	 * Keep the loop body identical to the vendor: only the SMC and the
 	 * register-dependent branch.  Any pr_info() here would call out to C
 	 * and could clobber the x0-x6 contract that register-asm relies on.
@@ -151,6 +167,15 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 				break;
 		}
 	} while (r0 == SCM_INTERRUPTED);
+
+	/*
+	 * The SMC returned, retries included: giving up on SCM_INTERRUPTED
+	 * falls through to here too, so every SMC_ENTER gets exactly one
+	 * SMC_EXIT.  The argument is r0 as the tag documents -- 1
+	 * (SCM_INTERRUPTED) on the give-up path, where the caller gets -EIO.
+	 * Marked ahead of the pr_info()s for the same reason as the enter.
+	 */
+	ALIOTH_MARK(ALIOTH_MARK_SMC_EXIT, (u64)r0);
 
 	/* Report the resumes after the asm loop, when C is safe again. */
 	if (interrupted)
