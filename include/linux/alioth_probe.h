@@ -46,7 +46,11 @@ struct task_struct;
  * turns "the log stopped" into "CPU N stopped at symbol S".  See
  * notes/reset-hangdump.md. */
 #define ALIOTH_OPT_HANG_SAMPLE	(1U << 8)
-#define ALIOTH_OPT_ALL		0x1ffU
+/* Stop net/unix from mirroring Android userspace log lines into kmsg.
+ * At the composer/SurfaceFlinger phase that is hundreds of lines a
+ * second, and the printer is an 115200-baud UART. */
+#define ALIOTH_OPT_NO_LOGW	(1U << 9)
+#define ALIOTH_OPT_ALL		0x3ffU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through

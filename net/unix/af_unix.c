@@ -78,6 +78,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/module.h>
+#include <linux/alioth_probe.h>	/* ALIOTH_OPT_NO_LOGW */
 #include <linux/kernel.h>
 #include <linux/signal.h>
 #include <linux/sched/signal.h>
@@ -166,6 +167,16 @@ static void alioth_logw_capture(struct msghdr *msg, size_t len)
 	struct iov_iter it;
 	size_t n, i;
 
+	/*
+	 * alioth.opt bit 9 turns the mirroring off.  The composer and
+	 * SurfaceFlinger log hundreds of lines a second through this path, each
+	 * one becoming a printk that also has to reach the 115200-baud UART; the
+	 * boot has been seen to stop advancing kmsg exactly at that phase
+	 * (notes/reboot-investigation.md).  One opt bit decides it without a
+	 * rebuild.
+	 */
+	if (alioth_opt(ALIOTH_OPT_NO_LOGW))
+		return;
 	if (!alioth_logw_interesting(current->comm))
 		return;
 	if (atomic_dec_if_positive(&budget) < 0)
