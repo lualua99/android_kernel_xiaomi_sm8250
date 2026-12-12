@@ -1287,64 +1287,47 @@ err:
  * access to /dev/kgsl-3d0 (-EACCES, measured).  Calling open_device() directly
  * runs exactly the driver side of open(), which is what we want to probe.
  */
-/*
- * Retry loop, not a single shot: the first attempt at ~1.27 s comes back -ENOENT
- * because the GMU firmware lives on /vendor/firmware and that partition is not
- * mounted yet (md_g49_249dc9aa31d2_opt0010: self-start enter -> open-stage
- * ftbl-init -> open ret=-2).  Later in the boot the firmware is there, but so is
- * the qseecom TA-load wall that ends the run, so walk the attempts forward in
- * 250 ms steps and let the first one that gets past request_firmware() report
- * how far the GPU actually starts.
- *
- * Busy-wait, never sleep: on this port a thread that sleeps is not woken again
- * (alioth_bootlog.c).  Twenty-four attempts cover ~6 s, which is past the
- * vendor mounts.
- */
 #define ALIOTH_SELFSTART_TRIES 200
 #define ALIOTH_SELFSTART_STEP  50
 
-static int alioth_kgsl_selfstart_thread(void *arg)
+int alioth_kgsl_selfstart(struct kgsl_device *device)
 {
-	struct kgsl_device *device = arg;
 	int i, ret = -ENOENT;
 
+	/*
+	 * Inline, in the probe context, on purpose.  A kthread is at the mercy of
+	 * the scheduler exactly when this boot is at its flakiest (runs have been
+	 * seen to stop at 1.27 s, 1.36 s, 1.59 s, 1.75 s), and the probe context
+	 * is already the one place we know runs: it prints the lines below even
+	 * when the machine dies a few milliseconds later.  Holding the probe
+	 * workqueue for a few seconds also keeps the boot from racing ahead into
+	 * whatever wall would otherwise end it before the GPU gets a turn.
+	 *
+	 * The -ENOENT attempts are free: request_firmware() fails before any
+	 * hardware is touched, and /vendor (where a650_sqe.fw lives) is one of the
+	 * dm mounts that init does at ~1.35 s.
+	 */
 	for (i = 0; i < ALIOTH_SELFSTART_TRIES; i++) {
-		unsigned long end = jiffies + msecs_to_jiffies(ALIOTH_SELFSTART_STEP);
+		if (i) {
+			unsigned long end = jiffies + msecs_to_jiffies(ALIOTH_SELFSTART_STEP);
 
-		/* No initial wait: the -ENOENT attempts (firmware not mounted yet)
-		 * are free, and the boot has been seen to stop at 1.36 s, 1.59 s
-		 * and 1.75 s, i.e. before any coarser schedule would fire. */
-		while (time_before(jiffies, end))
-			cpu_relax();
+			while (time_before(jiffies, end))
+				cpu_relax();
+		}
 
 		ret = kgsl_open_device(device);
 		pr_info("alioth: kgsl self-start try %d ret=%d\n", i, ret);
 		if (!ret)
 			break;
 		if (ret != -ENOENT)
-			return 0;
+			return ret;
 	}
 
 	if (ret)
-		return 0;
+		return ret;
 
 	kgsl_close_device(device);
 	pr_info("alioth: kgsl self-start closed\n");
-	return 0;
-}
-
-int alioth_kgsl_selfstart(struct kgsl_device *device)
-{
-	struct task_struct *task;
-
-	task = kthread_run(alioth_kgsl_selfstart_thread, device,
-			   "alioth-gpuopen");
-	if (IS_ERR(task)) {
-		pr_info("alioth: kgsl self-start thread failed %ld\n",
-			PTR_ERR(task));
-		return PTR_ERR(task);
-	}
-
 	return 0;
 }
 
