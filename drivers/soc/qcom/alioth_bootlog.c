@@ -295,6 +295,11 @@ static int alioth_sync_buffer_bounded(struct buffer_head *bh)
 	return ret;
 }
 
+/* Defined next to the ladder ring further down; used by the payload writer. */
+static void alioth_ladder(int which, u32 tag, u64 arg);
+/* The payload window is zeroed once per boot, not once per round. */
+static bool alioth_payload_cleared;
+
 static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 			     const char *buf, size_t len)
 {
@@ -311,7 +316,14 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 	/* Clear first, then write: wipe at least ALIOTH_OOPS_CLEAR bytes so the
 	 * blocks past the log are zeroed and no stale vendor (4.19 Android)
 	 * content remains inside the readable window. */
-	total = len > ALIOTH_OOPS_CLEAR ? len : ALIOTH_OOPS_CLEAR;
+	total = len;
+	/* Zero the rest of the readable window once, not 200 times: every block
+	 * past the payload is memset to zero below anyway, so re-clearing 1 MiB
+	 * per round is ~200 MiB of pointless I/O from the very thread whose
+	 * write is the prime suspect for the ~13 s wall
+	 * (notes/reboot-investigation.md 3.12). */
+	if (!start && !alioth_payload_cleared && total < ALIOTH_OOPS_CLEAR)
+		total = ALIOTH_OOPS_CLEAR;
 	nblocks = DIV_ROUND_UP(total, ALIOTH_BLOCK_SIZE);
 	for (i = 0; i < nblocks; i++) {
 		struct buffer_head *bh;
@@ -333,6 +345,8 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 			ret = -EIO;
 		brelse(bh);
 	}
+	if (!start)
+		alioth_payload_cleared = true;
 
 	return ret;
 }
@@ -419,6 +433,14 @@ static int alioth_write_oops(const char *buf, size_t len)
 	dev_t by_size = 0, by_oops = 0;
 	char by_oops_name[32] = "";
 	int ma, minor;
+
+	/* Payload off: the ladder and the heartbeats keep telling the story,
+	 * without the one write that never completes.  Recorded on the ladder so
+	 * a dump of this boot still says the knob was honoured. */
+	if (alioth_opt(ALIOTH_OPT_NO_PAYLOAD)) {
+		alioth_ladder(0, ALIOTH_LADDER_NO_PAYLOAD, len);
+		return 0;
+	}
 
 	/* Every round used to walk the partition table again.  Once vold and
 	 * `vdc checkpoint` start opening the other partitions (~3.8 s) that walk

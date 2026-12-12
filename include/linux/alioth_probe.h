@@ -63,7 +63,13 @@ struct task_struct;
  * tty driver: if the UART stops draining, printk stops with it, and so does
  * every thread that was printing. */
 #define ALIOTH_OPT_QUIET_CONSOLE	(1U << 11)
-#define ALIOTH_OPT_ALL		0xfffU
+/* Ladder only: keep every breadcrumb and heartbeat on the partition but never
+ * write the 2 MiB snapshot payload.  Measured 2026-12-12: the payload write is
+ * the one that stops completing (WRITE-IN with no write-out) while the 4 KiB
+ * ladder records right after it still land, so this bit is the A/B for "is the
+ * instrument what kills the boot". */
+#define ALIOTH_OPT_NO_PAYLOAD		(1U << 12)
+#define ALIOTH_OPT_ALL		0x1fffU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through
@@ -139,6 +145,9 @@ extern void alioth_tick(void);
  * after it returns, arg = mask of CPUs that ticked since the last beat. */
 #define ALIOTH_LADDER_HB_IN		20
 #define ALIOTH_LADDER_HB_OUT		21
+/* A payload write was skipped on purpose (ALIOTH_OPT_NO_PAYLOAD); arg = the
+ * length it would have written. */
+#define ALIOTH_LADDER_NO_PAYLOAD	22
 
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */

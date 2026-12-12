@@ -45,6 +45,7 @@ BBL_TAGS = {
     17: "TA-EXIT",    # qseecom: arg = return code
     20: "HB-IN",      # heartbeat reached the beat; arg = live CPU mask
     21: "HB-OUT",     # ... and printk returned; arg = beat number
+    22: "NO-PAYLOAD", # opt NO_PAYLOAD: snapshot write skipped; arg = its length
 }
 
 # enum alioth_mark_tag, include/linux/alioth_probe.h
