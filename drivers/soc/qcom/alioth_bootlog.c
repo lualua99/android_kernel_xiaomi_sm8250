@@ -51,6 +51,7 @@
 #include <linux/of_fdt.h>
 #include <linux/of_platform.h>
 #include <linux/nvmem-consumer.h>
+#include <linux/regmap.h>
 #include <asm/unaligned.h>
 
 
@@ -4755,6 +4756,8 @@ static void __init alioth_report_wdt(void)
 #define ALIOTH_SDAM_MAGIC	0x414c4f54U	/* "ALOT" */
 
 static struct nvmem_device *alioth_sdam;
+static struct regmap *alioth_sdam_regmap;
+static u32 alioth_sdam_base;
 static bool alioth_sdam_reported;
 static unsigned int alioth_sdam_tries;
 
@@ -4768,16 +4771,32 @@ static unsigned int alioth_sdam_tries;
 static bool alioth_sdam_resolve(void)
 {
 	struct device_node *np;
+	struct platform_device *pdev;
+	struct resource res;
 
-	if (alioth_sdam)
+	if (alioth_sdam || alioth_sdam_regmap)
 		return true;
 
 	for_each_compatible_node(np, NULL, "qcom,spmi-sdam") {
+		/* First way in: the nvmem device qcom-spmi-sdam registers. */
 		alioth_sdam = nvmem_device_find(np, device_match_of_node);
-		of_node_put(np);
 		if (IS_ERR(alioth_sdam))
 			alioth_sdam = NULL;
-		if (alioth_sdam)
+
+		/* Second way in, the one this tree already proves in
+		 * alioth_pon_reason.c: qcom-spmi-pmic runs
+		 * devm_of_platform_populate(), so the child node is also a
+		 * platform device whose parent holds the PMIC regmap. */
+		if (!alioth_sdam && !of_address_to_resource(np, 0, &res)) {
+			pdev = of_find_device_by_node(np);
+			if (pdev) {
+				alioth_sdam_regmap =
+					dev_get_regmap(pdev->dev.parent, NULL);
+				alioth_sdam_base = (u32)res.start;
+			}
+		}
+		of_node_put(np);
+		if (alioth_sdam || alioth_sdam_regmap)
 			return true;
 	}
 
@@ -4786,17 +4805,25 @@ static bool alioth_sdam_resolve(void)
 
 static int alioth_sdam_read_buf(u8 *buf, size_t len)
 {
-	if (!alioth_sdam)
-		return -ENODEV;
-	return nvmem_device_read(alioth_sdam, ALIOTH_SDAM_OFF, len, buf);
+	if (alioth_sdam)
+		return nvmem_device_read(alioth_sdam, ALIOTH_SDAM_OFF, len, buf);
+	if (alioth_sdam_regmap)
+		return regmap_bulk_read(alioth_sdam_regmap,
+					alioth_sdam_base + ALIOTH_SDAM_OFF,
+					buf, len);
+	return -ENODEV;
 }
 
 static int alioth_sdam_write_buf(const u8 *buf, size_t len)
 {
-	if (!alioth_sdam)
-		return -ENODEV;
-	return nvmem_device_write(alioth_sdam, ALIOTH_SDAM_OFF, len,
-				  (void *)buf);
+	if (alioth_sdam)
+		return nvmem_device_write(alioth_sdam, ALIOTH_SDAM_OFF, len,
+					  (void *)buf);
+	if (alioth_sdam_regmap)
+		return regmap_bulk_write(alioth_sdam_regmap,
+					 alioth_sdam_base + ALIOTH_SDAM_OFF,
+					 buf, len);
+	return -ENODEV;
 }
 
 static void alioth_sdam_put(u32 magic, u32 jiffies32, u32 beat, u32 misc)
