@@ -849,6 +849,40 @@ static void alioth_block_map(void)
  */
 #define ALIOTH_BBL_MAGIC	0x4c444241U	/* "ABDL" */
 #define ALIOTH_BBL_OFF		(ALIOTH_BB_BYTES - 4096)
+
+/*
+ * Does DDR actually survive what happens to this machine?
+ *
+ * Everything else in this file assumes it does, on the strength of the vendor
+ * tree using the same page for ramoops.  That is an assumption, and the whole
+ * investigation rests on it -- so measure it instead: bump a counter in the page
+ * at every boot, before anything else runs, with no thread involved.  The
+ * counter going up across a reset is the proof; if it comes back 1 every time,
+ * the medium is gone and no DDR-based plan is worth building.
+ *
+ * 0x7ff00 leaves the write ladder (last 4 KiB) and the sampler (0x60000) alone.
+ */
+#define ALIOTH_BB_BOOT_OFF	0x7ff00UL
+#define ALIOTH_BB_BOOT_MAGIC	0x544f4f42U	/* "BOOT" */
+
+static void __init alioth_bb_boot_count(void)
+{
+	u32 *cell = (u32 *)((unsigned long)__va(ALIOTH_BB_PHYS)
+			    + ALIOTH_BB_BOOT_OFF);
+	u32 boots = 1;
+
+	dcache_inval_poc((unsigned long)cell, (unsigned long)cell + 8);
+	if (cell[0] == ALIOTH_BB_BOOT_MAGIC)
+		boots = cell[1] + 1;
+
+	cell[0] = ALIOTH_BB_BOOT_MAGIC;
+	cell[1] = boots;
+	dsb(sy);
+	dcache_clean_inval_poc((unsigned long)cell, (unsigned long)cell + 8);
+
+	pr_info("alioth: bb boot=%u (increments only if DDR survives the reset)\n",
+		boots);
+}
 #define ALIOTH_BBL_REC		64
 
 enum alioth_bbl_tag {
@@ -4481,6 +4515,7 @@ static int __init alioth_bootlog_init(void)
 
 	/* Read the previous boot's log first: the writer below starts replacing
 	 * it with this boot's log immediately. */
+	alioth_bb_boot_count();
 	alioth_bb_take();
 	alioth_bbl_replay();
 	/* Same idea as the write ladder: the samples the previous boot left
