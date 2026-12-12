@@ -187,6 +187,35 @@ def main():
                 verdicts.append(("last heartbeat", "MEASURED",
                                  f"{b} beats ~ {b * 250} ms, mask=0x{mask}"))
 
+    section("0c text tail -- the last 8 KiB of printk, four times a second")
+    TAIL_OFF = LADDER_OFF + LADDER_SLOTS * 4096
+    best = None
+    try:
+        with open(path, "rb") as f:
+            f.seek(TAIL_OFF)
+            blob = f.read(8 * 4096)
+        for i in range(8):
+            rec = blob[i * 4096:(i + 1) * 4096]
+            if not rec.startswith(b"==== tail"):
+                continue
+            head = rec.split(b"\n", 1)[0].decode("utf-8", "replace")
+            m = re.search(r"t=(\d+)ms", head)
+            if not m:
+                continue
+            if best is None or int(m.group(1)) > best[0]:
+                best = (int(m.group(1)), head, rec)
+    except OSError:
+        pass
+    if best is None:
+        print("  missing: this dump predates the text black box")
+    else:
+        print(f"  newest record: {best[1]}")
+        body = best[2].split(b"\n", 1)[1].decode("utf-8", "replace")
+        lines = [l for l in body.splitlines() if l.strip()]
+        for line in lines[-18:]:
+            print(f"    {line}")
+        verdicts.append(("last printk", "MEASURED", f"tail recorded at {best[0]} ms"))
+
     section("1  bb boot=N -- does DDR survive the reset?")
     hits = grep(lines, r"alioth: bb boot=(\d+)")
     if not hits:

@@ -50,6 +50,7 @@
 #include <linux/of_address.h>	/* of_address_to_resource(), WDT read */
 #include <linux/of_fdt.h>
 #include <linux/of_platform.h>
+#include <linux/console.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/regmap.h>
 #include <asm/unaligned.h>
@@ -1169,6 +1170,32 @@ static u32 alioth_ladder_seq;
 
 /* Ladder records are fire-and-forget; this counts the ones still queued. */
 static atomic_t alioth_ladder_inflight = ATOMIC_INIT(0);
+static void alioth_ladder_done(struct buffer_head *bh, int uptodate);
+
+/* Submit one 4 KiB block on the dump device without waiting for it. */
+static bool alioth_submit_block(loff_t off, const char *buf)
+{
+	struct buffer_head *bh;
+
+	if (!alioth_dump_bdev)
+		return false;
+	bh = __getblk(alioth_dump_bdev, off / ALIOTH_BLOCK_SIZE,
+		      ALIOTH_BLOCK_SIZE);
+	if (!bh)
+		return false;
+	if (!trylock_buffer(bh)) {
+		brelse(bh);
+		return false;
+	}
+	memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
+	memcpy(bh->b_data, buf, ALIOTH_BLOCK_SIZE);
+	get_bh(bh);
+	bh->b_end_io = alioth_ladder_done;
+	atomic_inc(&alioth_ladder_inflight);
+	submit_bh(REQ_OP_WRITE | REQ_SYNC, bh);
+	brelse(bh);
+	return true;
+}
 
 static void alioth_ladder_done(struct buffer_head *bh, int uptodate)
 {
@@ -1180,7 +1207,6 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 {
 	struct alioth_ladder_rec *r = (struct alioth_ladder_rec *)
 		alioth_ladder_buf[which % 4];
-	struct buffer_head *bh;
 	loff_t off;
 	u32 seq, sum;
 	unsigned int try;
@@ -1214,24 +1240,10 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 		off = ALIOTH_LADDER_OFF +
 			(loff_t)(seq & (ALIOTH_LADDER_SLOTS - 1)) *
 			ALIOTH_BLOCK_SIZE;
-		bh = __getblk(alioth_dump_bdev, off / ALIOTH_BLOCK_SIZE,
-			      ALIOTH_BLOCK_SIZE);
-		if (!bh)
-			return;
 		/* Slot still in flight: take the next one instead of dropping the
 		 * record on the floor without a trace. */
-		if (!trylock_buffer(bh)) {
-			brelse(bh);
-			continue;
-		}
-		memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
-		memcpy(bh->b_data, r, ALIOTH_BLOCK_SIZE);
-		get_bh(bh);
-		bh->b_end_io = alioth_ladder_done;
-		atomic_inc(&alioth_ladder_inflight);
-		submit_bh(REQ_OP_WRITE | REQ_SYNC, bh);
-		brelse(bh);
-		return;
+		if (alioth_submit_block(off, (const char *)r))
+			return;
 	}
 }
 
@@ -4865,6 +4877,95 @@ static void alioth_sdam_report(void)
 }
 
 /*
+ * Text black box.
+ *
+ * The kmsg ring cannot say what the machine was printing at the wall: its
+ * newest snapshot is written by a thread that dies with the machine, and a full
+ * 2 MiB ring gives kmsg_dump_get_buffer() the *oldest* records first.  So the
+ * last few hundred milliseconds of printk have never reached a dump.
+ *
+ * This console keeps the last 8 KiB of printk in memory we own, and the
+ * heartbeat writes that tail to the partition through the same non-blocking
+ * submit as the ladder -- four times a second, 4 KiB of text each time, in
+ * eight rotating slots after the ladder.  The panic hook flushes it too.
+ */
+#define ALIOTH_TAIL_BYTES	8192
+#define ALIOTH_TAIL_SLOTS	8
+#define ALIOTH_TAIL_OFF		(ALIOTH_LADDER_OFF + \
+				 ALIOTH_LADDER_SLOTS * ALIOTH_BLOCK_SIZE)
+
+static char alioth_tail_buf[ALIOTH_TAIL_BYTES];
+static u32 alioth_tail_len;
+static DEFINE_SPINLOCK(alioth_tail_lock);
+static u32 alioth_tail_seq;
+
+static void alioth_tail_console_write(struct console *con, const char *s,
+				     unsigned int count)
+{
+	unsigned long flags;
+	u32 drop;
+
+	spin_lock_irqsave(&alioth_tail_lock, flags);
+	if (count >= ALIOTH_TAIL_BYTES) {
+		memcpy(alioth_tail_buf, s + count - ALIOTH_TAIL_BYTES,
+		       ALIOTH_TAIL_BYTES);
+		alioth_tail_len = ALIOTH_TAIL_BYTES;
+	} else {
+		if (alioth_tail_len + count > ALIOTH_TAIL_BYTES) {
+			drop = alioth_tail_len + count - ALIOTH_TAIL_BYTES;
+			memmove(alioth_tail_buf, alioth_tail_buf + drop,
+				alioth_tail_len - drop);
+			alioth_tail_len -= drop;
+		}
+		memcpy(alioth_tail_buf + alioth_tail_len, s, count);
+		alioth_tail_len += count;
+	}
+	spin_unlock_irqrestore(&alioth_tail_lock, flags);
+}
+
+static struct console alioth_tail_console = {
+	.name	= "alioth-tail",
+	.write	= alioth_tail_console_write,
+	.flags	= CON_ENABLED | CON_PRINTBUFFER,
+	.index	= -1,
+};
+
+/* Copy the tail into one rotating 4 KiB slot (header: when, and why). */
+static void alioth_tail_flush(const char *why)
+{
+	/* Static, not on the stack: this runs from a kthread whose frame is
+	 * already deep, and 4 KiB there trips -Wframe-larger-than.  The heartbeat
+	 * is the only steady caller; the panic flush may race it, which at worst
+	 * garbles one record. */
+	static char rec[ALIOTH_BLOCK_SIZE];
+	unsigned long flags;
+	u32 len, seq;
+	loff_t off;
+	int hlen;
+
+	if (!alioth_dump_bdev)
+		return;
+	if (READ_ONCE(alioth_dump_bytes) <
+	    ALIOTH_TAIL_OFF + ALIOTH_TAIL_SLOTS * ALIOTH_BLOCK_SIZE)
+		return;
+
+	hlen = scnprintf(rec, 64, "==== tail t=%ums %s ====\n",
+			 (unsigned int)div_u64(ktime_get_ns(), 1000000), why);
+
+	spin_lock_irqsave(&alioth_tail_lock, flags);
+	len = alioth_tail_len;
+	if (len > ALIOTH_BLOCK_SIZE - hlen)
+		len = ALIOTH_BLOCK_SIZE - hlen;
+	memcpy(rec + hlen, alioth_tail_buf + alioth_tail_len - len, len);
+	spin_unlock_irqrestore(&alioth_tail_lock, flags);
+
+	seq = ++alioth_tail_seq;
+	off = ALIOTH_TAIL_OFF + (loff_t)(seq & (ALIOTH_TAIL_SLOTS - 1)) *
+		ALIOTH_BLOCK_SIZE;
+	alioth_submit_block(off, rec);
+}
+
+/*
  * Heartbeat with a printk round trip (ALIOTH_OPT_HB).
  *
  * Everything in a dump is either the kmsg ring (which stops when printk
@@ -4920,6 +5021,7 @@ static int alioth_hb_thread(void *unused)
 				pr_info("alioth: pmic sdam never appeared\n");
 			}
 		}
+		alioth_tail_flush("hb");
 		if (alioth_sdam_reported)
 			alioth_sdam_put(ALIOTH_SDAM_MAGIC, (u32)jiffies, n,
 					(mask & 0xff) |
@@ -4963,6 +5065,7 @@ static int __init alioth_bootlog_init(void)
 
 	alioth_counter_base = read_sysreg(cntvct_el0);
 
+	register_console(&alioth_tail_console);
 	kmsg_dump_register(&alioth_dumper);
 
 	/* Read the previous boot's log first: the writer below starts replacing

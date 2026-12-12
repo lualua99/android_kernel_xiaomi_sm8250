@@ -48,7 +48,7 @@ echo "== adb: $STATE =="
 # 5184 blocks, not 5120: the ladder lives after the 20 MiB window, and without
 # it section 4b of reset-report.py is empty (round.sh prints the same size).
 timeout 300 "$ADB" exec-out \
-	"dd if=/dev/block/by-name/minidump bs=4096 count=5184 2>/dev/null" \
+	"dd if=/dev/block/by-name/minidump bs=4096 count=5192 2>/dev/null" \
 	> "$OUT" 2>/dev/null
 echo "== pulled $OUT ($(stat -c%s "$OUT") bytes) =="
 
