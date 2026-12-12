@@ -829,6 +829,10 @@ void __noreturn do_exit(long code)
 	 * main() looks like a silent 255.  Print the real comm/pid/exit code so
 	 * a failing vendor daemon can be identified from dmesg.
 	 */
+	/* Notes: the late-boot 114 s wall is always preceded by vendor HAL
+	 * crashes (fidoca / mlipayd / soter).  Name the crashing process and
+	 * its exit code so the pairing with the following crash_dump64 is
+	 * unambiguous -- one of these exits is the trigger for the chain. */
 	if (code)
 		pr_info("alioth: exit %s pid=%d code=%ld st=%ld\n",
 			current->comm, task_pid_nr(current), code, code >> 8);
