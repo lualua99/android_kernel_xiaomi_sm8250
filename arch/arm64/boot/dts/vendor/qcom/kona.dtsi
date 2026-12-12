@@ -395,9 +395,17 @@
 		 * writes the tail of the kernel log here once a second, and the
 		 * next boot replays it on the splash buffer.  Deliberately not
 		 * no-map - the writer reaches it through the linear mapping.
+		 *
+		 * NOT at 0xb0000000 any more: the vendor 4.19 kernel keeps its
+		 * ramoops there (ramoops_memreserve=4M, i.e. 0xb0000000..0xb03fffff)
+		 * and its pstore console writes over it from the printk path, so
+		 * every "crash, then boot stock Android" sequence destroyed the
+		 * black box.  The 6.1 port's own pstore console lives at
+		 * 0xb0400000+1M (fs/pstore/ram.c), so the black box goes right
+		 * after it: 0xb0500000+512K.
 		 */
-		alioth_blackbox: alioth_blackbox@b0000000 {
-			reg = <0x0 0xb0000000 0x0 0x80000>;
+		alioth_blackbox: alioth_blackbox@b0500000 {
+			reg = <0x0 0xb0500000 0x0 0x80000>;
 		};
 
 		hyp_mem: hyp_region@80000000 {

@@ -821,7 +821,13 @@ static void alioth_block_map(void)
  *
  * The same alioth.grep filter applies, so a page holds only the lines wanted.
  */
-#define ALIOTH_BB_PHYS		0xb0000000UL
+/*
+ * Where the black box lives.  It used to be 0xb0000000, which is inside the
+ * vendor 4.19 kernel's ramoops range (ramoops_memreserve=4M) -- so any boot
+ * through stock Android overwrote it.  It now sits after the 6.1 port's own
+ * pstore console (0xb0400000+1M), see kona.dtsi.
+ */
+#define ALIOTH_BB_PHYS		0xb0500000UL
 #define ALIOTH_BB_BYTES		(512 * 1024)
 #define ALIOTH_BB_HDR		32
 /* The hang sampler owns +0x60000 .. +0x70000 of this page, and the write
