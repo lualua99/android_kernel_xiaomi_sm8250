@@ -368,6 +368,57 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
  * a6xx_gmu_start() - Start GMU and wait until FW boot up.
  * @device: Pointer to KGSL device
  */
+/*
+ * DIAG/FIX: raise GX from the GMU start path (open time, timers/clocks ready).
+ *
+ * Vendor 4.19 leaves GX to the CM3 firmware via RSC/PDC, and the CPU-side GX
+ * regulator is a deliberate no-op (qcom,skip-disable-before-sw-enable).  But
+ * on this port CM3 never executes (CM3_FW_INIT_RESULT stays 0) and GX stays
+ * off (SPTPRAC_PWR_CLK_STATUS=0xc0), so the firmware never gets the chance to
+ * raise GX -- a chicken-and-egg.  Forcing GX ALWAYS_ON in gpucc probe hung the
+ * whole SoC (too early: supplies/clocks/RSC not ready).  Here we do the same
+ * GDSC enable sequence at GMU start, using the GMU MMIO window the vendor
+ * driver already uses for GX_GDSCR/GX_DOMAIN_MISC, with a bounded poll so a
+ * missing parent rail fails cleanly instead of hanging.
+ */
+static void a6xx_force_gx_on(struct kgsl_device *device)
+{
+	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+	unsigned int val;
+	int i;
+
+	/* AON reset pulse on the GX domain, then release clamp (gdsc_enable order) */
+	gmu_core_regrmw(device, A6XX_GPU_CC_GX_DOMAIN_MISC, 0, BIT(4));
+	udelay(1);
+	gmu_core_regrmw(device, A6XX_GPU_CC_GX_DOMAIN_MISC, BIT(4), 0);
+	gmu_core_regrmw(device, A6XX_GPU_CC_GX_DOMAIN_MISC, BIT(0), 0);
+
+	/* Clear SW_COLLAPSE on the GX GDSC */
+	gmu_core_regrmw(device, A6XX_GPU_CC_GX_GDSCR, BIT(0), 0);
+	udelay(1);
+
+	/* Bounded wait for POWER_UP_COMPLETE (BIT16 of CFG_GDSCR) */
+	for (i = 0; i < 50; i++) {
+		gmu_core_regread(device, A6XX_GPU_CC_GX_GDSCR + 1, &val);
+		if (val & BIT(16))
+			break;
+		udelay(10);
+	}
+
+	{
+		unsigned int gdscr = 0, cfg = 0, pwr = 0;
+		gmu_core_regread(device, A6XX_GPU_CC_GX_GDSCR, &gdscr);
+		gmu_core_regread(device, A6XX_GPU_CC_GX_GDSCR + 1, &cfg);
+		gmu_core_regread(device, A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, &pwr);
+		dev_err(&gmu->pdev->dev,
+			"DIAG gx force-on: gdscr=0x%08x cfg=0x%08x pwr=0x%08x(gx_on=%d)\n",
+			gdscr, cfg, pwr, !(pwr & 0xC0));
+	}
+	if (!(val & BIT(16)))
+		dev_err(&gmu->pdev->dev,
+			"DIAG gx force-on: no POWER_UP_COMPLETE (val=0x%08x)\n", val);
+}
+
 static int a6xx_gmu_start(struct kgsl_device *device)
 {
 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
@@ -391,6 +442,11 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 	/* Set the log wptr index */
 	gmu_core_regwrite(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_RESP,
 			gmu->log_wptr_retention);
+
+	/* DIAG/FIX: raise GX at open time (see a6xx_force_gx_on).  Diagnostic only:
+	 * always continue to release CM3 so the existing probes report the real
+	 * gx_on/initr state regardless of the POWER_UP_COMPLETE bit reading. */
+	a6xx_force_gx_on(device);
 
 	/* Bring GMU out of reset */
 	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 0);
