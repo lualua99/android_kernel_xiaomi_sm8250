@@ -237,6 +237,57 @@ static bool alioth_looks_like_log(struct block_device *bdev)
  * the very end of the 16 MiB partition - so the write errored out while the
  * offset-0 writes of earlier builds worked.
  */
+/*
+ * Never wait forever on a dump write.
+ *
+ * Measured 2026-12-12 (notes/reboot-investigation.md 3.9): the machine dies
+ * *inside* a 4 KiB write -- the last partition-ladder record is "collect-done"
+ * with no "WRITE-IN" after it, and no UFS error is printed.  sync_dirty_buffer()
+ * waits with wait_on_buffer(): uninterruptible and unbounded, so a write that
+ * never completes takes the whole machine with it (the PMIC watchdog finishes
+ * the job ~30 s later).
+ *
+ * Sync a buffer the way __sync_dirty_buffer() does, but give up after
+ * ALIOTH_WRITE_TIMEOUT_MS and say so.  A stalled write then costs one line in
+ * the log instead of the boot -- and that line is itself the proof that the
+ * block layer is what stops.
+ */
+#define ALIOTH_WRITE_TIMEOUT_MS 3000
+
+static int alioth_sync_buffer_bounded(struct buffer_head *bh)
+{
+	unsigned long end;
+	int ret = 0;
+
+	lock_buffer(bh);
+	if (!test_clear_buffer_dirty(bh)) {
+		unlock_buffer(bh);
+		return 0;
+	}
+
+	get_bh(bh);
+	bh->b_end_io = end_buffer_write_sync;
+	/* void in 6.1: the outcome is read back from the buffer below. */
+	submit_bh(REQ_OP_WRITE | REQ_SYNC, bh);
+
+	end = jiffies + msecs_to_jiffies(ALIOTH_WRITE_TIMEOUT_MS);
+	while (buffer_locked(bh)) {
+		if (time_after(jiffies, end)) {
+			pr_warn_ratelimited("alioth: dump write stalled >%ums at block %llu, abandoning it\n",
+					    ALIOTH_WRITE_TIMEOUT_MS,
+					    (unsigned long long)bh->b_blocknr);
+			return -ETIMEDOUT;
+		}
+		cpu_relax();
+		cond_resched();
+	}
+
+	if (!buffer_uptodate(bh))
+		ret = -EIO;
+
+	return ret;
+}
+
 static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 			     const char *buf, size_t len)
 {
@@ -244,7 +295,11 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 	size_t total;
 	int ret = 0;
 
-	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+	/* The block size is set once, when the handle is acquired: calling
+	 * set_blocksize() from every write (there are three writers) takes
+	 * bd_mutex and can kill the device while another writer's I/O is in
+	 * flight.  notes/reboot-investigation.md 3.9.
+	 */
 
 	/* Clear first, then write: wipe at least ALIOTH_OOPS_CLEAR bytes so the
 	 * blocks past the log are zeroed and no stale vendor (4.19 Android)
@@ -267,8 +322,7 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 		if (n)
 			memcpy(bh->b_data, buf + off, n);
 		mark_buffer_dirty(bh);
-		sync_dirty_buffer(bh);
-		if (buffer_write_io_error(bh))
+		if (alioth_sync_buffer_bounded(bh))
 			ret = -EIO;
 		brelse(bh);
 	}
@@ -293,7 +347,6 @@ static int alioth_write_block(struct block_device *bdev, loff_t start,
 	if (!bdev)
 		return -ENODEV;
 
-	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
 	bh = __getblk(bdev, start / ALIOTH_BLOCK_SIZE, ALIOTH_BLOCK_SIZE);
 	if (!bh)
 		return -ENOMEM;
@@ -301,8 +354,7 @@ static int alioth_write_block(struct block_device *bdev, loff_t start,
 	memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
 	memcpy(bh->b_data, buf, min_t(size_t, len, ALIOTH_BLOCK_SIZE));
 	mark_buffer_dirty(bh);
-	sync_dirty_buffer(bh);
-	if (buffer_write_io_error(bh))
+	if (alioth_sync_buffer_bounded(bh))
 		ret = -EIO;
 	brelse(bh);
 
@@ -318,6 +370,7 @@ static int alioth_write_at(dev_t dev, loff_t start, const char *buf, size_t len)
 	if (IS_ERR(bdev))
 		return PTR_ERR(bdev);
 
+	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
 	ret = alioth_write_bdev(bdev, start, buf, len);
 	blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
 	return ret;
@@ -399,6 +452,8 @@ static int alioth_write_oops(const char *buf, size_t len)
 				blkdev_put(bdev, FMODE_READ);
 				alioth_dump_bdev = blkdev_get_by_dev(dev,
 						FMODE_WRITE | FMODE_READ, NULL);
+				if (!IS_ERR(alioth_dump_bdev))
+					set_blocksize(alioth_dump_bdev, ALIOTH_BLOCK_SIZE);
 				if (IS_ERR(alioth_dump_bdev)) {
 					alioth_dump_bdev = NULL;
 					WRITE_ONCE(alioth_dump_bytes, part);
