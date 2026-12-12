@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Read one dump through the reboot-investigation decision tree.
+
+usage: reset-report.py <dump.bin> [--lines N]
+
+verdict.py answers "did this round pass?"; this answers "why did the machine
+stop, and what does the instrumented boot say about it?"  It is the script form
+of notes/reboot-investigation.md 3.7, so a round can be read with one command
+instead of seven greps.
+
+It only reads what the kernel printed, so on an old dump (before the
+instrumentation existed) every section simply reports "missing" -- that is
+information too: it says which build produced the dump.
+
+Sections, in the order the notes say to read them:
+
+  1  bb boot=N          does DDR survive the reset at all?  (N > 1 = yes)
+  2  pureason / pon     what the *previous* power-off looked like
+  3  wdt regs           is the APSS watchdog armed, and did it bite (sts & 1)
+  4  bbl                which step of the previous dump died
+  5  hang cpu=N         where each CPU stopped (EL3 / spinlock / sleeping)
+  6  mark               which SMC was in flight ("mark open" = EL3 never returned)
+  7  pstore hint        whether /sys/fs/pstore should hold the last printk
+  *  tail               last real timestamp and the last few lines
+"""
+
+import re
+import sys
+
+TS = re.compile(r"^<[0-9]>\[\s*([0-9]+\.[0-9]{6})\]")
+
+# enum alioth_bbl_tag, drivers/soc/qcom/alioth_bootlog.c
+BBL_TAGS = {
+    1: "round-header",
+    2: "collect-done",
+    3: "WRITE-IN",
+    4: "write-out",
+    5: "late-header",
+    6: "late-collect",
+    7: "late-WRITE-IN",
+    8: "late-write-out",
+    9: "bb-store",
+    10: "bb-tick",
+}
+
+# qpnp_poff_reason[], vendor drivers/input/misc/qpnp-power-on.c
+POFF = {
+    0: "none", 1: "PS_HOLD (APSS/EL3 pulled it)", 2: "PMIC_WD (PMIC watchdog)",
+    3: "KPDPWR_N (long press)", 4: "RESIN_N", 5: "KPDPWR_AND_RESIN",
+    6: "GP1", 7: "GP2", 8: "GP3", 9: "GP4", 10: "GP5", 11: "GP6",
+    12: "GP7", 13: "UVLO (undervoltage)", 14: "OTST2", 15: "OTST3",
+}
+
+# RESTART_EVENT_*, vendor arch/arm64/include/asm/bootinfo.h
+RESTART = {0x10000: "WDOG", 0x20000: "KPANIC", 0x40000: "NORMAL", 0x80000: "OTHER"}
+POWERUP = {0: "HWRST", 1: "SMPL", 2: "RTC", 3: "DC_CHG", 4: "USB_CHG",
+           5: "PON1", 6: "CABLE", 7: "KPD", 8: "WARMRST", 9: "LPK"}
+
+
+def lines_of(path):
+    with open(path, "rb") as f:
+        blob = f.read()
+    text = blob.decode("utf-8", errors="replace")
+    return [ln for ln in text.split("\n") if ln.strip()]
+
+
+def dedupe(lines):
+    seen, out = set(), []
+    for ln in lines:
+        if ln in seen:
+            continue
+        seen.add(ln)
+        out.append(ln)
+    return out
+
+
+def grep(lines, pattern, limit=40):
+    rx = re.compile(pattern)
+    hits = [ln for ln in lines if rx.search(ln)]
+    return hits[:limit]
+
+
+def last_ts(lines):
+    best = 0.0
+    for ln in lines:
+        m = TS.match(ln)
+        if m:
+            best = max(best, float(m.group(1)))
+    return best
+
+
+def decode_pureason(hexval):
+    try:
+        v = int(hexval, 16)
+    except ValueError:
+        return None, []
+    restart = RESTART.get(v & 0xFFFF0000, "?")
+    bits = [name for bit, name in POWERUP.items() if v & (1 << bit)]
+    return restart, bits
+
+
+def section(title):
+    print(f"\n== {title} ==")
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 2
+    path = sys.argv[1]
+    nlines = 8
+    if "--lines" in sys.argv:
+        nlines = int(sys.argv[sys.argv.index("--lines") + 1])
+
+    raw = lines_of(path)
+    lines = dedupe(raw)
+    print(f"file {path}: {len(raw)} non-empty lines, {len(lines)} after dedupe")
+    print(f"last kernel timestamp: {last_ts(raw):.6f}s")
+
+    verdicts = []
+
+    section("1  bb boot=N -- does DDR survive the reset?")
+    hits = grep(lines, r"alioth: bb boot=(\d+)")
+    if not hits:
+        print("  missing: this dump predates a2a4d01fa (boot counter)")
+        verdicts.append(("DDR survives", "UNKNOWN", "no boot counter in this build"))
+    else:
+        boots = max(int(re.search(r"boot=(\d+)", h).group(1)) for h in hits)
+        print(f"  {hits[0].strip()}")
+        if boots > 1:
+            verdicts.append(("DDR survives", "YES", f"boot counter reached {boots}"))
+        else:
+            verdicts.append(("DDR survives", "NO", "counter is 1 on every boot"))
+
+    section("2  previous power-off (pureason / PMIC POFF_REASON1)")
+    hits = grep(lines, r"alioth: pureason=([0-9a-fx]+)")
+    if hits:
+        val = re.search(r"pureason=([0-9a-fx]+)", hits[0]).group(1)
+        restart, bits = decode_pureason(val)
+        print(f"  pureason={val} -> restart={restart}, powerup bits={bits or 'none'}")
+        print("  (sticky history: not evidence of who reset *this* time)")
+    else:
+        print("  missing")
+    hits = grep(lines, r"alioth: pon poff1=0x([0-9a-f]+)")
+    if hits:
+        for h in hits[:4]:
+            m = re.search(r"poff1=0x([0-9a-f]+)", h)
+            idx = int(m.group(1))
+            print(f"  {h.strip()}")
+            print(f"     -> POFF_REASON1 index {idx}: {POFF.get(idx, 'unknown')}")
+            if idx:
+                verdicts.append(("last power-off", "INFO", POFF.get(idx, f"index {idx}")))
+    else:
+        print("  missing: no qpnp-power-on / alioth_pon_reason in this build")
+
+    section("3  APSS watchdog (needs alioth.opt=0080)")
+    hits = grep(lines, r"alioth: wdt regs")
+    if hits:
+        print(f"  {hits[-1].strip()}")
+        m = re.search(r"en=([0-9a-f]+).*sts=([0-9a-f]+)", hits[-1])
+        if m:
+            en, sts = int(m.group(1), 16), int(m.group(2), 16)
+            if sts & 1:
+                verdicts.append(("APSS watchdog bite", "YES", "WDT0_STS.bit0 latched"))
+            else:
+                verdicts.append(("APSS watchdog bite", "NO", f"STS={sts:#x}"))
+            print(f"  armed={en & 1} bite_latched={sts & 1}")
+    else:
+        print("  missing: opt 0080 off, or this dump predates f99ac60e3")
+
+    section("4  bbl -- which step of the previous dump died")
+    hits = grep(lines, r"alioth: bbl recap|alioth: bbl +\d+ tag=", 80)
+    if not hits:
+        print("  missing: this dump predates 5abe98913 / bc7370766")
+    else:
+        recap = [h for h in hits if "recap" in h]
+        if recap:
+            print(f"  {recap[0].strip()}")
+        marks = []
+        for h in hits:
+            m = re.search(r"bbl +\d+ tag=(\d+) arg=(\d+) t=(\d+)ms", h)
+            if m:
+                marks.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
+        for tag, arg, t in marks[-12:]:
+            print(f"  t={t:>6}ms tag={tag:<2} {BBL_TAGS.get(tag, '?'):<14} arg={arg}")
+        if marks:
+            last_tag = marks[-1][0]
+            if last_tag in (3, 7):
+                verdicts.append(("previous dump died", "FOUND", "block write never returned"))
+            elif last_tag in (1, 5):
+                verdicts.append(("previous dump died", "FOUND", "died before collecting kmsg"))
+            elif last_tag in (4, 8):
+                verdicts.append(("previous dump died", "FOUND", "after a successful write"))
+            else:
+                verdicts.append(("previous dump died", "FOUND", f"last tag {BBL_TAGS.get(last_tag)}"))
+
+    section("5  hang cpu=N -- where each CPU stopped (needs alioth.opt=0100)")
+    hits = grep(lines, r"alioth: hang cpu=", 20)
+    if not hits:
+        print("  missing: opt 0100 off, or this dump predates bc7370766")
+    else:
+        for h in hits:
+            print(f"  {h.strip()}")
+        for pc in grep(lines, r"alioth: hang cpu=.*pc=[^ ]+"):
+            sym = re.search(r"pc=(\S+)", pc).group(1)
+            if "scm" in sym or "smc" in sym or "psci" in sym or "el3" in sym:
+                verdicts.append(("hang class", "EL3", f"pc={sym}"))
+            elif "spin" in sym or "lock" in sym:
+                verdicts.append(("hang class", "SPINLOCK", f"pc={sym}"))
+            elif "schedule" in sym or "switch_to" in sym:
+                verdicts.append(("hang class", "SLEEPING", f"pc={sym}"))
+
+    section("6  mark -- which SMC was in flight")
+    hits = grep(lines, r"alioth: mark", 40)
+    if not hits:
+        print("  missing: this dump predates d4ba12aa9")
+    else:
+        for h in hits[:12]:
+            print(f"  {h.strip()}")
+        if any("mark open" in h for h in hits):
+            verdicts.append(("EL3 never returned", "YES", "newest breadcrumb is an ENTER"))
+
+    section("7  pstore -- last printk that survives without any thread")
+    if grep(lines, r"alioth: ramoops console"):
+        print("  ramoops console registered: read /sys/fs/pstore/console-ramoops-0")
+    else:
+        print("  no ramoops line: this dump predates 97d329cae")
+
+    section("tail (last lines, byte order)")
+    tail = [ln for ln in raw if ln.strip()][-nlines:]
+    for ln in tail:
+        print("  " + ln.strip()[:150])
+
+    section("summary")
+    for what, verdict, why in verdicts:
+        print(f"  {what:<22} {verdict:<8} {why}")
+    if not verdicts:
+        print("  nothing decidable -- this dump predates the instrumentation")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
