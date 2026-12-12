@@ -37,7 +37,11 @@ struct task_struct;
 /* Refuse *every* first-time TEE app load, to see whether a boot without any
  * TA load gets all the way through (diagnostic; breaks TA-backed services). */
 #define ALIOTH_OPT_TA_SKIP_ALL	(1U << 6)
-#define ALIOTH_OPT_ALL		0x7fU
+/* Read the APSS watchdog's EN/STS once at boot (see alioth_bootlog.c).
+ * Opt-in because it is the first MMIO this tree would touch this early,
+ * and "a read of an unclocked block wedges the bus" is a known failure. */
+#define ALIOTH_OPT_WDT_READ	(1U << 7)
+#define ALIOTH_OPT_ALL		0xffU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through

@@ -43,6 +43,7 @@
 #include <linux/clk.h>
 #include <linux/namei.h>
 #include <linux/of.h>
+#include <linux/of_address.h>	/* of_address_to_resource(), WDT read */
 #include <linux/of_fdt.h>
 #include <linux/of_platform.h>
 #include <linux/phy/phy.h>
@@ -3982,6 +3983,38 @@ static void __init alioth_report_wdt(void)
 
 	pr_info("alioth: wdt %pOFn inserted=%d bound=%s\n", np,
 		of_device_is_available(np), name);
+
+	/*
+	 * Opt-in register read (alioth.opt=0080).  notes/reset-source2.md:
+	 * 0x17c10000 is RST 0x04 / EN 0x08 / STS 0x0C / BARK 0x10 / BITE 0x14,
+	 * lives in the always-on domain (no clk/regulator/pm_runtime anywhere in
+	 * the vendor driver, the timer block next door is touched every tick),
+	 * and STS.bit0 latches "the watchdog bit" -- the one datum that says
+	 * whether the previous reset came from the dog.  Kept behind an option
+	 * bit anyway: it would be the earliest MMIO this tree touches, and an
+	 * unclocked read is a known way to lose a boot.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_WDT_READ)) {
+		struct resource res;
+		void __iomem *base;
+
+		if (!of_address_to_resource(np, 0, &res)) {
+			base = ioremap(res.start, resource_size(&res));
+			if (base) {
+				pr_info("alioth: wdt regs base=%pa rst=%08x en=%08x sts=%08x bark=%08x bite=%08x\n",
+					&res.start,
+					readl_relaxed(base + 0x04),
+					readl_relaxed(base + 0x08),
+					readl_relaxed(base + 0x0c),
+					readl_relaxed(base + 0x10),
+					readl_relaxed(base + 0x14));
+				iounmap(base);
+			} else {
+				pr_info("alioth: wdt ioremap failed\n");
+			}
+		}
+	}
+
 	of_node_put(np);
 }
 
