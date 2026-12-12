@@ -1288,24 +1288,61 @@ err:
  * runs exactly the driver side of open(), which is what we want to probe.
  */
 /*
- * Run it right here, in the probe context: every Android boot so far ends
- * somewhere between 1.2 s and 112 s (a qseecom TA load that never returns, a
- * kmsg/logbuf wedge, ...), so anything that waits its turn is a lottery.  The
- * probe has just finished at this point (~1.15 s), which is also the earliest
- * moment at which starting the GPU means anything.
+ * Retry loop, not a single shot: the first attempt at ~1.27 s comes back -ENOENT
+ * because the GMU firmware lives on /vendor/firmware and that partition is not
+ * mounted yet (md_g49_249dc9aa31d2_opt0010: self-start enter -> open-stage
+ * ftbl-init -> open ret=-2).  Later in the boot the firmware is there, but so is
+ * the qseecom TA-load wall that ends the run, so walk the attempts forward in
+ * 250 ms steps and let the first one that gets past request_firmware() report
+ * how far the GPU actually starts.
+ *
+ * Busy-wait, never sleep: on this port a thread that sleeps is not woken again
+ * (alioth_bootlog.c).  Twenty-four attempts cover ~6 s, which is past the
+ * vendor mounts.
  */
-int alioth_kgsl_selfstart(struct kgsl_device *device)
-{
-	int ret;
+#define ALIOTH_SELFSTART_TRIES 24
+#define ALIOTH_SELFSTART_STEP  250
 
-	pr_info("alioth: kgsl self-start enter\n");
-	ret = kgsl_open_device(device);
-	pr_info("alioth: kgsl self-start open ret=%d\n", ret);
+static int alioth_kgsl_selfstart_thread(void *arg)
+{
+	struct kgsl_device *device = arg;
+	int i, ret = -ENOENT;
+
+	for (i = 0; i < ALIOTH_SELFSTART_TRIES; i++) {
+		unsigned long end = jiffies + msecs_to_jiffies(ALIOTH_SELFSTART_STEP);
+
+		while (time_before(jiffies, end))
+			cpu_relax();
+
+		pr_info("alioth: kgsl self-start try %d\n", i);
+		ret = kgsl_open_device(device);
+		pr_info("alioth: kgsl self-start open ret=%d\n", ret);
+		if (!ret)
+			break;
+		if (ret != -ENOENT)
+			return 0;
+	}
+
 	if (ret)
-		return ret;
+		return 0;
 
 	kgsl_close_device(device);
 	pr_info("alioth: kgsl self-start closed\n");
+	return 0;
+}
+
+int alioth_kgsl_selfstart(struct kgsl_device *device)
+{
+	struct task_struct *task;
+
+	task = kthread_run(alioth_kgsl_selfstart_thread, device,
+			   "alioth-gpuopen");
+	if (IS_ERR(task)) {
+		pr_info("alioth: kgsl self-start thread failed %ld\n",
+			PTR_ERR(task));
+		return PTR_ERR(task);
+	}
+
 	return 0;
 }
 
