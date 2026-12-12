@@ -477,8 +477,21 @@ u32 scm_io_read(phys_addr_t address)
 		.args[0] = address,
 		.arginfo = SCM_ARGS(1),
 	};
+	int ret;
 
-	scm_call2_atomic(SCM_SIP_FNID(SCM_SVC_IO, SCM_IO_READ), &desc);
+	/*
+	 * Do not drop the SMC's return value.  The only caller today is the
+	 * camera techpack's CPAS TCSR errata workaround, which does
+	 * read-modify-write: if the read silently came back as 0 (desc.ret[0]
+	 * is unset when the call failed), that workaround would write a bogus
+	 * value into a TCSR register.  Warn loudly so at least the failure is
+	 * visible in the log; the caller still owns the decision of what to do.
+	 */
+	ret = scm_call2_atomic(SCM_SIP_FNID(SCM_SVC_IO, SCM_IO_READ), &desc);
+	if (ret)
+		pr_warn_ratelimited("alioth: scm_io_read(%pa) failed: %d, value is not valid\n",
+				    &address, ret);
+
 	return desc.ret[0];
 }
 EXPORT_SYMBOL(scm_io_read);
