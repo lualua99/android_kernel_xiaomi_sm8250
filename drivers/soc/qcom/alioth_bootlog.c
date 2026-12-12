@@ -4754,22 +4754,23 @@ static void __init alioth_report_wdt(void)
  * so start at 0x40 and step up 16 bytes until a write is accepted.
  */
 #define ALIOTH_SDAM_MAGIC	0x414c4f54U	/* "ALOT" */
-#define ALIOTH_SDAM_OFF_MIN	0x40
+
+/*
+ * qcom-spmi-sdam only accepts offsets from its own SDAM_MEM_START (0x40) up,
+ * and the end of the area is a size register only that driver can read (0xe0
+ * was already past it: "Invalid SDAM offset 0xe0 len=16").  Rather than
+ * remember which offset worked -- there is nowhere to remember it -- write the
+ * four words to every candidate each beat and, on the next boot, read them
+ * back until one carries the magic.  80 bytes of SPMI per beat is nothing.
+ */
+static const u32 alioth_sdam_cands[] = { 0x40, 0x50, 0x60, 0x70, 0x80 };
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
 static u32 alioth_sdam_base;
-static u32 alioth_sdam_off = ALIOTH_SDAM_OFF_MIN;
 static bool alioth_sdam_reported;
 static unsigned int alioth_sdam_tries;
 
-/*
- * Two ways in, because this runs from a kthread and the PMIC probes after
- * core_initcall: the nvmem device qcom-spmi-sdam registers, or -- the route
- * alioth_pon_reason.c already proves -- the parent PMIC's regmap reached
- * through the platform device that qcom-spmi-pmic's of_platform_populate
- * creates for every child node.
- */
 static bool alioth_sdam_resolve(void)
 {
 	struct device_node *np;
@@ -4800,76 +4801,67 @@ static bool alioth_sdam_resolve(void)
 	return false;
 }
 
-static int alioth_sdam_read_buf(u8 *buf, size_t len)
+static int alioth_sdam_read_at(u32 off, u8 *buf, size_t len)
 {
 	if (alioth_sdam)
-		return nvmem_device_read(alioth_sdam, alioth_sdam_off, len, buf);
+		return nvmem_device_read(alioth_sdam, off, len, buf);
 	if (alioth_sdam_regmap)
-		return regmap_bulk_read(alioth_sdam_regmap,
-					alioth_sdam_base + alioth_sdam_off,
+		return regmap_bulk_read(alioth_sdam_regmap, alioth_sdam_base + off,
 					buf, len);
 	return -ENODEV;
 }
 
-static int alioth_sdam_write_buf(const u8 *buf, size_t len)
+static int alioth_sdam_write_at(u32 off, const u8 *buf, size_t len)
 {
 	if (alioth_sdam)
-		return nvmem_device_write(alioth_sdam, alioth_sdam_off, len,
-					  (void *)buf);
+		return nvmem_device_write(alioth_sdam, off, len, (void *)buf);
 	if (alioth_sdam_regmap)
 		return regmap_bulk_write(alioth_sdam_regmap,
-					 alioth_sdam_base + alioth_sdam_off,
-					 buf, len);
+					 alioth_sdam_base + off, buf, len);
 	return -ENODEV;
 }
 
 static void alioth_sdam_put(u32 magic, u32 jiffies32, u32 beat, u32 misc)
 {
 	u8 buf[16];
-	int rc;
+	unsigned int i;
 
 	put_unaligned_le32(magic, buf);
 	put_unaligned_le32(jiffies32, buf + 4);
 	put_unaligned_le32(beat, buf + 8);
 	put_unaligned_le32(misc, buf + 12);
 
-	rc = alioth_sdam_write_buf(buf, sizeof(buf));
-	/* -EINVAL from the nvmem driver means "past the end of the memory
-	 * area": walk up a slot at a time until it takes one. */
-	while (rc == -EINVAL && alioth_sdam_off < 0x80) {
-		alioth_sdam_off += 0x10;
-		rc = alioth_sdam_write_buf(buf, sizeof(buf));
-	}
-	if (rc == -EINVAL)
-		pr_info("alioth: pmic sdam rejected every offset up to %#x\n",
-			alioth_sdam_off);
+	for (i = 0; i < ARRAY_SIZE(alioth_sdam_cands); i++)
+		alioth_sdam_write_at(alioth_sdam_cands[i], buf, sizeof(buf));
 }
 
-/* Print what the previous boot left behind; called once, before the first
- * beat overwrites it. */
+/* What the previous boot left behind; called once, before the first beat
+ * overwrites it. */
 static void alioth_sdam_report(void)
 {
 	u8 buf[16];
-	u32 magic, j, beat, misc;
-	int rc;
+	u32 magic = 0, j, beat, misc;
+	unsigned int i;
 
-	rc = alioth_sdam_read_buf(buf, sizeof(buf));
-	if (rc < 0) {
-		pr_info("alioth: pmic sdam unreadable rc=%d off=%#x\n",
-			rc, alioth_sdam_off);
+	for (i = 0; i < ARRAY_SIZE(alioth_sdam_cands); i++) {
+		if (alioth_sdam_read_at(alioth_sdam_cands[i], buf,
+					sizeof(buf)) < 0)
+			continue;
+		magic = get_unaligned_le32(buf);
+		if (magic != ALIOTH_SDAM_MAGIC)
+			continue;
+		j = get_unaligned_le32(buf + 4);
+		beat = get_unaligned_le32(buf + 8);
+		misc = get_unaligned_le32(buf + 12);
+		pr_info("alioth: pmic sdam last beat=%u jiffies=%u mask=%02x gate=%u off=%#x\n",
+			beat, j, misc & 0xff, (misc >> 8) & 0xff,
+			alioth_sdam_cands[i]);
 		return;
 	}
-	magic = get_unaligned_le32(buf);
-	j = get_unaligned_le32(buf + 4);
-	beat = get_unaligned_le32(buf + 8);
-	misc = get_unaligned_le32(buf + 12);
-	if (magic != ALIOTH_SDAM_MAGIC) {
-		pr_info("alioth: pmic sdam empty (magic %08x off=%#x)\n",
-			magic, alioth_sdam_off);
-		return;
-	}
-	pr_info("alioth: pmic sdam last beat=%u jiffies=%u mask=%02x gate=%u off=%#x\n",
-		beat, j, misc & 0xff, (misc >> 8) & 0xff, alioth_sdam_off);
+
+	pr_info("alioth: pmic sdam empty in %#x..%#x (first magic %08x)\n",
+		alioth_sdam_cands[0],
+		alioth_sdam_cands[ARRAY_SIZE(alioth_sdam_cands) - 1], magic);
 }
 
 /*
