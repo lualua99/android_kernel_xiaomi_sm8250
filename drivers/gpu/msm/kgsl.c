@@ -1300,8 +1300,8 @@ err:
  * (alioth_bootlog.c).  Twenty-four attempts cover ~6 s, which is past the
  * vendor mounts.
  */
-#define ALIOTH_SELFSTART_TRIES 24
-#define ALIOTH_SELFSTART_STEP  250
+#define ALIOTH_SELFSTART_TRIES 200
+#define ALIOTH_SELFSTART_STEP  50
 
 static int alioth_kgsl_selfstart_thread(void *arg)
 {
@@ -1311,12 +1311,14 @@ static int alioth_kgsl_selfstart_thread(void *arg)
 	for (i = 0; i < ALIOTH_SELFSTART_TRIES; i++) {
 		unsigned long end = jiffies + msecs_to_jiffies(ALIOTH_SELFSTART_STEP);
 
+		/* No initial wait: the -ENOENT attempts (firmware not mounted yet)
+		 * are free, and the boot has been seen to stop at 1.36 s, 1.59 s
+		 * and 1.75 s, i.e. before any coarser schedule would fire. */
 		while (time_before(jiffies, end))
 			cpu_relax();
 
-		pr_info("alioth: kgsl self-start try %d\n", i);
 		ret = kgsl_open_device(device);
-		pr_info("alioth: kgsl self-start open ret=%d\n", ret);
+		pr_info("alioth: kgsl self-start try %d ret=%d\n", i, ret);
 		if (!ret)
 			break;
 		if (ret != -ENOENT)
