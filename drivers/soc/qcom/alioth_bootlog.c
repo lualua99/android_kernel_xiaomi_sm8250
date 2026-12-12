@@ -276,6 +276,39 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 	return ret;
 }
 
+/*
+ * One block, no clear-ahead.
+ *
+ * alioth_write_bdev() always wipes at least ALIOTH_OOPS_CLEAR (1 MiB) from the
+ * start offset, which is right for a dump snapshot and catastrophic for a
+ * record ring: every marker would erase the 15 markers before it.  The write
+ * ladder needs exactly this.
+ */
+static int alioth_write_block(struct block_device *bdev, loff_t start,
+			      const char *buf, size_t len)
+{
+	struct buffer_head *bh;
+	int ret = 0;
+
+	if (!bdev)
+		return -ENODEV;
+
+	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+	bh = __getblk(bdev, start / ALIOTH_BLOCK_SIZE, ALIOTH_BLOCK_SIZE);
+	if (!bh)
+		return -ENOMEM;
+
+	memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
+	memcpy(bh->b_data, buf, min_t(size_t, len, ALIOTH_BLOCK_SIZE));
+	mark_buffer_dirty(bh);
+	sync_dirty_buffer(bh);
+	if (buffer_write_io_error(bh))
+		ret = -EIO;
+	brelse(bh);
+
+	return ret;
+}
+
 static int alioth_write_at(dev_t dev, loff_t start, const char *buf, size_t len)
 {
 	struct block_device *bdev;
@@ -1016,6 +1049,65 @@ static void alioth_bb_take(void)
 	alioth_bb_snap_len = h->len;
 	alioth_bb_snap_seq = h->seq;
 	alioth_bb_snap_stamp = h->stamp;
+}
+
+/*
+ * The ladder has to live on the block device, not in DDR.
+ *
+ * Measured 2026-12-12 (notes/reboot-investigation.md 3.9): the reset that ends
+ * these runs is a PMIC watchdog power-cycle (WDT0_EN=0, PMIC POFF_REASON1 =
+ * PMIC_WD), so DDR contents are gone afterwards -- bb boot=1 again on the next
+ * boot, empty north of it.  The minidump partition is the only medium that
+ * survives, so the ladder goes there: one self-contained 4 KiB record per step,
+ * 16 slots, right after the 20 MiB read window.  A torn write leaves a record
+ * whose checksum does not match, which is exactly how "the block write was cut
+ * in half" becomes visible.
+ */
+#define ALIOTH_LADDER_OFF	ALIOTH_DUMP_WINDOW
+#define ALIOTH_LADDER_SLOTS	16
+#define ALIOTH_LADDER_MAGIC	0x4c444144U	/* "DADL" */
+
+struct alioth_ladder_rec {
+	u32 magic;
+	u32 seq;
+	u32 tag;
+	u32 sum;
+	u64 t_ms;
+	u64 arg;
+	u8 pad[ALIOTH_BLOCK_SIZE - 32];
+};
+
+/* One buffer per writer thread, so no lock is needed around the fill-in. */
+static char alioth_ladder_buf[2][ALIOTH_BLOCK_SIZE];
+static u32 alioth_ladder_seq;
+
+static void alioth_ladder(int which, u32 tag, u64 arg)
+{
+	struct alioth_ladder_rec *r = (struct alioth_ladder_rec *)
+		alioth_ladder_buf[which & 1];
+	loff_t off;
+	u32 seq, sum;
+
+	if (!alioth_dump_bdev)
+		return;
+	if (READ_ONCE(alioth_dump_bytes) <
+	    ALIOTH_LADDER_OFF + ALIOTH_LADDER_SLOTS * ALIOTH_BLOCK_SIZE)
+		return;
+
+	seq = ++alioth_ladder_seq;
+	memset(r, 0, ALIOTH_BLOCK_SIZE);
+	r->magic = ALIOTH_LADDER_MAGIC;
+	r->seq = seq;
+	r->tag = tag;
+	r->t_ms = div_u64(ktime_get_ns(), 1000000);
+	r->arg = arg;
+	sum = r->seq ^ r->tag ^ (u32)r->arg ^ (u32)(r->arg >> 32);
+	r->sum = ~sum;
+
+	off = ALIOTH_LADDER_OFF +
+		(loff_t)(seq & (ALIOTH_LADDER_SLOTS - 1)) * ALIOTH_BLOCK_SIZE;
+	alioth_write_block(alioth_dump_bdev, off, alioth_ladder_buf[which & 1],
+			   ALIOTH_BLOCK_SIZE);
 }
 
 /*
@@ -3920,9 +4012,12 @@ static int alioth_loop_dump_thread(void *unused)
 		len = hlen + alioth_collect_log_at(hlen);
 		alioth_log_len = len;
 		alioth_bbl(ALIOTH_BBL_ROUND_COLLECT, len);
+		alioth_ladder(0, ALIOTH_BBL_ROUND_COLLECT, len);
 		alioth_bbl(ALIOTH_BBL_ROUND_WRITE_IN, len);
+		alioth_ladder(0, ALIOTH_BBL_ROUND_WRITE_IN, len);
 		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
 		alioth_bbl(ALIOTH_BBL_ROUND_WRITE_OUT, alioth_write_ret);
+		alioth_ladder(0, ALIOTH_BBL_ROUND_WRITE_OUT, alioth_write_ret);
 
 		/* Last in the round on purpose: fbcon redraws its text on every
 		 * printk above, so the bars have to be the final thing written to
@@ -4065,13 +4160,16 @@ static int alioth_late_dump_thread(void *unused)
 				 "==== late %d done t=%us ====\n", beat,
 				 (unsigned int)ktime_get_seconds());
 		alioth_bbl(ALIOTH_BBL_LATE_COLLECT, len);
+		alioth_ladder(1, ALIOTH_BBL_LATE_COLLECT, len);
 		alioth_bbl(ALIOTH_BBL_LATE_WRITE_IN, len);
+		alioth_ladder(1, ALIOTH_BBL_LATE_WRITE_IN, len);
 		if (alioth_dump_bdev)
 			alioth_write_bdev(alioth_dump_bdev, off, alioth_latebuf,
 					  len);
 		else
 			alioth_write_oops(alioth_latebuf, len);
 		alioth_bbl(ALIOTH_BBL_LATE_WRITE_OUT, len);
+		alioth_ladder(1, ALIOTH_BBL_LATE_WRITE_OUT, len);
 	}
 
 	return 0;

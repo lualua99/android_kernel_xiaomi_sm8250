@@ -47,11 +47,15 @@ BBL_TAGS = {
 MARK_TAGS = {1: "SMC_ENTER", 2: "SMC_EXIT", 3: "TA_ENTER", 4: "TA_EXIT"}
 
 # qpnp_poff_reason[], vendor drivers/input/misc/qpnp-power-on.c
+# qpnp_poff_reason[], as the in-tree driver prints it
+# (drivers/soc/qcom/alioth_pon_reason.c, copied from vendor qpnp-power-on.c).
 POFF = {
-    0: "none", 1: "PS_HOLD (APSS/EL3 pulled it)", 2: "PMIC_WD (PMIC watchdog)",
-    3: "KPDPWR_N (long press)", 4: "RESIN_N", 5: "KPDPWR_AND_RESIN",
-    6: "GP1", 7: "GP2", 8: "GP3", 9: "GP4", 10: "GP5", 11: "GP6",
-    12: "GP7", 13: "UVLO (undervoltage)", 14: "OTST2", 15: "OTST3",
+    0: "SOFT (software)", 1: "PS_HOLD (MSM controlled shutdown)",
+    2: "PMIC_WD (PMIC watchdog)", 3: "GP1 (keypad reset 1)",
+    4: "GP2 (keypad reset 2)", 5: "KPDPWR_AND_RESIN", 6: "RESIN_N",
+    7: "KPDPWR_N (long press)", 8: "N/A", 9: "N/A", 10: "N/A",
+    11: "CHARGER", 12: "TFT (thermal)", 13: "UVLO (undervoltage)",
+    14: "OTST3 (overtemp)", 15: "STAGE3",
 }
 
 # RESTART_EVENT_*, vendor arch/arm64/include/asm/bootinfo.h
@@ -103,6 +107,40 @@ def decode_pureason(hexval):
     restart = RESTART.get(v & 0xFFFF0000, "?")
     bits = [name for bit, name in POWERUP.items() if v & (1 << bit)]
     return restart, bits
+
+
+# The write ladder lives on the block device, right after the 20 MiB window
+# (drivers/soc/qcom/alioth_bootlog.c, ALIOTH_LADDER_*): 16 self-contained 4 KiB
+# records, {magic, seq, tag, sum, t_ms, arg, pad}.
+LADDER_OFF = 20 * 1024 * 1024
+LADDER_SLOTS = 16
+LADDER_MAGIC = 0x4C444144
+
+
+def read_ladder(path):
+    recs = []
+    try:
+        with open(path, "rb") as f:
+            f.seek(LADDER_OFF)
+            blob = f.read(LADDER_SLOTS * 4096)
+    except OSError:
+        return recs
+    for i in range(LADDER_SLOTS):
+        blk = blob[i * 4096:(i + 1) * 4096]
+        if len(blk) < 32:
+            continue
+        magic, seq, tag, chk, t_ms, arg =             int.from_bytes(blk[0:4], "little"), int.from_bytes(blk[4:8], "little"), \
+            int.from_bytes(blk[8:12], "little"), int.from_bytes(blk[12:16], "little"), \
+            int.from_bytes(blk[16:24], "little"), int.from_bytes(blk[24:32], "little")
+        if magic != LADDER_MAGIC:
+            continue
+        want = ~((seq ^ tag ^ (arg & 0xFFFFFFFF) ^ ((arg >> 32) & 0xFFFFFFFF)) & 0xFFFFFFFF) & 0xFFFFFFFF
+        if chk != want:
+            recs.append((seq, tag, t_ms, arg, False))
+        else:
+            recs.append((seq, tag, t_ms, arg, True))
+    recs.sort()
+    return recs
 
 
 def section(title):
@@ -199,6 +237,30 @@ def main():
                 verdicts.append(("previous dump died", "FOUND", "after a successful write"))
             else:
                 verdicts.append(("previous dump died", "FOUND", f"last tag {BBL_TAGS.get(last_tag)}"))
+
+    section("4b write ladder on the minidump partition (20 MiB + 64 KiB)")
+    ladder = read_ladder(path)
+    if not ladder:
+        print("  empty: either the build predates the partition ladder, or the")
+        print("         pull stopped at 20 MiB (use dd count=5136)")
+    else:
+        for seq, tag, t_ms, arg, ok in ladder[-12:]:
+            print(f"  seq={seq:<5} t={t_ms:>7}ms {BBL_TAGS.get(tag, '?'):<14} "
+                  f"arg={arg:<6} {'ok' if ok else 'TORN/checksum mismatch'}")
+        seq, tag, t_ms, arg, ok = ladder[-1]
+        name = BBL_TAGS.get(tag, "?")
+        if not ok:
+            verdicts.append(("previous dump died", "TORN",
+                             f"newest ladder record {name} is half written"))
+        elif name.endswith("WRITE-IN"):
+            verdicts.append(("previous dump died", "BLOCK WRITE",
+                             f"stuck in {name} of seq {seq}"))
+        elif name.endswith("COLLECT"):
+            verdicts.append(("previous dump died", "COLLECT",
+                             f"died after {name}"))
+        elif name.endswith("write-out"):
+            verdicts.append(("previous dump died", "AFTER WRITE",
+                             f"last step {name}, thread gone before the next"))
 
     section("5  hang cpu=N -- where each CPU stopped (needs alioth.opt=0100)")
     hits = grep(lines, r"alioth: hang cpu=", 20)
