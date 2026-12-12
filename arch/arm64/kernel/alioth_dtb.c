@@ -55,6 +55,7 @@
 
 #include <linux/init.h>
 #include <linux/libfdt.h>
+#include <linux/memblock.h>
 #include <linux/of_fdt.h>
 #include <linux/printk.h>
 #include <linux/sizes.h>
@@ -76,6 +77,10 @@ extern char __dtb_alioth_builtin_end[];
  * bootloader command line and the other /chosen properties.
  */
 static char alioth_dtb_buf[MAX_FDT_SIZE] __aligned(SZ_8);
+
+/* console-only pstore region; fs/pstore/ram.c registers the same range. */
+#define ALIOTH_RAMOOPS_PHYS	0xb0400000UL
+#define ALIOTH_RAMOOPS_SIZE	0x100000UL
 
 /*
  * /chosen properties that carry information the bootloader computed.  A
@@ -231,6 +236,18 @@ void *__init alioth_dt_assemble(const void *bootloader_fdt)
 	}
 
 	alioth_copy_chosen(alioth_dtb_buf, bootloader_fdt);
+
+	/*
+	 * Reserve the pstore console region here, not in arm64_memblock_init():
+	 * that function is generic arm64 and this address is alioth's.  This
+	 * runs from setup_machine_fdt(), i.e. long before mem_init() hands the
+	 * page to the buddy allocator; fs/pstore/ram.c later registers the same
+	 * range from parameters (a DT node must not be used, see kona.dtsi:385).
+	 *
+	 * 0xb0400000+1M sits right after the 4 MiB the vendor 4.19 kernel keeps
+	 * at 0xb0000000, clear of the black box at 0xb0500000.
+	 */
+	memblock_reserve(ALIOTH_RAMOOPS_PHYS, ALIOTH_RAMOOPS_SIZE);
 
 	/* Drop the space the added properties left behind. */
 	fdt_pack(alioth_dtb_buf);
