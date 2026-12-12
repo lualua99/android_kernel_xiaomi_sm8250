@@ -256,10 +256,21 @@ static struct gdsc gpu_gx_gdsc = {
 	.clamp_io_ctrl = 0x1508,
 	.pd = {
 		.name = "gpu_gx_gdsc",
+		/*
+		 * vendor 4.19 keeps GX on via a real vdd-supply regulator vote.
+		 * That supply was dropped in this tree (no gdsc-regulator shim),
+		 * so nothing votes GX on: gdsc_gx_do_nothing_enable() is a no-op
+		 * that expects the GMU firmware/RSC to raise GX itself.  On a cold
+		 * boot that handshake never completes and CM3 never writes
+		 * CM3_FW_INIT_RESULT=0x100 ("GMU doesn't boot" -> snapshot ->
+		 * whole-SoC stall).  Mirror the ALWAYS_ON workaround already
+		 * applied to gpu_cx_gdsc (7560cc5af): keep GX rails on so the
+		 * first GMU start can reach its registers.  Power cost only.
+		 */
 		.power_on = gdsc_gx_do_nothing_enable,
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = CLAMP_IO | AON_RESET | POLL_CFG_GDSCR,
+	.flags = CLAMP_IO | AON_RESET | POLL_CFG_GDSCR | ALWAYS_ON,
 };
 
 static struct clk_regmap *gpu_cc_sm8250_clocks[] = {
