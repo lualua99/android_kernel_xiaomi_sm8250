@@ -397,13 +397,31 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 	/* Make sure the request completes before continuing */
 	wmb();
 
+	/* DIAG: state right after CM3 reset release (before the poll) */
+	{
+		u32 initr = 0, pwr = 0;
+		gmu_core_regread(device, A6XX_GMU_CM3_FW_INIT_RESULT, &initr);
+		gmu_core_regread(device, A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, &pwr);
+		dev_err(&gmu->pdev->dev,
+			"DIAG gmu_start pre-poll: initr=0x%08x pwr=0x%08x(gx_on=%d)\n",
+			initr, pwr, !(pwr & 0xC0));
+	}
+
 	if (timed_poll_check(device,
 			A6XX_GMU_CM3_FW_INIT_RESULT,
 			val, GMU_START_TIMEOUT, mask)) {
+		/* DIAG: read back what CM3 actually left behind on timeout */
+		u32 initr = 0, pwr = 0;
+		gmu_core_regread(device, A6XX_GMU_CM3_FW_INIT_RESULT, &initr);
+		gmu_core_regread(device, A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, &pwr);
 		dev_err(&gmu->pdev->dev, "GMU doesn't boot\n");
+		dev_err(&gmu->pdev->dev,
+			"DIAG gmu_start TIMEOUT: initr=0x%08x pwr=0x%08x(gx_on=%d)\n",
+			initr, pwr, !(pwr & 0xC0));
 		return -ETIMEDOUT;
 	}
 
+	dev_err(&gmu->pdev->dev, "DIAG gmu_start OK\n");
 	return 0;
 }
 
