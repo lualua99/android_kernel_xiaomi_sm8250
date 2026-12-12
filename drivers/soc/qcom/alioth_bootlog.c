@@ -1143,14 +1143,15 @@ struct alioth_ladder_rec {
 
 /* One buffer per writer thread, so no lock is needed around the fill-in. */
 /* One buffer per caller, so no lock is needed around the fill-in: [0] loop
- * writer, [1] late writer, [2] anybody else (the TA breadcrumbs in qseecom). */
-static char alioth_ladder_buf[3][ALIOTH_BLOCK_SIZE];
+ * writer, [1] late writer, [2] anybody else (the TA breadcrumbs in qseecom),
+ * [3] the heartbeat (ALIOTH_OPT_HB). */
+static char alioth_ladder_buf[4][ALIOTH_BLOCK_SIZE];
 static u32 alioth_ladder_seq;
 
 static void alioth_ladder(int which, u32 tag, u64 arg)
 {
 	struct alioth_ladder_rec *r = (struct alioth_ladder_rec *)
-		alioth_ladder_buf[which % 3];
+		alioth_ladder_buf[which % 4];
 	loff_t off;
 	u32 seq, sum;
 
@@ -1172,7 +1173,7 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 
 	off = ALIOTH_LADDER_OFF +
 		(loff_t)(seq & (ALIOTH_LADDER_SLOTS - 1)) * ALIOTH_BLOCK_SIZE;
-	alioth_write_block(alioth_dump_bdev, off, alioth_ladder_buf[which % 3],
+	alioth_write_block(alioth_dump_bdev, off, alioth_ladder_buf[which % 4],
 			   ALIOTH_BLOCK_SIZE);
 }
 
@@ -1180,6 +1181,18 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 void alioth_ladder_mark(u32 tag, u64 arg)
 {
 	alioth_ladder(2, tag, arg);
+}
+
+/*
+ * Per-CPU timer ticks, so the heartbeat can say *which* CPUs were still alive
+ * between two beats.  Called from update_process_times(); one increment, no
+ * lock, no print.
+ */
+static DEFINE_PER_CPU(u32, alioth_ticks);
+
+void alioth_tick(void)
+{
+	this_cpu_inc(alioth_ticks);
 }
 
 /*
@@ -4667,6 +4680,53 @@ static void __init alioth_report_wdt(void)
 	of_node_put(np);
 }
 
+/*
+ * Heartbeat with a printk round trip (ALIOTH_OPT_HB).
+ *
+ * Everything in a dump is either the kmsg ring (which stops when printk
+ * stops) or the ladder (which needs no printk).  This thread writes both, in
+ * a known order, so one dump can answer "did the last timestamp mean the
+ * machine died, or that printing did":
+ *
+ *	HB-IN  ladder  -- reached the beat
+ *	       printk  -- one line into the ring and to the console
+ *	HB-OUT ladder  -- the print returned
+ *
+ * A dump ending with HB-IN and no HB-OUT is a printk stall, not a dead
+ * machine; the difference decides whether to hunt the console write or the
+ * thing the boot was doing.  arg = mask of CPUs that took a timer tick since
+ * the previous beat, so a single dead CPU is visible too.
+ *
+ * Busy-waits on CNTVCT for the same reason every other probe here does: on
+ * this port a thread that sleeps is not reliably woken again.
+ */
+#define ALIOTH_HB_PERIOD_MS	250
+
+static int alioth_hb_thread(void *unused)
+{
+	u32 last[NR_CPUS] = { 0 };
+	unsigned int n = 0, cpu;
+	unsigned int mask;
+
+	for (;;) {
+		alioth_spin_ms(ALIOTH_HB_PERIOD_MS);
+		mask = 0;
+		for_each_online_cpu(cpu) {
+			u32 now = per_cpu(alioth_ticks, cpu);
+
+			if (cpu < 32 && now != last[cpu])
+				mask |= 1u << cpu;
+			last[cpu] = now;
+		}
+		n++;
+		alioth_ladder(3, ALIOTH_LADDER_HB_IN, mask);
+		pr_info("alioth: hb %u mask=%02x\n", n, mask);
+		alioth_ladder(3, ALIOTH_LADDER_HB_OUT, n);
+	}
+
+	return 0;
+}
+
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
@@ -4676,6 +4736,16 @@ static int __init alioth_bootlog_init(void)
 	 * never be mistaken for one from a different gate/opt combination. */
 	pr_info("alioth: opt=0x%04x gate=%d\n", ALIOTH_OPT_BITS(),
 		alioth_probe_level);
+
+	/* Keep the ring, drop the serial console: the GENI console write is a
+	 * busy-wait in the tty driver, so a UART that stops draining takes
+	 * printk -- and every thread that was printing -- with it.  With
+	 * console_loglevel at 0 only KERN_EMERG would still reach it, and
+	 * nothing here uses KERN_EMERG on a path that matters. */
+	if (alioth_opt(ALIOTH_OPT_QUIET_CONSOLE)) {
+		console_loglevel = 0;
+		pr_info("alioth: serial console muted (console_loglevel=0)\n");
+	}
 
 	alioth_report_powerup_reason();
 	alioth_report_wdt();
@@ -4713,6 +4783,11 @@ static int __init alioth_bootlog_init(void)
 		task = kthread_run(alioth_beat_thread, NULL, "alioth-beat");
 		if (IS_ERR(task))
 			pr_emerg("alioth-bootlog: no beat thread\n");
+		if (alioth_opt(ALIOTH_OPT_HB)) {
+			task = kthread_run(alioth_hb_thread, NULL, "alioth-hb");
+			if (IS_ERR(task))
+				pr_emerg("alioth-bootlog: no hb thread\n");
+		}
 		if (alioth_mark_on) {
 			task = kthread_run(alioth_hang_thread, NULL,
 					    "alioth-hang");

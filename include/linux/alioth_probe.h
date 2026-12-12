@@ -50,7 +50,20 @@ struct task_struct;
  * At the composer/SurfaceFlinger phase that is hundreds of lines a
  * second, and the printer is an 115200-baud UART. */
 #define ALIOTH_OPT_NO_LOGW	(1U << 9)
-#define ALIOTH_OPT_ALL		0x3ffU
+/* Heartbeat with a printk round trip: every 250 ms record HB-IN on the
+ * minidump partition, print one line, record HB-OUT.  A dump that ends with
+ * HB-IN and no HB-OUT says printk itself stopped -- which is the difference
+ * between "the machine died at the last timestamp" and "the ring froze while
+ * the kernel kept running".  The argument carries a mask of the CPUs that
+ * took a timer tick since the previous beat, so "one CPU stopped" and
+ * "everything stopped" are told apart by the same record. */
+#define ALIOTH_OPT_HB		(1U << 10)
+/* Keep every print in the ring but off the 115200-baud serial console
+ * (console_loglevel = 0).  The GENI console write is a busy-wait inside the
+ * tty driver: if the UART stops draining, printk stops with it, and so does
+ * every thread that was printing. */
+#define ALIOTH_OPT_QUIET_CONSOLE	(1U << 11)
+#define ALIOTH_OPT_ALL		0xfffU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through
@@ -116,10 +129,16 @@ extern void alioth_mark(u32 tag, u64 arg);
  */
 extern void alioth_ladder_mark(u32 tag, u64 arg);
 #define ALIOTH_LADDER(t, a)		alioth_ladder_mark(t, a)
+/* One per-CPU timer tick, only to feed the heartbeat's aliveness mask. */
+extern void alioth_tick(void);
 
 /* Tag values shared with drivers/soc/qcom/qseecom.c and reset-report.py. */
 #define ALIOTH_LADDER_TA_ENTER		16
 #define ALIOTH_LADDER_TA_EXIT		17
+/* Heartbeat pair (ALIOTH_OPT_HB): HB_IN is recorded before the print, HB_OUT
+ * after it returns, arg = mask of CPUs that ticked since the last beat. */
+#define ALIOTH_LADDER_HB_IN		20
+#define ALIOTH_LADDER_HB_OUT		21
 
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */
@@ -161,6 +180,7 @@ extern bool alioth_is_display_tgid(int tgid);
 #define ALIOTH_KGSL_PROBE(s, r)		alioth_kgsl_probe(s, r)
 #define ALIOTH_KGSL_OPEN_STAGE(s)	alioth_kgsl_open_stage(s)
 #define ALIOTH_MARK(t, a)		alioth_mark(t, a)
+#define ALIOTH_NOTE_TICK()		alioth_tick()
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
 #define ALIOTH_TASK_BORN(p)		alioth_task_born(p)
@@ -186,6 +206,7 @@ extern bool alioth_is_display_tgid(int tgid);
 #define ALIOTH_KGSL_OPEN_STAGE(s)	do { } while (0)
 #define ALIOTH_MARK(t, a)		do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)
+#define ALIOTH_NOTE_TICK()		do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)
 #define ALIOTH_FUTEX_WAKE(u, n)		do { } while (0)
 #define ALIOTH_TASK_BORN(p)		do { } while (0)
