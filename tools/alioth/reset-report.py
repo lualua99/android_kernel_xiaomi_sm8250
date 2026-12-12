@@ -119,7 +119,7 @@ def decode_pureason(hexval):
 # (drivers/soc/qcom/alioth_bootlog.c, ALIOTH_LADDER_*): 16 self-contained 4 KiB
 # records, {magic, seq, tag, sum, t_ms, arg, pad}.
 LADDER_OFF = 20 * 1024 * 1024
-LADDER_SLOTS = 16
+LADDER_SLOTS = 64
 LADDER_MAGIC = 0x4C444144
 
 

@@ -372,30 +372,9 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
  * record ring: every marker would erase the 15 markers before it.  The write
  * ladder needs exactly this.
  */
-static int alioth_write_block(struct block_device *bdev, loff_t start,
-			      const char *buf, size_t len)
-{
-	struct buffer_head *bh;
-	int ret = 0;
-
-	if (!bdev)
-		return -ENODEV;
-
-	bh = __getblk(bdev, start / ALIOTH_BLOCK_SIZE, ALIOTH_BLOCK_SIZE);
-	if (!bh)
-		return -ENOMEM;
-
-	memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
-	memcpy(bh->b_data, buf, min_t(size_t, len, ALIOTH_BLOCK_SIZE));
-	mark_buffer_dirty(bh);
-	/* -EAGAIN means somebody else still holds the buffer (an earlier write
-	 * was abandoned); the caller retries another slot instead of dropping
-	 * the record, which used to make the ladder go silent without a trace. */
-	ret = alioth_sync_buffer_bounded(bh);
-	brelse(bh);
-
-	return ret;
-}
+/* The ladder used to go through a blocking 4 KiB writer; it now submits the
+ * record and returns (see alioth_ladder()), so the only synchronous write left
+ * is the payload path in alioth_write_bdev(). */
 
 static int alioth_write_at(dev_t dev, loff_t start, const char *buf, size_t len)
 {
@@ -1158,7 +1137,10 @@ static void alioth_bb_take(void)
  * in half" becomes visible.
  */
 #define ALIOTH_LADDER_OFF	ALIOTH_DUMP_WINDOW
-#define ALIOTH_LADDER_SLOTS	16
+/* 64 slots: the records are submitted without waiting, so several can be in
+ * flight at once and a slot may still be busy when its turn comes round
+ * again.  More slots is the cheapest way to keep the instrument talking. */
+#define ALIOTH_LADDER_SLOTS	64
 #define ALIOTH_LADDER_MAGIC	0x4c444144U	/* "DADL" */
 
 struct alioth_ladder_rec {
@@ -1168,7 +1150,9 @@ struct alioth_ladder_rec {
 	u32 sum;
 	u64 t_ms;
 	u64 arg;
-	u8 pad[ALIOTH_BLOCK_SIZE - 32];
+	u32 inflight;		/* records still queued when this one was made */
+	u32 spare;
+	u8 pad[ALIOTH_BLOCK_SIZE - 40];
 };
 
 /* One buffer per writer thread, so no lock is needed around the fill-in. */
@@ -1178,10 +1162,20 @@ struct alioth_ladder_rec {
 static char alioth_ladder_buf[4][ALIOTH_BLOCK_SIZE];
 static u32 alioth_ladder_seq;
 
+/* Ladder records are fire-and-forget; this counts the ones still queued. */
+static atomic_t alioth_ladder_inflight = ATOMIC_INIT(0);
+
+static void alioth_ladder_done(struct buffer_head *bh, int uptodate)
+{
+	atomic_dec(&alioth_ladder_inflight);
+	end_buffer_write_sync(bh, uptodate);
+}
+
 static void alioth_ladder(int which, u32 tag, u64 arg)
 {
 	struct alioth_ladder_rec *r = (struct alioth_ladder_rec *)
 		alioth_ladder_buf[which % 4];
+	struct buffer_head *bh;
 	loff_t off;
 	u32 seq, sum;
 	unsigned int try;
@@ -1192,7 +1186,15 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 	    ALIOTH_LADDER_OFF + ALIOTH_LADDER_SLOTS * ALIOTH_BLOCK_SIZE)
 		return;
 
-	for (try = 0; try < 4; try++) {
+	/*
+	 * Submit and return: waiting for a 4 KiB write is what turned a slow
+	 * block layer into a silent instrument (the record's own write took the
+	 * whole 3 s bound, so the next beat arrived three records late, and an
+	 * abandoned write left its buffer locked for good).  The timestamp is
+	 * taken at creation time, so a record that lands late still says when
+	 * the thing it describes happened.
+	 */
+	for (try = 0; try < 8; try++) {
 		seq = ++alioth_ladder_seq;
 		memset(r, 0, ALIOTH_BLOCK_SIZE);
 		r->magic = ALIOTH_LADDER_MAGIC;
@@ -1200,18 +1202,31 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 		r->tag = tag;
 		r->t_ms = div_u64(ktime_get_ns(), 1000000);
 		r->arg = arg;
+		r->inflight = (u32)atomic_read(&alioth_ladder_inflight);
 		sum = r->seq ^ r->tag ^ (u32)r->arg ^ (u32)(r->arg >> 32);
 		r->sum = ~sum;
 
 		off = ALIOTH_LADDER_OFF +
 			(loff_t)(seq & (ALIOTH_LADDER_SLOTS - 1)) *
 			ALIOTH_BLOCK_SIZE;
-		/* A slot whose write was abandoned keeps its buffer locked, so
-		 * try the next one rather than going silent. */
-		if (alioth_write_block(alioth_dump_bdev, off,
-				       alioth_ladder_buf[which % 4],
-				       ALIOTH_BLOCK_SIZE) != -EAGAIN)
-			break;
+		bh = __getblk(alioth_dump_bdev, off / ALIOTH_BLOCK_SIZE,
+			      ALIOTH_BLOCK_SIZE);
+		if (!bh)
+			return;
+		/* Slot still in flight: take the next one instead of dropping the
+		 * record on the floor without a trace. */
+		if (!trylock_buffer(bh)) {
+			brelse(bh);
+			continue;
+		}
+		memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
+		memcpy(bh->b_data, r, ALIOTH_BLOCK_SIZE);
+		get_bh(bh);
+		bh->b_end_io = alioth_ladder_done;
+		atomic_inc(&alioth_ladder_inflight);
+		submit_bh(REQ_OP_WRITE | REQ_SYNC, bh);
+		brelse(bh);
+		return;
 	}
 }
 
