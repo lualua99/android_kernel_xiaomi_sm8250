@@ -22,10 +22,14 @@
 #include <linux/alioth_probe.h>	/* option bits, kgsl trace prototypes */
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
+#include <linux/cache.h>
 #include <linux/completion.h>
+#include <linux/cpumask.h>
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/irqflags.h>
+#include <linux/irq_work.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/kmsg_dump.h>
@@ -46,6 +50,8 @@
 #include <linux/of_address.h>	/* of_address_to_resource(), WDT read */
 #include <linux/of_fdt.h>
 #include <linux/of_platform.h>
+#include <linux/percpu.h>
+#include <linux/preempt.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
@@ -57,6 +63,7 @@
 #include <asm/barrier.h>
 #include <asm/byteorder.h>
 #include <asm/cacheflush.h>
+#include <asm/irq_regs.h>
 #include <asm/page.h>
 #include <asm/sysreg.h>
 #if IS_ENABLED(CONFIG_FB)
@@ -817,7 +824,11 @@ static void alioth_block_map(void)
 #define ALIOTH_BB_PHYS		0xb0000000UL
 #define ALIOTH_BB_BYTES		(512 * 1024)
 #define ALIOTH_BB_HDR		32
-#define ALIOTH_BB_TEXT		(ALIOTH_BB_BYTES - ALIOTH_BB_HDR)
+/* The hang sampler owns +0x60000 .. +0x70000 of this page, and the write
+ * ladder sits in the last 4 KiB, so the log snapshot has to stop at the
+ * sampler.  (It used to run to +0x80000, i.e. over both of them.) */
+#define ALIOTH_HANG_OFF		0x60000UL
+#define ALIOTH_BB_TEXT		(ALIOTH_HANG_OFF - ALIOTH_BB_HDR)
 #define ALIOTH_BB_MAGIC		0x42424741U	/* "AGBB" */
 #define ALIOTH_BB_PAGE		60
 #define ALIOTH_BB_LAST		69
@@ -994,6 +1005,434 @@ static void __init alioth_bbl_replay(void)
 		pr_info("alioth: bbl %2u tag=%u arg=%u t=%llums\n", i,
 			snap.rec[idx].tag, snap.rec[idx].arg,
 			(unsigned long long)snap.rec[idx].t_ms);
+	}
+}
+
+/*
+ * Per-CPU hang sampler and SMC breadcrumbs (notes/reset-hangdump.md 3.2).
+ *
+ * On this port "the log stopped" means "no CPU executed a printk", not "printk
+ * broke": the 6.1 write path cannot block on a lock and this build has no
+ * console (0.2, 0.3).  Three very different failures produce that signature:
+ * a CPU inside EL3, a CPU spinning with interrupts off, and everybody asleep
+ * with nobody left to wake them (0.4); the log cannot tell them apart.  Three
+ * probes that need nothing but DDR and an IPI can:
+ *
+ *	R1  every 100 ms poke each online CPU with irq_work_queue_on() and wait at
+ *	    most 2 ms for an ack; the CPU that stops acking is the first scene.
+ *	R2  the ack runs in hard IRQ context, so get_irq_regs() holds the pc/lr/sp
+ *	    of whatever that CPU was doing when it took the IPI.
+ *	R3  alioth_mark() leaves {t, cpu, tag, arg} around each SMC, which turns
+ *	    "probably entered EL3" into "ENTER without EXIT".
+ *
+ * Rules kept here, each one learned the hard way in this port:
+ *	- no sleep (a thread that sleeps is never woken again), so a CNTVCT busy
+ *	  wait via alioth_spin_ms();
+ *	- no smp_call_function() (its csd has no timeout: one CPU that never
+ *	  replies wedges the caller and every later IPI, 0.7), so irq_work, whose
+ *	  queue call is non-blocking and returns false if the work is still
+ *	  pending -- which is itself the "has not taken an IPI since" signal;
+ *	- no trigger_all_cpu_backtrace() (a stub without an arm64 arch hook, 0.6);
+ *	- no MMIO, no block device, no printk, no allocation on the sampling path;
+ *	- no ktime_get() in the ack path: the timekeeper's latch read is a retry
+ *	  loop that one stuck writer can spin every other CPU in, so timestamps
+ *	  come from CNTVCT scaled by CNTFRQ.
+ *
+ * The area lives in the tail of the reserved DDR black box page (survives a
+ * warm reset, and is not MMIO).  Every field has exactly one writing CPU and
+ * is cleaned by that CPU, and no struct alioth_hang_cpu entry shares a line
+ * between its two writers, so a remote clean can never write back stale data.
+ */
+#define ALIOTH_HANG_MAGIC	0x6c706d73676e6168ULL	/* "hangsmpl" */
+#define ALIOTH_HANG_VER		1U
+#define ALIOTH_HANG_PERIOD_MS	100
+#define ALIOTH_HANG_WAIT_MS	2
+#define ALIOTH_MARK_SLOTS	8
+#define ALIOTH_HANG_ANOM_MAX	16
+/* Eight cores on this SoC; the cap keeps the region small even though NR_CPUS
+ * is 256 here.  CPUs above it are simply not sampled. */
+#if NR_CPUS > 16
+#define ALIOTH_HANG_CPUS	16
+#else
+#define ALIOTH_HANG_CPUS	NR_CPUS
+#endif
+
+struct alioth_hang_hdr {
+	u64 magic;		/* "hangsmpl", written once the area is claimed */
+	u64 t_ns;		/* CNTVCT time of the last tick */
+	u64 t0_ns;		/* CNTVCT time the sampler started */
+	u32 ver;
+	u32 ncpu;		/* online CPUs at the last tick */
+	u32 seq;		/* tick counter */
+	u32 miss_mask;		/* CPUs that missed the last tick */
+	u32 miss_total;		/* ticks that had at least one miss */
+	u32 n_anom;
+	u32 pad[4];
+};
+
+/*
+ * One entry per CPU, two cache lines, one writer each.  Line 1 belongs to the
+ * CPU itself (its irq_work callback), line 2 to the sampler thread.
+ */
+struct alioth_hang_cpu {
+	/* line 1: writer = this CPU, in alioth_hang_ack() */
+	u32 ack;		/* acks stored so far; the sampler watches this */
+	u32 pid;
+	u32 preempt;		/* preempt_count() when the IPI arrived */
+	u32 irqoff;		/* irqs_disabled() when the IPI arrived */
+	u64 t_ns;
+	u64 pc;			/* interrupted context */
+	u64 lr;
+	u64 sp;
+	char comm[TASK_COMM_LEN];
+	/* line 2: writer = alioth-hang */
+	u32 miss;		/* consecutive ticks without an ack */
+	u32 miss_total;
+	u32 seq;		/* tick the line above belongs to */
+	u32 flags;
+	u8 pad[48];
+};
+
+/* 32 bytes, so a slot never straddles a cache line. */
+struct alioth_mark_rec {
+	u64 t_ns;
+	u64 arg;
+	u32 tag;
+	u32 cpu;
+	u32 seq;
+	u32 pad;
+};
+
+enum alioth_hang_anom {
+	ALIOTH_ANOM_ACK_MISS = 1,	/* CPU stopped taking IPIs */
+};
+
+/* alioth_hang_cpu::flags */
+#define ALIOTH_HANG_F_QUEUE_BUSY	1U	/* previous work still pending */
+
+struct alioth_hang_anom_rec {
+	u64 t_ns;
+	u64 arg;
+	u32 kind;
+	u32 cpu;
+};
+
+struct alioth_hang_area {
+	struct alioth_hang_hdr hdr;				/* +0x0000 */
+	struct alioth_hang_cpu cpu[ALIOTH_HANG_CPUS];		/* +0x0040 */
+	struct alioth_mark_rec mark[ALIOTH_HANG_CPUS][ALIOTH_MARK_SLOTS];
+	struct alioth_hang_anom_rec anom[ALIOTH_HANG_ANOM_MAX];
+};
+
+/* Set once the option bit and the memblock self-check both agree; the SMC
+ * breadcrumbs are called from scm.c on every boot, so they must cost a load
+ * and a branch when the sampler is not wanted. */
+static bool alioth_mark_on;
+static DEFINE_PER_CPU(u32, alioth_mark_seq);
+static DEFINE_PER_CPU(struct irq_work, alioth_hang_work);
+
+static struct alioth_hang_area *alioth_hang_area(void)
+{
+	return (struct alioth_hang_area *)
+		((unsigned long)__va(ALIOTH_BB_PHYS) + ALIOTH_HANG_OFF);
+}
+
+/* CNTVCT as ns.  Deliberately not ktime_get_*(): see the note above. */
+static u64 alioth_hang_now(void)
+{
+	u64 freq = read_sysreg(cntfrq_el0);
+	u64 cyc = read_sysreg(cntvct_el0);
+
+	if (!freq)
+		return cyc;
+	return div_u64(cyc * 1000ULL, (u32)div_u64(freq, 1000));
+}
+
+/*
+ * Arm the breadcrumbs.  The region's own self-check comes first: if memblock
+ * no longer has the page reserved then something else owns it and every write
+ * below would corrupt live memory, so the whole feature stays off.
+ */
+static void __init alioth_hang_enable(void)
+{
+	struct alioth_hang_area *a = alioth_hang_area();
+
+	if (!alioth_opt(ALIOTH_OPT_HANG_SAMPLE))
+		return;
+	if (!memblock_is_reserved(ALIOTH_BB_PHYS)) {
+		pr_info("alioth: hang sampler off, 0x%lx not reserved\n",
+			(unsigned long)ALIOTH_BB_PHYS);
+		return;
+	}
+
+	/*
+	 * Replay has already copied the previous boot out, so the area is
+	 * this boot's from here.  Claim it before the breadcrumbs are
+	 * armed (they may fire from another CPU any moment), and write
+	 * magic last: "magic but seq 0" then reads as "armed, but the
+	 * sampler never got a tick in".
+	 */
+	memset(a, 0, sizeof(*a));
+	a->hdr.ver = ALIOTH_HANG_VER;
+	a->hdr.t0_ns = alioth_hang_now();
+	dsb(sy);
+	a->hdr.magic = ALIOTH_HANG_MAGIC;
+	dsb(sy);
+	dcache_clean_poc((unsigned long)a,
+			  (unsigned long)a + sizeof(a->hdr));
+
+	WRITE_ONCE(alioth_mark_on, true);
+	pr_info("alioth: hang sampler armed, samples at 0x%lx+0x%lx\n",
+		(unsigned long)ALIOTH_BB_PHYS, (unsigned long)ALIOTH_HANG_OFF);
+}
+
+/*
+ * Breadcrumb for one key point.  Called from drivers/soc/qcom/scm.c on both
+ * sides of the "smc #0", i.e. from a context where C is allowed but anything
+ * that can sleep, allocate, take a lock or print is not -- so this does none of
+ * those, and only cleans the one line it dirtied.
+ */
+void alioth_mark(u32 tag, u64 arg)
+{
+	struct alioth_hang_area *a;
+	struct alioth_mark_rec *m;
+	unsigned long start, end, cpu;
+	u32 n;
+
+	if (!READ_ONCE(alioth_mark_on))
+		return;
+
+	preempt_disable();
+	cpu = smp_processor_id();
+	if (unlikely(cpu >= ALIOTH_HANG_CPUS)) {
+		preempt_enable();
+		return;
+	}
+	n = __this_cpu_read(alioth_mark_seq);
+	__this_cpu_write(alioth_mark_seq, n + 1);
+	preempt_enable();
+
+	a = alioth_hang_area();
+	m = &a->mark[cpu][n & (ALIOTH_MARK_SLOTS - 1)];
+	m->t_ns = alioth_hang_now();
+	m->arg = arg;
+	m->tag = tag;
+	m->cpu = (u32)cpu;
+	m->seq = n;
+	dsb(sy);
+	start = (unsigned long)m & ~(unsigned long)(L1_CACHE_BYTES - 1);
+	end = ALIGN((unsigned long)m + sizeof(*m), L1_CACHE_BYTES);
+	dcache_clean_poc(start, end);
+}
+
+/* Runs on the poked CPU, in hard IRQ context, from the IPI the queue sent. */
+static void alioth_hang_ack(struct irq_work *work)
+{
+	struct alioth_hang_area *a = alioth_hang_area();
+	struct pt_regs *regs = get_irq_regs();
+	struct task_struct *p = current;
+	struct alioth_hang_cpu *c;
+	unsigned long cpu = smp_processor_id();
+
+	if (unlikely(cpu >= ALIOTH_HANG_CPUS))
+		return;
+	c = &a->cpu[cpu];
+
+	if (regs) {
+		c->pc = regs->pc;
+		c->lr = regs->regs[30];
+		c->sp = regs->sp;
+	}
+	c->pid = (u32)p->pid;
+	c->preempt = (u32)preempt_count();
+	c->irqoff = irqs_disabled() ? 1U : 0U;
+	memcpy(c->comm, p->comm, TASK_COMM_LEN);
+	c->t_ns = alioth_hang_now();
+	if (c->ack != U32_MAX)
+		c->ack++;
+	dsb(sy);
+	/* Line 1 only: no other CPU ever writes it. */
+	dcache_clean_poc((unsigned long)c, (unsigned long)c + L1_CACHE_BYTES);
+}
+
+/* First 16 anomalies of the boot; the first one is the interesting one. */
+static void alioth_hang_anom(u32 kind, unsigned int cpu, u64 arg)
+{
+	struct alioth_hang_area *a = alioth_hang_area();
+	struct alioth_hang_anom_rec *e;
+	unsigned long start, end;
+	unsigned int n = a->hdr.n_anom;
+
+	if (n >= ALIOTH_HANG_ANOM_MAX)
+		return;
+	e = &a->anom[n];
+	e->t_ns = alioth_hang_now();
+	e->arg = arg;
+	e->kind = kind;
+	e->cpu = cpu;
+	WRITE_ONCE(a->hdr.n_anom, n + 1);
+	dsb(sy);
+	start = (unsigned long)e & ~(unsigned long)(L1_CACHE_BYTES - 1);
+	end = ALIGN((unsigned long)e + sizeof(*e), L1_CACHE_BYTES);
+	dcache_clean_poc(start, end);
+}
+
+static int alioth_hang_thread(void *unused)
+{
+	struct alioth_hang_area *a = alioth_hang_area();
+	u32 prev[ALIOTH_HANG_CPUS];
+	unsigned int cpu;
+	u32 seq = 0;
+
+	/* alioth_hang_enable() claimed the area; only the work list is
+	 * this thread's business. */
+	for_each_possible_cpu(cpu)
+		init_irq_work(&per_cpu(alioth_hang_work, cpu), alioth_hang_ack);
+
+	for (;;) {
+		u32 miss_mask = 0;
+
+		seq++;
+		for_each_online_cpu(cpu) {
+			if (cpu >= ALIOTH_HANG_CPUS)
+				continue;
+			prev[cpu] = READ_ONCE(a->cpu[cpu].ack);
+			/* Non-blocking.  false means this CPU still has the
+			 * previous tick's work pending, i.e. it has taken no
+			 * IPI since then. */
+			a->cpu[cpu].flags =
+				irq_work_queue_on(&per_cpu(alioth_hang_work, cpu),
+						  cpu) ? 0 : ALIOTH_HANG_F_QUEUE_BUSY;
+		}
+
+		alioth_spin_ms(ALIOTH_HANG_WAIT_MS);
+
+		for_each_online_cpu(cpu) {
+			struct alioth_hang_cpu *c;
+			unsigned long line;
+
+			if (cpu >= ALIOTH_HANG_CPUS)
+				continue;
+			c = &a->cpu[cpu];
+			if (READ_ONCE(c->ack) == prev[cpu]) {
+				miss_mask |= (u32)BIT(cpu);
+				if (!c->miss)
+					alioth_hang_anom(ALIOTH_ANOM_ACK_MISS,
+							 cpu, seq);
+				if (c->miss != U32_MAX)
+					c->miss++;
+				if (c->miss_total != U32_MAX)
+					c->miss_total++;
+			} else {
+				c->miss = 0;
+			}
+			c->seq = seq;
+			dsb(sy);
+			line = (unsigned long)&c->miss;
+			line &= ~(unsigned long)(L1_CACHE_BYTES - 1);
+			dcache_clean_poc(line, line + L1_CACHE_BYTES);
+		}
+
+		a->hdr.seq = seq;
+		a->hdr.miss_mask = miss_mask;
+		a->hdr.ncpu = num_online_cpus();
+		a->hdr.t_ns = alioth_hang_now();
+		if (miss_mask && a->hdr.miss_total != U32_MAX)
+			a->hdr.miss_total++;
+		dsb(sy);
+		dcache_clean_poc((unsigned long)a, (unsigned long)a + sizeof(a->hdr));
+
+		alioth_spin_ms(ALIOTH_HANG_PERIOD_MS);
+	}
+
+	return 0;
+}
+
+/*
+ * Replay the previous boot's samples.  Runs at core_initcall, i.e. long before
+ * anything could have touched the area this boot, and before the sampler thread
+ * zeroes it.
+ */
+static void __init alioth_hang_replay(void)
+{
+	struct alioth_hang_area *a = alioth_hang_area();
+	struct alioth_hang_hdr *h = &a->hdr;
+	unsigned int cpu, i, shown = 0;
+
+	BUILD_BUG_ON(sizeof(struct alioth_hang_hdr) != 64);
+	BUILD_BUG_ON(sizeof(struct alioth_hang_cpu) != 128);
+	BUILD_BUG_ON(sizeof(struct alioth_mark_rec) != 32);
+	BUILD_BUG_ON(offsetof(struct alioth_hang_cpu, miss) != L1_CACHE_BYTES);
+	BUILD_BUG_ON(sizeof(struct alioth_hang_area) >
+		     (ALIOTH_BBL_OFF - ALIOTH_HANG_OFF));
+
+	/* The previous boot's lines may still sit in cache: read DDR. */
+	dcache_inval_poc((unsigned long)a, (unsigned long)a + sizeof(*a));
+
+	if (h->magic != ALIOTH_HANG_MAGIC) {
+		pr_info("alioth: no hang samples (magic %016llx)\n",
+			(unsigned long long)h->magic);
+		return;
+	}
+	if (h->ver != ALIOTH_HANG_VER) {
+		pr_info("alioth: hang samples v%u want v%u, ignored\n",
+			h->ver, ALIOTH_HANG_VER);
+		return;
+	}
+
+	pr_info("alioth: hang recap seq=%u ncpu=%u t=%llums miss_ticks=%u last_miss=0x%x\n",
+		h->seq, h->ncpu, (unsigned long long)div_u64(h->t_ns, 1000000),
+		h->miss_total, h->miss_mask);
+
+	for (i = 0; i < h->n_anom && i < ALIOTH_HANG_ANOM_MAX; i++)
+		pr_info("alioth: hang first kind=%u cpu=%u t=%llums arg=%llu\n",
+			a->anom[i].kind, a->anom[i].cpu,
+			(unsigned long long)div_u64(a->anom[i].t_ns, 1000000),
+			(unsigned long long)a->anom[i].arg);
+
+	/* One line per CPU: H1 (who stopped acking) and H2 (where it was). */
+	for (cpu = 0; cpu < ALIOTH_HANG_CPUS; cpu++) {
+		struct alioth_hang_cpu *c = &a->cpu[cpu];
+		char comm[TASK_COMM_LEN];
+
+		if (!c->ack && !c->miss)
+			continue;
+		memcpy(comm, c->comm, TASK_COMM_LEN);
+		comm[TASK_COMM_LEN - 1] = '\0';
+		pr_info("alioth: hang cpu=%d ack=%u/seq=%u pc=%pS sp=%px comm=%s preempt=%u irqoff=%d miss=%u lr=%pS flags=%u\n",
+			(int)cpu, c->ack, c->seq, (void *)(unsigned long)c->pc,
+			(void *)(unsigned long)c->sp, comm, c->preempt,
+			(int)c->irqoff, c->miss, (void *)(unsigned long)c->lr,
+			c->flags);
+	}
+
+	/* Breadcrumbs, oldest first per CPU.  An unmatched ENTER at the end is
+	 * the proof that the CPU went into EL3 and did not come back (H3). */
+	for (cpu = 0; cpu < ALIOTH_HANG_CPUS; cpu++) {
+		struct alioth_mark_rec *ring = a->mark[cpu];
+		struct alioth_mark_rec sorted[ALIOTH_MARK_SLOTS];
+		unsigned int n = 0, j, k;
+
+		for (j = 0; j < ALIOTH_MARK_SLOTS; j++) {
+			if (!ring[j].tag)
+				continue;
+			k = n++;
+			while (k && sorted[k - 1].t_ns > ring[j].t_ns) {
+				sorted[k] = sorted[k - 1];
+				k--;
+			}
+			sorted[k] = ring[j];
+		}
+		for (j = 0; j < n && shown < 32; j++, shown++)
+			pr_info("alioth: mark cpu=%u tag=%u arg=%llx t=%llums\n",
+				sorted[j].cpu, sorted[j].tag,
+				(unsigned long long)sorted[j].arg,
+				(unsigned long long)div_u64(sorted[j].t_ns, 1000000));
+		if (n && (sorted[n - 1].tag == ALIOTH_MARK_SMC_ENTER ||
+			  sorted[n - 1].tag == ALIOTH_MARK_TA_ENTER))
+			pr_info("alioth: mark open cpu=%u tag=%u arg=%llx\n",
+				sorted[n - 1].cpu, sorted[n - 1].tag,
+				(unsigned long long)sorted[n - 1].arg);
 	}
 }
 
@@ -4044,6 +4483,10 @@ static int __init alioth_bootlog_init(void)
 	 * it with this boot's log immediately. */
 	alioth_bb_take();
 	alioth_bbl_replay();
+	/* Same idea as the write ladder: the samples the previous boot left
+	 * in DDR are the evidence for "which CPU stopped, and where". */
+	alioth_hang_replay();
+	alioth_hang_enable();
 	task = kthread_run(alioth_bb_thread, NULL, "alioth-bb");
 	if (IS_ERR(task))
 		pr_emerg("alioth-bootlog: no black box thread\n");
@@ -4059,6 +4502,12 @@ static int __init alioth_bootlog_init(void)
 		task = kthread_run(alioth_beat_thread, NULL, "alioth-beat");
 		if (IS_ERR(task))
 			pr_emerg("alioth-bootlog: no beat thread\n");
+		if (alioth_mark_on) {
+			task = kthread_run(alioth_hang_thread, NULL,
+					    "alioth-hang");
+			if (IS_ERR(task))
+				pr_emerg("alioth-bootlog: no hang thread\n");
+		}
 		if (alioth_opt(ALIOTH_OPT_NO_TASKS)) {
 			/* The task dumper busy-waits on a CPU for ~200 s; skip it
 			 * when the boot is about something else. */

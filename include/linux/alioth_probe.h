@@ -41,7 +41,12 @@ struct task_struct;
  * Opt-in because it is the first MMIO this tree would touch this early,
  * and "a read of an unclocked block wedges the bus" is a known failure. */
 #define ALIOTH_OPT_WDT_READ	(1U << 7)
-#define ALIOTH_OPT_ALL		0xffU
+/* Start the per-CPU hang sampler (drivers/soc/qcom/alioth_bootlog.c) and
+ * the SMC/TA breadcrumbs.  Independent of the dump gate: this is what
+ * turns "the log stopped" into "CPU N stopped at symbol S".  See
+ * notes/reset-hangdump.md. */
+#define ALIOTH_OPT_HANG_SAMPLE	(1U << 8)
+#define ALIOTH_OPT_ALL		0x1ffU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through
@@ -85,6 +90,20 @@ extern void alioth_kgsl_open_stage(const char *stage);
 struct kgsl_device;
 extern int alioth_kgsl_selfstart(struct kgsl_device *device);
 
+/*
+ * Breadcrumbs for the reboot investigation (notes/reboot-investigation.md,
+ * notes/reset-hangdump.md): a tag plus one argument, written to a per-CPU ring
+ * in the DDR black box page, so the next boot can say which call was in flight
+ * when this one stopped.  Cheap enough to put around an SMC.
+ */
+enum alioth_mark_tag {
+	ALIOTH_MARK_SMC_ENTER = 1,	/* arg = SMC function id */
+	ALIOTH_MARK_SMC_EXIT,		/* arg = r0 */
+	ALIOTH_MARK_TA_ENTER,		/* arg = TA name hash */
+	ALIOTH_MARK_TA_EXIT,		/* arg = return code */
+};
+extern void alioth_mark(u32 tag, u64 arg);
+
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */
 extern void alioth_futex_wait(unsigned long uaddr, unsigned int op);
@@ -124,6 +143,7 @@ extern bool alioth_is_display_tgid(int tgid);
 #define ALIOTH_KGSL_IOCTL(n, r)		alioth_kgsl_ioctl(n, r)
 #define ALIOTH_KGSL_PROBE(s, r)		alioth_kgsl_probe(s, r)
 #define ALIOTH_KGSL_OPEN_STAGE(s)	alioth_kgsl_open_stage(s)
+#define ALIOTH_MARK(t, a)		alioth_mark(t, a)
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
 #define ALIOTH_TASK_BORN(p)		alioth_task_born(p)
@@ -147,6 +167,7 @@ extern bool alioth_is_display_tgid(int tgid);
 #define ALIOTH_KGSL_IOCTL(n, r)		do { } while (0)
 #define ALIOTH_KGSL_PROBE(s, r)		do { } while (0)
 #define ALIOTH_KGSL_OPEN_STAGE(s)	do { } while (0)
+#define ALIOTH_MARK(t, a)		do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)
 #define ALIOTH_FUTEX_WAKE(u, n)		do { } while (0)
 #define ALIOTH_TASK_BORN(p)		do { } while (0)
