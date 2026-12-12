@@ -50,6 +50,10 @@
 #include <linux/of_address.h>	/* of_address_to_resource(), WDT read */
 #include <linux/of_fdt.h>
 #include <linux/of_platform.h>
+#include <linux/nvmem-consumer.h>
+#include <asm/unaligned.h>
+
+
 #include <linux/percpu.h>
 #include <linux/preempt.h>
 #include <linux/phy/phy.h>
@@ -4734,6 +4738,83 @@ static void __init alioth_report_wdt(void)
 }
 
 /*
+ * A black box that survives the reset.
+ *
+ * The PMIC keeps its SDAM (scratch memory) powered across a PMIC-watchdog
+ * power-cycle, while everything in the AP's DDR is lost (measured: the boot
+ * counter reads 1 on every boot, notes/reboot-investigation.md 3.9).  Four
+ * words is enough for the one thing no dump could ever tell us: how far the
+ * heartbeat got before the machine stopped.  Cheap enough to write on every
+ * beat -- it is SPMI, not storage, so a stalled block layer cannot hide it.
+ *
+ * The last 32 bytes of the 256-byte SDAM are used; the fuel gauge owns the
+ * beginning of this module ("fg_sdam" in the PMIC overlay) and is not running
+ * in this tree yet.
+ */
+#define ALIOTH_SDAM_OFF		0xe0
+#define ALIOTH_SDAM_MAGIC	0x414c4f54U	/* "ALOT" */
+
+static struct nvmem_device *alioth_sdam;
+
+static void alioth_sdam_resolve(void)
+{
+	struct device_node *np;
+
+	for_each_compatible_node(np, NULL, "qcom,spmi-sdam") {
+		struct nvmem_device *nv;
+
+		/* of_nvmem_device_get() wants a *consumer* node with an
+		 * "nvmem-cells" phandle; here we already have the provider. */
+		nv = nvmem_device_find(np, device_match_of_node);
+		of_node_put(np);
+		if (!IS_ERR_OR_NULL(nv)) {
+			alioth_sdam = nv;
+			return;
+		}
+	}
+}
+
+static void alioth_sdam_put(u32 magic, u32 jiffies32, u32 beat, u32 misc)
+{
+	u8 buf[16];
+
+	if (!alioth_sdam)
+		return;
+	put_unaligned_le32(magic, buf);
+	put_unaligned_le32(jiffies32, buf + 4);
+	put_unaligned_le32(beat, buf + 8);
+	put_unaligned_le32(misc, buf + 12);
+	nvmem_device_write(alioth_sdam, ALIOTH_SDAM_OFF, sizeof(buf), buf);
+}
+
+static void alioth_sdam_report(void)
+{
+	u8 buf[16];
+	u32 magic, j, beat, misc;
+	int ret;
+
+	if (!alioth_sdam) {
+		pr_info("alioth: pmic sdam not reachable\n");
+		return;
+	}
+	ret = nvmem_device_read(alioth_sdam, ALIOTH_SDAM_OFF, sizeof(buf), buf);
+	if (ret < 0) {
+		pr_info("alioth: pmic sdam read failed %d\n", ret);
+		return;
+	}
+	magic = get_unaligned_le32(buf);
+	j = get_unaligned_le32(buf + 4);
+	beat = get_unaligned_le32(buf + 8);
+	misc = get_unaligned_le32(buf + 12);
+	if (magic != ALIOTH_SDAM_MAGIC) {
+		pr_info("alioth: pmic sdam empty (magic %08x)\n", magic);
+		return;
+	}
+	pr_info("alioth: pmic sdam last beat=%u jiffies=%u mask=%02x gate=%u\n",
+		beat, j, misc & 0xff, (misc >> 8) & 0xff);
+}
+
+/*
  * Heartbeat with a printk round trip (ALIOTH_OPT_HB).
  *
  * Everything in a dump is either the kmsg ring (which stops when printk
@@ -4778,6 +4859,8 @@ static int alioth_hb_thread(void *unused)
 		alioth_ladder(3, ALIOTH_LADDER_HB_IN,
 			      ((u64)jiffies << 8) | (mask & 0xff));
 		pr_info("alioth: hb %u j=%lu mask=%02x\n", n, jiffies, mask);
+		alioth_sdam_put(ALIOTH_SDAM_MAGIC, (u32)jiffies, n,
+				(mask & 0xff) | (alioth_probe_level << 8));
 		alioth_ladder(3, ALIOTH_LADDER_HB_OUT, n);
 	}
 
@@ -4806,6 +4889,12 @@ static int __init alioth_bootlog_init(void)
 
 	alioth_report_powerup_reason();
 	alioth_report_wdt();
+	alioth_sdam_resolve();
+	/* Report what the previous boot left *before* overwriting it. */
+	alioth_sdam_report();
+	/* Mark this boot as ours: beat 0, jiffies 0, gate in the misc word. */
+	alioth_sdam_put(ALIOTH_SDAM_MAGIC, 0, 0,
+			(alioth_probe_level << 8) | 0x80);
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)
 		return -ENOMEM;
