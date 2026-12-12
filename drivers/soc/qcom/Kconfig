@@ -275,4 +275,15 @@ config ALIOTH_BOOTLOG
 	  bootloader.  Used to debug bring-up hangs on devices that have no
 	  accessible UART and where ramoops does not survive a reset.
 
+config ALIOTH_PON_REASON
+	bool "alioth: read-only print of the PMIC power-off reason"
+	depends on ARCH_QCOM || COMPILE_TEST
+	help
+	  Read POFF_REASON1/2 from the PM8150 PON peripheral once at probe
+	  time and decode them with the vendor qpnp_poff_reason[] strings,
+	  so the previous power-off cause (PS_HOLD, KPDPWR_N, PMIC_WD, UVLO,
+	  ...) shows up in dmesg.  Strictly read-only: no register writes,
+	  no interrupts, no input device, no power-off handler.  Used by the
+	  "why did it reboot" investigation.
+
 endmenu
