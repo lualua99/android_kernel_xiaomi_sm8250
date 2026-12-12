@@ -124,7 +124,7 @@ TWRP='$TWRP'
 # --- 2. optional: wipe the previous dump so nothing stale survives ----------
 # Only if the last round already wrote minidump.  From TWRP:
 #   \$F boot "\$TWRP"            # ~30 s to boot TWRP
-#   \$A exec-out "dd if=/dev/zero of=/dev/block/by-name/minidump bs=4096 count=5120"
+#   \$A exec-out "dd if=/dev/zero of=/dev/block/by-name/minidump bs=4096 count=5136"
 #   \$A reboot bootloader
 # Then come back here and flash.
 
@@ -151,11 +151,14 @@ TWRP='$TWRP'
 
 # --- 5. dump the oops partition from TWRP -----------------------------------
 \$F boot "\$TWRP"          # wait ~30 s for the TWRP UI
-\$A exec-out "dd if=/dev/block/by-name/minidump bs=4096 count=5120 2>/dev/null" > $MD
-# 5120 * 4096 = 20 MiB: the whole readable window (ALIOTH_DUMP_WINDOW).
+\$A exec-out "dd if=/dev/block/by-name/minidump bs=4096 count=5136 2>/dev/null" > $MD
+# 5136 * 4096 = 20 MiB + 64 KiB: the 20 MiB window (ALIOTH_DUMP_WINDOW) plus the
+# partition write ladder that starts right after it.
 #   [0, 2 MiB)            live slot, rewritten every round (newest snapshot)
 #   [2 MiB, 2 + 2n MiB)   beat n, one full 2 MiB kmsg snapshot each
-# count=512 (2 MiB) would return the live slot only, i.e. no history.
+#   [20 MiB, 20 MiB+64K)  write ladder (reset-report.py section 4b)
+# count=512 (2 MiB) would return the live slot only, i.e. no history;
+# count=5120 stops before the ladder, which then reads as empty.
 
 # --- 6. verdict -------------------------------------------------------------
 python3 $K_DIR/verdict.py $MD --expect-sha g$SHA
