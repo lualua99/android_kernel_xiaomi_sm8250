@@ -46,6 +46,7 @@ BBL_TAGS = {
     20: "HB-IN",      # heartbeat reached the beat; arg = live CPU mask
     21: "HB-OUT",     # ... and printk returned; arg = beat number
     22: "NO-PAYLOAD", # opt NO_PAYLOAD: snapshot write skipped; arg = its length
+    23: "PAYLOAD-FAIL", # gave up at block (arg >> 32), errno (low 32 bits)
 }
 
 # enum alioth_mark_tag, include/linux/alioth_probe.h
@@ -250,8 +251,10 @@ def main():
         print("         pull stopped at 20 MiB (use dd count=5136)")
     else:
         for seq, tag, t_ms, arg, ok in ladder[-12:]:
+            # HB-IN packs (jiffies << 8) | live-CPU mask: print the useful half
+            shown = f"j={arg >> 8} mask=0x{arg & 0xff:02x}" if tag == 20 else arg
             print(f"  seq={seq:<5} t={t_ms:>7}ms {BBL_TAGS.get(tag, '?'):<14} "
-                  f"arg={arg:<6} {'ok' if ok else 'TORN/checksum mismatch'}")
+                  f"arg={shown:<24} {'ok' if ok else 'TORN/checksum mismatch'}")
         seq, tag, t_ms, arg, ok = ladder[-1]
         name = BBL_TAGS.get(tag, "?")
         if not ok:

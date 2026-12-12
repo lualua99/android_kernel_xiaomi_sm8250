@@ -148,6 +148,9 @@ extern void alioth_tick(void);
 /* A payload write was skipped on purpose (ALIOTH_OPT_NO_PAYLOAD); arg = the
  * length it would have written. */
 #define ALIOTH_LADDER_NO_PAYLOAD	22
+/* A payload write gave up at block (arg >> 32) with errno (-arg & 0xffffffff),
+ * because the block layer stopped answering. */
+#define ALIOTH_LADDER_PAYLOAD_FAIL	23
 
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */

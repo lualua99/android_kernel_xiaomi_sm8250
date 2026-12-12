@@ -316,6 +316,11 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 	/* Clear first, then write: wipe at least ALIOTH_OOPS_CLEAR bytes so the
 	 * blocks past the log are zeroed and no stale vendor (4.19 Android)
 	 * content remains inside the readable window. */
+	if (alioth_opt(ALIOTH_OPT_NO_PAYLOAD)) {
+		alioth_ladder(0, ALIOTH_LADDER_NO_PAYLOAD, len);
+		return 0;
+	}
+
 	total = len;
 	/* Zero the rest of the readable window once, not 200 times: every block
 	 * past the payload is memset to zero below anyway, so re-clearing 1 MiB
@@ -341,9 +346,17 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 		if (n)
 			memcpy(bh->b_data, buf + off, n);
 		mark_buffer_dirty(bh);
-		if (alioth_sync_buffer_bounded(bh))
-			ret = -EIO;
+		ret = alioth_sync_buffer_bounded(bh);
 		brelse(bh);
+		if (ret) {
+			/* Once the block layer stops answering, walking the whole
+			 * payload at 3 s per block would keep this thread busy for
+			 * minutes and hide the very round that failed.  Give the
+			 * round up and say so on the ladder. */
+			alioth_ladder(0, ALIOTH_LADDER_PAYLOAD_FAIL,
+				      (u64)i << 32 | (u32)(-ret));
+			break;
+		}
 	}
 	if (!start)
 		alioth_payload_cleared = true;
@@ -375,8 +388,10 @@ static int alioth_write_block(struct block_device *bdev, loff_t start,
 	memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
 	memcpy(bh->b_data, buf, min_t(size_t, len, ALIOTH_BLOCK_SIZE));
 	mark_buffer_dirty(bh);
-	if (alioth_sync_buffer_bounded(bh))
-		ret = -EIO;
+	/* -EAGAIN means somebody else still holds the buffer (an earlier write
+	 * was abandoned); the caller retries another slot instead of dropping
+	 * the record, which used to make the ladder go silent without a trace. */
+	ret = alioth_sync_buffer_bounded(bh);
 	brelse(bh);
 
 	return ret;
@@ -434,13 +449,6 @@ static int alioth_write_oops(const char *buf, size_t len)
 	char by_oops_name[32] = "";
 	int ma, minor;
 
-	/* Payload off: the ladder and the heartbeats keep telling the story,
-	 * without the one write that never completes.  Recorded on the ladder so
-	 * a dump of this boot still says the knob was honoured. */
-	if (alioth_opt(ALIOTH_OPT_NO_PAYLOAD)) {
-		alioth_ladder(0, ALIOTH_LADDER_NO_PAYLOAD, len);
-		return 0;
-	}
 
 	/* Every round used to walk the partition table again.  Once vold and
 	 * `vdc checkpoint` start opening the other partitions (~3.8 s) that walk
@@ -1176,6 +1184,7 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 		alioth_ladder_buf[which % 4];
 	loff_t off;
 	u32 seq, sum;
+	unsigned int try;
 
 	if (!alioth_dump_bdev)
 		return;
@@ -1183,20 +1192,27 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 	    ALIOTH_LADDER_OFF + ALIOTH_LADDER_SLOTS * ALIOTH_BLOCK_SIZE)
 		return;
 
-	seq = ++alioth_ladder_seq;
-	memset(r, 0, ALIOTH_BLOCK_SIZE);
-	r->magic = ALIOTH_LADDER_MAGIC;
-	r->seq = seq;
-	r->tag = tag;
-	r->t_ms = div_u64(ktime_get_ns(), 1000000);
-	r->arg = arg;
-	sum = r->seq ^ r->tag ^ (u32)r->arg ^ (u32)(r->arg >> 32);
-	r->sum = ~sum;
+	for (try = 0; try < 4; try++) {
+		seq = ++alioth_ladder_seq;
+		memset(r, 0, ALIOTH_BLOCK_SIZE);
+		r->magic = ALIOTH_LADDER_MAGIC;
+		r->seq = seq;
+		r->tag = tag;
+		r->t_ms = div_u64(ktime_get_ns(), 1000000);
+		r->arg = arg;
+		sum = r->seq ^ r->tag ^ (u32)r->arg ^ (u32)(r->arg >> 32);
+		r->sum = ~sum;
 
-	off = ALIOTH_LADDER_OFF +
-		(loff_t)(seq & (ALIOTH_LADDER_SLOTS - 1)) * ALIOTH_BLOCK_SIZE;
-	alioth_write_block(alioth_dump_bdev, off, alioth_ladder_buf[which % 4],
-			   ALIOTH_BLOCK_SIZE);
+		off = ALIOTH_LADDER_OFF +
+			(loff_t)(seq & (ALIOTH_LADDER_SLOTS - 1)) *
+			ALIOTH_BLOCK_SIZE;
+		/* A slot whose write was abandoned keeps its buffer locked, so
+		 * try the next one rather than going silent. */
+		if (alioth_write_block(alioth_dump_bdev, off,
+				       alioth_ladder_buf[which % 4],
+				       ALIOTH_BLOCK_SIZE) != -EAGAIN)
+			break;
+	}
 }
 
 /* For callers outside this file (qseecom TA loads). */
@@ -4741,8 +4757,12 @@ static int alioth_hb_thread(void *unused)
 			last[cpu] = now;
 		}
 		n++;
-		alioth_ladder(3, ALIOTH_LADDER_HB_IN, mask);
-		pr_info("alioth: hb %u mask=%02x\n", n, mask);
+		/* jiffies in the high bits: if the tick stops while this thread
+		 * keeps busy-waiting on CNTVCT, the two clocks disagree and the
+		 * record says which one died. */
+		alioth_ladder(3, ALIOTH_LADDER_HB_IN,
+			      ((u64)jiffies << 8) | (mask & 0xff));
+		pr_info("alioth: hb %u j=%lu mask=%02x\n", n, jiffies, mask);
 		alioth_ladder(3, ALIOTH_LADDER_HB_OUT, n);
 	}
 
