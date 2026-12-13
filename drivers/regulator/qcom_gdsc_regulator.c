@@ -693,12 +693,44 @@ static int gdsc_get_resources(struct gdsc *sc, struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct regulator_config config = { };
+	struct resource *res;
 	void __iomem *base;
 	int i, ret;
 
-	base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(base))
-		return PTR_ERR(base);
+	/*
+	 * alioth 6.1: map the GDSCR without requesting the resource, exactly
+	 * like the vendor 4.19 driver (gdsc-regulator.c):
+	 *
+	 *   res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	 *   sc->gdscr = devm_ioremap(dev, res->start, resource_size(res));
+	 *
+	 * devm_platform_ioremap_resource() would request the resource, and
+	 * that collides with the clock driver that owns the same register
+	 * block: gpucc-sm8250 maps 0x3d90000+0x9000 through
+	 * qcom_cc_map() -> devm_platform_ioremap_resource(), and that range
+	 * contains the GPU GDSCs at 0x3d9106c (CX) and 0x3d9100c (GX).
+	 * The second requester then gets -EBUSY and the GDSC regulator
+	 * never registers:
+	 *
+	 *   qcom-gdsc-regulator 3d9106c.qcom,gdsc: can't request region
+	 *     for resource [mem 0x03d9106c-0x03d9106f]
+	 *   probe of 3d9106c.qcom,gdsc failed with error -16
+	 *
+	 * That killed the GPU outright: kgsl deferred on "supplier
+	 * 3d9100c.qcom,gdsc not ready", so /dev/kgsl-3d0 was never created.
+	 * The vendor tree never hit this because it did not request either.
+	 */
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (res == NULL) {
+		dev_err(dev, "Failed to get address resource\n");
+		return -EINVAL;
+	}
+
+	base = devm_ioremap(dev, res->start, resource_size(res));
+	if (base == NULL) {
+		dev_err(dev, "Failed to map address resource\n");
+		return -ENOMEM;
+	}
 
 	config.regmap = devm_regmap_init_mmio(dev, base, &gdsc_regmap_config);
 	if (IS_ERR(config.regmap))

@@ -228,39 +228,53 @@ static struct clk_branch gpu_cc_hlos1_vote_gpu_smmu_clk = {
 };
 
 /*
- * alioth 6.1: the vendor kgsl does not take this GDSC as a power domain -- it
- * used to keep it on through the "GDSC as a regulator" shim (vddcx), which
- * this tree does not have.  With the GDSC off, gmu_start() cannot enable
- * gpu_cc_cx_gmu_clk at all:
+ * alioth 6.1: the upstream gpucc driver owns two GDSCs here (gpu_cx_gdsc
+ * at GDSCR 0x106c and gpu_gx_gdsc at 0x100c) and exposes them as generic
+ * power domains.  The vendor 4.19 tree has no such thing: gpucc-kona.c
+ * registers clocks only, and the GPU power is owned by the "GDSC as a
+ * regulator" shim (drivers/clk/qcom/gdsc-regulator.c) through the DT nodes
+ * qcom,gdsc@3d9106c / qcom,gdsc@3d9100c, which kgsl reaches as vddcx/vdd.
  *
- *   gpu_cc_cx_gmu_clk status stuck at 'off'
- *   platform 3d6a000.qcom,gmu: fail to enable gpucc clk idx 0
- *   platform 3d6a000.qcom,gmu: GMU doesn't boot
- *   kgsl open ... ret=-110 (ETIMEDOUT)
+ * Having both is what broke the GPU:
  *
- * Keep CX powered the way the phone's firmware does (the CX rail is on for
- * every other subsystem anyway) so the GPU clocks become gateable again.
+ *   - The two drivers share the GDSCR registers.  gpucc maps
+ *     0x3d90000+0x9000 through qcom_cc_map() -> devm_platform_ioremap_resource(),
+ *     and the shim maps the same GDSCs through their own DT nodes.  The
+ *     second requester lost the resource race with -EBUSY:
+ *
+ *       qcom-gdsc-regulator 3d9106c.qcom,gdsc: can't request region
+ *         for resource [mem 0x03d9106c-0x03d9106f]
+ *       probe of 3d9106c.qcom,gdsc failed with error -16
+ *
+ *     so the shim never registered the GPU GDSCs and kgsl deferred forever:
+ *
+ *       platform 3d00000.qcom,kgsl-3d0: deferred probe pending:
+ *         platform: supplier 3d9100c.qcom,gdsc not ready
+ *
+ *     -> /dev/kgsl-3d0 was never created.
+ *
+ *   - Even with the resource conflict gone they would still fight over
+ *     SW_COLLAPSE (bit 0): gdsc_register() votes it via
+ *     gdsc_update_collapse_bit(), the shim's gdsc_enable() clears it.
+ *
+ *   - The upstream GX domain exists only so that the CPU can power the GX
+ *     *down* if the GMU crashes (gdsc_gx_do_nothing_enable() deliberately
+ *     does nothing on power *up*).  That is not how this SoC works: GX is
+ *     raised by the CM3 firmware over RSC/PDC, and the CPU must not touch
+ *     it.  Three attempts to raise GX from the CPU all hung the SoC
+ *     (a519fe1b3, the genpd route, and a raw GDSCR write, 1c1212f87).
+ *
+ * So drop the GDSCs from this driver and let the vendor shim be the single
+ * owner of the GPU power, like in 4.19.  The DT node loses its
+ * #power-domain-cells with them: no DT node in this tree consumes a gpucc
+ * power domain (there is no "power-domains = <&clock_gpucc ...>" anywhere).
  */
-static struct gdsc gpu_cx_gdsc = {
-	.gdscr = 0x106c,
-	.gds_hw_ctrl = 0x1540,
-	.pd = {
-		.name = "gpu_cx_gdsc",
-	},
-	.pwrsts = PWRSTS_OFF_ON,
-	.flags = VOTABLE | ALWAYS_ON,
-};
 
-static struct gdsc gpu_gx_gdsc = {
-	.gdscr = 0x100c,
-	.clamp_io_ctrl = 0x1508,
-	.pd = {
-		.name = "gpu_gx_gdsc",
-		.power_on = gdsc_gx_do_nothing_enable,
-	},
-	.pwrsts = PWRSTS_OFF_ON,
-	.flags = CLAMP_IO | AON_RESET | POLL_CFG_GDSCR,
-};
+/*
+ * The clock part of the driver is unchanged; only the GDSC list below is
+ * gone, so gpu_cc_sm8250_desc.gdscs stays NULL and common.c skips
+ * gdsc_register() entirely.
+ */
 
 static struct clk_regmap *gpu_cc_sm8250_clocks[] = {
 	[GPU_CC_AHB_CLK] = &gpu_cc_ahb_clk.clkr,
@@ -285,10 +299,11 @@ static const struct qcom_reset_map gpu_cc_sm8250_resets[] = {
 	[GPUCC_GPU_CC_XO_BCR] = { 0x1000 },
 };
 
-static struct gdsc *gpu_cc_sm8250_gdscs[] = {
-	[GPU_CX_GDSC] = &gpu_cx_gdsc,
-	[GPU_GX_GDSC] = &gpu_gx_gdsc,
-};
+/*
+ * alioth 6.1: no GDSCs here on purpose, see the comment above.  The GPU
+ * GDSCs belong to the vendor "GDSC as a regulator" shim, like in 4.19.
+ * A NULL list makes common.c skip gdsc_register() entirely.
+ */
 
 static const struct regmap_config gpu_cc_sm8250_regmap_config = {
 	.reg_bits = 32,
@@ -304,8 +319,12 @@ static const struct qcom_cc_desc gpu_cc_sm8250_desc = {
 	.num_clks = ARRAY_SIZE(gpu_cc_sm8250_clocks),
 	.resets = gpu_cc_sm8250_resets,
 	.num_resets = ARRAY_SIZE(gpu_cc_sm8250_resets),
-	.gdscs = gpu_cc_sm8250_gdscs,
-	.num_gdscs = ARRAY_SIZE(gpu_cc_sm8250_gdscs),
+	/*
+	 * alioth 6.1: no GDSCs, see the comment above.  The GPU power belongs
+	 * to the vendor "GDSC as a regulator" shim, like in 4.19.
+	 */
+	.gdscs = NULL,
+	.num_gdscs = 0,
 };
 
 static const struct of_device_id gpu_cc_sm8250_match_table[] = {

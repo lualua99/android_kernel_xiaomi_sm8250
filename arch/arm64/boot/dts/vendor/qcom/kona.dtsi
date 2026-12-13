@@ -2616,8 +2616,26 @@
 		 */
 		#clock-cells = <1>;
 		#reset-cells = <1>;
-		/* the GDSC power domains this driver registers live here */
-		#power-domain-cells = <1>;
+		/*
+		 * alioth 6.1: no #power-domain-cells here.  The upstream
+		 * gpucc-sm8250 driver registered two GDSCs (gpu_cx_gdsc,
+		 * gpu_gx_gdsc) as generic power domains, but the vendor 4.19
+		 * tree has no such thing: gpucc-kona.c registers clocks only and
+		 * the GPU power is owned by the "GDSC as a regulator" shim
+		 * through qcom,gdsc@3d9106c / qcom,gdsc@3d9100c, which kgsl
+		 * reaches as vddcx/vdd.
+		 *
+		 * Keeping both meant two drivers on the same GDSCR registers:
+		 * the resource conflict made the shim fail with -EBUSY, so the
+		 * GPU GDSCs never registered and kgsl deferred on
+		 * "supplier 3d9100c.qcom,gdsc not ready" -- /dev/kgsl-3d0 was
+		 * never created.  The upstream GDSCs are dropped from
+		 * gpucc-sm8250.c accordingly.
+		 *
+		 * No DT node consumes a gpucc power domain (there is no
+		 * "power-domains = <&clock_gpucc ...>" in this tree), so
+		 * dropping the cell declaration has no consumer either.
+		 */
 	};
 
 	clock_cpucc: qcom,cpucc {
