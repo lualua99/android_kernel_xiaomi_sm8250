@@ -5,6 +5,7 @@
  */
 
 /* soc/qcom/cmd-db.h needs types.h */
+#include <linux/alioth_probe.h>
 #include <linux/firmware.h>
 #include <linux/io.h>
 #include <linux/of.h>
@@ -376,6 +377,7 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
 #define DIAG_GPUCC_GMU_CMD_RCGR	0x24448	/* 0x3d91120 gmu_clk_src CMD_RCGR */
 #define DIAG_GPUCC_GMU_CFG_RCGR	0x24449	/* 0x3d91124 gmu_clk_src CFG_RCGR */
 #define DIAG_GPUCC_GMU_MND	0x2444A	/* 0x3d91128 gmu_clk_src M/N/D */
+#define DIAG_GPUCC_GMU_BCR	0x24447	/* 0x3d9111c GPUCC_GPU_CC_GMU_BCR */
 
 /*
  * a6xx_gmu_start() - Start GMU and wait until FW boot up.
@@ -404,6 +406,38 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 	/* Set the log wptr index */
 	gmu_core_regwrite(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_RESP,
 			gmu->log_wptr_retention);
+
+	/*
+	 * DIAG: what state does the CM3 arrive in?  A write of 0 to
+	 * CM3_SYSRESET is a no-op when the register already reads 0, so if
+	 * this reads 0 the release below resets nothing and a latched core
+	 * would never run.  Read CM3_CFG too: it is the "reset value" the
+	 * fw_start() path expects (0x4052) and a snapshot leaves NMI set.
+	 */
+	{
+		u32 pre_rst = 0, pre_cfg = 0;
+
+		gmu_core_regread(device, A6XX_GMU_CM3_SYSRESET, &pre_rst);
+		gmu_core_regread(device, A6XX_GMU_CM3_CFG, &pre_cfg);
+		dev_err(&gmu->pdev->dev,
+			"DIAG cm3 pre-release: sysrst=0x%08x cm3cfg=0x%08x opt=0x%04x\n",
+			pre_rst, pre_cfg, ALIOTH_OPT_BITS());
+	}
+
+	/* DIAG (opt bit14): deassert the GMU AHB reset before the release */
+	if (ALIOTH_OPT(ALIOTH_OPT_GMU_BCR_DEASSERT)) {
+		gmu_core_regwrite(device, DIAG_GPUCC_GMU_BCR, 0x0);
+		wmb();
+		dev_err(&gmu->pdev->dev, "DIAG cm3 bcr: GMU_BCR written 0\n");
+	}
+
+	/* DIAG (opt bit13): assert before releasing, like upstream does */
+	if (ALIOTH_OPT(ALIOTH_OPT_CM3_RESET_PULSE)) {
+		gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
+		wmb();
+		udelay(10);
+		dev_err(&gmu->pdev->dev, "DIAG cm3 reset: pulsed (1 -> 0)\n");
+	}
 
 	/* Bring GMU out of reset */
 	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 0);

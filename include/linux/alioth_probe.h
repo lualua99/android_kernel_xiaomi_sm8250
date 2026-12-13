@@ -69,7 +69,21 @@ struct task_struct;
  * ladder records right after it still land, so this bit is the A/B for "is the
  * instrument what kills the boot". */
 #define ALIOTH_OPT_NO_PAYLOAD		(1U << 12)
-#define ALIOTH_OPT_ALL		0x1fffU
+/* Pulse the CM3 reset (assert, 10 us, release) before releasing it for the
+ * boot, instead of only writing 0 into A6XX_GMU_CM3_SYSRESET.  A write of 0
+ * to a register that already reads 0 is a no-op, so if the CM3 is sitting
+ * latched (the CX GDSC is retain-regs and a PMIC reset does not power-cycle
+ * it) the single write never actually resets the core and it never runs.
+ * Upstream adheres to assert-then-release; the vendor 4.19 code only releases.
+ * A/B switch for "why does the CM3 never execute". */
+#define ALIOTH_OPT_CM3_RESET_PULSE	(1U << 13)
+/* Deassert the GPU_CC GMU AHB reset (GPUCC_GPU_CC_GMU_BCR, 0x3d9111c) before
+ * releasing the CM3.  Nothing in either tree asserts it, so this only matters
+ * if the boot chain left it asserted -- but if it is asserted, the core is
+ * held while the GMU CSR window keeps answering, which is exactly the shape
+ * md_g49_64f6cbb60a70_opt0450 shows.  A/B switch for the same question. */
+#define ALIOTH_OPT_GMU_BCR_DEASSERT	(1U << 14)
+#define ALIOTH_OPT_ALL		0x3fffU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through
