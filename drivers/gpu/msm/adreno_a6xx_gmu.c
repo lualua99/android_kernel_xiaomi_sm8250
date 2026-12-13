@@ -506,20 +506,30 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			0xE7FE6021,	/* str r1,[r4];     b .              */
 			0xBF00BF00,
 			0xBF00BF00,
-			0x10007020,	/* marker address (word 4)          */
+			0x10004020,	/* marker address (word 4)          */
 			0xDEADBEEF,	/* value (word 5)                   */
 		};
 		unsigned int i;
 
+		/*
+		 * A6XX_GMU_CM3_DTCM_START is the *base* of the DTCM aperture
+		 * (it decodes to 0x10004000, the first DTCM offset the firmware
+		 * itself uses), not the 0x10000000 end of it: writing at
+		 * DTCM_START + 0x1c00 lands in an unmapped hole and the AHB
+		 * write never completes, which is what hung this thread in
+		 * md_g49_5bfd937dc51e_opt8450 (pre-release printed, "stub
+		 * installed" never did, kernel otherwise alive to 21 s).
+		 * Keep every access inside the region the firmware declares:
+		 * 0x10004000 + 0xec0.
+		 */
 		for (i = 0; i < ARRAY_SIZE(dtcm_code); i++)
 			gmu_core_regwrite(device,
-				A6XX_GMU_CM3_DTCM_START + 0x1C00 + i,
-				dtcm_code[i]);
+				A6XX_GMU_CM3_DTCM_START + i, dtcm_code[i]);
 
 		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0,
 				0x10007f80);		/* SP */
 		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 1,
-				0x10007001);		/* PC -> DTCM, thumb */
+				0x10004001);		/* PC -> DTCM, thumb */
 
 		wmb();
 		dev_err(&gmu->pdev->dev,
@@ -679,7 +689,7 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 
 			dev_err(&gmu->pdev->dev,
 				"DIAG probe: reading dtcm marker\n");
-			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x1C08,
+			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 8,
 					&dtm);
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: dtcm_marker=0x%08x (0xdeadbeef = CM3 executed)\n",
