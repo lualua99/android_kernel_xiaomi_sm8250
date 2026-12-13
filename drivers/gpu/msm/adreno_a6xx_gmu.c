@@ -447,93 +447,47 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		dev_err(&gmu->pdev->dev, "DIAG cm3 bcr: GMU_BCR written 0\n");
 	}
 
-	/* DIAG (opt bit13): assert before releasing, like upstream does */
-	if (ALIOTH_OPT(ALIOTH_OPT_CM3_RESET_PULSE)) {
-		gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
-		wmb();
-		udelay(10);
-		dev_err(&gmu->pdev->dev, "DIAG cm3 reset: pulsed (1 -> 0)\n");
-	}
-
 	/*
-	 * DIAG (opt 0x8000): replace the firmware with a stub and see whether
-	 * the core executes at all.  Everything the platform controls (CX
-	 * power, the gmu clock, the reset, the TCM writes) stays exactly the
-	 * same; only the code the CM3 fetches changes.  The stub stores
-	 * 0xDEADBEEF into the GMU log and the HFI table (both DDR, host
-	 * readable) and into DTCM 0x10007ff0, then spins.
+	 * DIAG (opt 0x2000): the CM3 executes but nothing it writes reaches
+	 * DDR, and this tree never programs the GPU SMMU, so the stream table
+	 * is whatever the boot chain left.  Set the GMU's stream ids to
+	 * BYPASS so a physical address stays a physical address, print the
+	 * entries before and after, and (with opt 0x8000) let the stub's
+	 * store decide: log[0] == 0xdeadbeef means the DDR path is open.
 	 *
-	 *   0x10007f80  SP          (the firmware's own stack top)
-	 *   0x40        entry       | 1 = thumb
-	 *     ldr r4,[pc,#0x10]  -> 0x54 log address
-	 *     ldr r5,[pc,#0x14]  -> 0x58 hfi address
-	 *     ldr r6,[pc,#0x18]  -> 0x60 0xdeadbeef
-	 *     ldr r7,[pc,#0x14]  -> 0x5c DTCM marker address
-	 *     str r6,[r4] / str r6,[r5] / str r6,[r7]
-	 *     b .
-	 *
-	 * log[0] or hfi[0] becoming 0xdeadbeef proves the core ran and can
-	 * reach DDR; dtcm 0x10007ff0 becoming 0xdeadbeef proves it ran even if
-	 * DDR is not reachable; nothing changing anywhere means the core never
-	 * executes and no amount of firmware work will fix it.
+	 * Every access is behind its own marker print, because if the SMMU
+	 * block is unclocked (no driver in this tree ever enables its clocks)
+	 * the very first read may never come back.
 	 */
-	/*
-	 * DIAG (opt 0x8000): make the CM3 run a stub that lives entirely in
-	 * DTCM, so the answer does not depend on the GMU being able to reach
-	 * DDR at all.  The a650 firmware's own reset handler (disassembled from
-	 * /vendor/firmware/a650_gmu.bin) touches nothing but ITCM/DTCM, so a
-	 * DTCM-resident stub is a fair test of the core itself:
-	 *
-	 *   ITCM 0x0 : SP = 0x10007f80        (the firmware's own stack top)
-	 *   ITCM 0x4 : PC = 0x10007001        (thumb, into DTCM)
-	 *   DTCM 0x10007000:
-	 *     4c03  ldr r4,[pc,#12]   -> 0x10007010 marker address
-	 *     4904  ldr r1,[pc,#16]   -> 0x10007014 0xdeadbeef
-	 *     6021  str r1,[r4]
-	 *     e7fe  b .
-	 *   0x10007010: 0x10007020  0x10007014: 0xdeadbeef
-	 *
-	 * The timeout diagnostics then read DTCM 0x10007020.  0xdeadbeef there
-	 * means the CM3 executes, full stop: no DDR, no HFI queue, no firmware
-	 * involved.  It also leaves the core fetching from DTCM instead of
-	 * ITCM, which is the one thing that can tell us whether the ITCM AHB
-	 * reads that keep wedging are fetch contention or an unconditional
-	 * post-release property of the TCM port.
-	 */
-	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
-		static const u32 dtcm_code[] = {
-			0x49044C03,	/* ldr r4,[pc,#12]; ldr r1,[pc,#16] */
-			0xE7FE6021,	/* str r1,[r4];     b .              */
-			0xBF00BF00,
-			0xBF00BF00,
-			0x10004020,	/* marker address (word 4)          */
-			0xDEADBEEF,	/* value (word 5)                   */
-		};
-		unsigned int i;
+	if (ALIOTH_OPT(ALIOTH_OPT_GMU_SMMU_BYPASS)) {
+		void __iomem *smmu;
+		u32 sid;
 
-		/*
-		 * A6XX_GMU_CM3_DTCM_START is the *base* of the DTCM aperture
-		 * (it decodes to 0x10004000, the first DTCM offset the firmware
-		 * itself uses), not the 0x10000000 end of it: writing at
-		 * DTCM_START + 0x1c00 lands in an unmapped hole and the AHB
-		 * write never completes, which is what hung this thread in
-		 * md_g49_5bfd937dc51e_opt8450 (pre-release printed, "stub
-		 * installed" never did, kernel otherwise alive to 21 s).
-		 * Keep every access inside the region the firmware declares:
-		 * 0x10004000 + 0xec0.
-		 */
-		for (i = 0; i < ARRAY_SIZE(dtcm_code); i++)
-			gmu_core_regwrite(device,
-				A6XX_GMU_CM3_DTCM_START + i, dtcm_code[i]);
+		dev_err(&gmu->pdev->dev, "DIAG probe: smmu ioremap\n");
+		smmu = devm_ioremap(&gmu->pdev->dev, 0x3da0000, 0x10000);
+		if (!smmu) {
+			dev_err(&gmu->pdev->dev, "DIAG smmu: ioremap failed\n");
+		} else {
+			/* SMMU_GR0_S2CR(n) = 0x200 + 4n, TYPE in bits 19:16,
+			 * BYPASS = 1 << 16 (arm-smmu S2CR_TYPE_BYPASS) */
+			for (sid = 0; sid < 8; sid++) {
+				u32 before = readl_relaxed(smmu + 0x200 + 4 * sid);
 
-		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0,
-				0x10007f80);		/* SP */
-		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 1,
-				0x10004001);		/* PC -> DTCM, thumb */
+				dev_err(&gmu->pdev->dev,
+					"DIAG smmu: s2cr[%u]=0x%08x\n", sid, before);
+			}
+			for (sid = 4; sid <= 5; sid++) {
+				writel_relaxed(1 << 16, smmu + 0x200 + 4 * sid);
+				wmb();
+			}
+			for (sid = 4; sid <= 5; sid++) {
+				u32 after = readl_relaxed(smmu + 0x200 + 4 * sid);
 
-		wmb();
-		dev_err(&gmu->pdev->dev,
-			"DIAG cm3 stub: DTCM-resident stub installed\n");
+				dev_err(&gmu->pdev->dev,
+					"DIAG smmu: s2cr[%u] now 0x%08x (want 0x00010000)\n",
+					sid, after);
+			}
+		}
 	}
 
 	/* Bring GMU out of reset */

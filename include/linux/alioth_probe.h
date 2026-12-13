@@ -69,14 +69,14 @@ struct task_struct;
  * ladder records right after it still land, so this bit is the A/B for "is the
  * instrument what kills the boot". */
 #define ALIOTH_OPT_NO_PAYLOAD		(1U << 12)
-/* Pulse the CM3 reset (assert, 10 us, release) before releasing it for the
- * boot, instead of only writing 0 into A6XX_GMU_CM3_SYSRESET.  A write of 0
- * to a register that already reads 0 is a no-op, so if the CM3 is sitting
- * latched (the CX GDSC is retain-regs and a PMIC reset does not power-cycle
- * it) the single write never actually resets the core and it never runs.
- * Upstream adheres to assert-then-release; the vendor 4.19 code only releases.
- * A/B switch for "why does the CM3 never execute". */
-#define ALIOTH_OPT_CM3_RESET_PULSE	(1U << 13)
+/* Set the GPU SMMU's stream table entries for the GMU's stream ids to
+ * BYPASS before the CM3 is released.  The CM3 executes (proven by the TCM
+ * fetch contention signature in md_g49_024abb47fb8c_opt8450) but its DDR
+ * accesses never land, and the kernel never programs the GPU SMMU (kgsl is
+ * nommu here), so the stream table is whatever the boot chain left behind.
+ * With those entries bypassed, a physical address is a physical address and
+ * the stub's store Must land.  Replaces the falsified reset-pulse switch. */
+#define ALIOTH_OPT_GMU_SMMU_BYPASS	(1U << 13)
 /* Deassert the GPU_CC GMU AHB reset (GPUCC_GPU_CC_GMU_BCR, 0x3d9111c) before
  * releasing the CM3.  Nothing in either tree asserts it, so this only matters
  * if the boot chain left it asserted -- but if it is asserted, the core is
