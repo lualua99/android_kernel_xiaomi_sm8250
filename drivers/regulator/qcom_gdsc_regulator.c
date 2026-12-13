@@ -365,6 +365,17 @@ static int gdsc_enable(struct regulator_dev *rdev)
 		clk_disable_unprepare(sc->clocks[sc->root_clk_idx]);
 
 	sc->is_gdsc_enabled = true;
+
+	/*
+	 * DIAG: read the GDSCR back so a dump says what the GDSC actually
+	 * looks like after the enable.  Bit 31 is PWR_ON, bit 0 is
+	 * SW_COLLAPSE (clear means the HLOS vote is in).
+	 */
+	regmap_read(sc->regmap, REG_OFFSET, &regval);
+	dev_info(&rdev->dev,
+		"DIAG gdsc_enable %s: GDSCR=0x%08x pwr_on=%d collapse=%d parent=%p\n",
+		sc->rdesc.name, regval, !!(regval & PWR_ON_MASK),
+		!!(regval & SW_COLLAPSE_MASK), (void *)sc->parent_regulator);
 end:
 	if (ret && sc->parent_regulator)
 		regulator_set_voltage(sc->parent_regulator, 0, INT_MAX);
@@ -743,12 +754,55 @@ static int gdsc_get_resources(struct gdsc *sc, struct platform_device *pdev)
 		if (IS_ERR(sc->parent_regulator)) {
 			ret = PTR_ERR(sc->parent_regulator);
 			sc->parent_regulator = NULL;
+
+			/*
+			 * alioth 6.1: do NOT defer here.
+			 *
+			 * The vendor 4.19 driver (gdsc-regulator.c) did the
+			 * same devm_regulator_get() and, when the parent rail
+			 * was not there yet, the 4.19 regulator core returned
+			 * -ENODEV and handed back the dummy regulator: the GDSC
+			 * still probed, still registered, and gdsc_enable()
+			 * simply skipped the parent voltage change.
+			 *
+			 * 6.1 returns -EPROBE_DEFER instead, and deferring the
+			 * whole probe is fatal here.  The parent rail of the GPU
+			 * GDSCs sits on the RPMh ARC chain cx.lvl -> mx.lvl, and
+			 * that chain has a dependency cycle (of_dep_probe breaks
+			 * it, so one half of it lands much later):
+			 *
+			 *   0.250 s  cx.lvl probed            (pm8150_s3_level)
+			 *   0.332 s  gpu_cx_gdsc probe -> defer
+			 *   1.087 s  mx.lvl probed            (pm8150a_s3_level)
+			 *
+			 * late_initcall's deferred_probe_initcall() retries the
+			 * deferred devices at ~0.68 s, which is before mx.lvl
+			 * exists, and nothing triggers a retry after that.  So
+			 * gpu_cx_gdsc never probed, kgsl's "vddcx" stayed a dummy
+			 * regulator, and gmu_enable_gdsc() voted nothing: the GMU
+			 * never got a power domain and the CM3 firmware never
+			 * ran (CM3_FW_INIT_RESULT stayed 0).
+			 *
+			 * Deferred probing is also the wrong tool for a
+			 * regulator supply: the framework only re-probes a
+			 * deferred device when its supplier calls
+			 * device_add() again, and this supplier had already
+			 * been added.
+			 *
+			 * So: keep going with no parent, exactly like 4.19.
+			 * gdsc_enable()/gdsc_disable() only use the parent to
+			 * set the rail voltage, and for the GPU GDSCs that rail
+			 * is the PM8150 S3A level (the CPU/memory rail, see
+			 * VDD_CX_LEVEL: S3A_LEVEL in 4.19 kona-regulators.dtsi),
+			 * not something the GPU should be changing the voltage
+			 * of.
+			 */
 			if (ret == -EPROBE_DEFER)
-				dev_info_once(dev, "vdd_parent supply not ready, deferring (needs the vendor rpmh ARC rail driver)\n");
+				dev_info_once(dev, "vdd_parent supply not ready, continuing without it\n");
 			else
-				dev_err(dev, "Unable to get vdd_parent supply, ret=%d\n",
+				dev_warn(dev, "Unable to get vdd_parent supply, ret=%d, continuing without it\n",
 					ret);
-			return ret;
+			ret = 0;
 		}
 	}
 

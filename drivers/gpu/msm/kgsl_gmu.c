@@ -1545,10 +1545,31 @@ static int gmu_enable_gdsc(struct gmu_device *gmu)
 	if (IS_ERR_OR_NULL(gmu->cx_gdsc))
 		return 0;
 
+	/*
+	 * DIAG: is this a real regulator or the dummy one?  A dummy means
+	 * regulator_enable() is a no-op and the CX power domain is never
+	 * voted, which is exactly what kept the CM3 firmware from running
+	 * (md_g49_41c74fe9c69b_opt0450: gpu_cx_gdsc never probed because
+	 * its vdd_parent was not there yet, so kgsl's "vddcx" stayed a
+	 * dummy).
+	 *
+	 * The dummy regulator has no is_enabled op, so the core reports it
+	 * as enabled at all times; a real GDSC that has not been enabled
+	 * yet reads 0.  So the value before the enable tells the two apart.
+	 */
+	dev_info(&gmu->pdev->dev,
+		"DIAG gmu_enable_gdsc: cx=%p gx=%p enabled_before=%d\n",
+		(void *)gmu->cx_gdsc, (void *)gmu->gx_gdsc,
+		regulator_is_enabled(gmu->cx_gdsc));
+
 	ret = regulator_enable(gmu->cx_gdsc);
 	if (ret)
 		dev_err(&gmu->pdev->dev,
 			"Failed to enable GMU CX gdsc, error %d\n", ret);
+	else
+		dev_info(&gmu->pdev->dev,
+			"DIAG gmu_enable_gdsc: regulator_enable ok, enabled=%d\n",
+			regulator_is_enabled(gmu->cx_gdsc));
 
 	return ret;
 }
