@@ -677,13 +677,31 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 				"DIAG cm3 timeout: cx_gmu_cbcr=0x%08x\n", cgm);
 		}
 		/*
-		 * DIAG: the DTCM marker the stub writes, read before anything
-		 * else that touches TCM -- AHB reads of ITCM/DTCM after the
-		 * release are what wedged the whole block in the previous
-		 * round, and 0xdeadbeef here is the strongest possible
-		 * statement that the core executed (it does not depend on DDR
-		 * being reachable at all).
+		 * DIAG: ITCM first, then DTCM, each behind its own marker.
+		 * With the stub running out of DTCM the ITCM port is idle, so if
+		 * the ITCM read that wedged in every previous round now
+		 * completes, the wedge was instruction-fetch contention -- i.e.
+		 * proof that the CM3 was executing the real firmware too.  The
+		 * fence registers go last: they are GMU CSRs (always readable)
+		 * and they say whether host<->GMU TCM traffic is being held by
+		 * the AHB fence, which would explain the wedges on its own.
 		 */
+		{
+			u32 it0 = 0, it1 = 0, fen = 0, fst = 0;
+
+			dev_err(&gmu->pdev->dev, "DIAG probe: reading itcm\n");
+			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0, &it0);
+			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 1, &it1);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 timeout: itcm0=0x%08x itcm1=0x%08x\n",
+				it0, it1);
+
+			gmu_core_regread(device, A6XX_GMU_AO_AHB_FENCE_CTRL, &fen);
+			gmu_core_regread(device, A6XX_GMU_AHB_FENCE_STATUS, &fst);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 fence: ctrl=0x%08x status=0x%08x\n",
+				fen, fst);
+		}
 		{
 			u32 dtm = 0;
 
@@ -694,16 +712,6 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: dtcm_marker=0x%08x (0xdeadbeef = CM3 executed)\n",
 				dtm);
-		}
-		{
-			u32 it0 = 0, it1 = 0;
-
-			dev_err(&gmu->pdev->dev, "DIAG probe: reading itcm\n");
-			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0, &it0);
-			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 1, &it1);
-			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 timeout: itcm0=0x%08x itcm1=0x%08x\n",
-				it0, it1);
 		}
 		return -ETIMEDOUT;
 	}
