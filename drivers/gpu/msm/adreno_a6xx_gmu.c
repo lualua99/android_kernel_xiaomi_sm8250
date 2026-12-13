@@ -537,11 +537,38 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		dev_err(&gmu->pdev->dev,
 			"DIAG gmu_start TIMEOUT: initr=0x%08x pwr=0x%08x(gx_on=%d)\n",
 			initr, pwr, !(pwr & 0xC0));
+		/*
+		 * DIAG: read the buffers FIRST.  These are host-memory reads: no
+		 * GMU bus access, so nothing here can wedge.  The log was
+		 * poisoned with 0xbe just before the release, so any byte that
+		 * is not 0xbe proves the CM3 executed and wrote.
+		 *
+		 * Order matters: reading ITCM/DTCM through AHB *after* the
+		 * release hung this block in md_g49_d2d1.../opt2450 (the two
+		 * prints above are the last thing in that dump), so the memory
+		 * dump goes before any register read and every group below gets
+		 * its own marker print ahead of the reads it needs.
+		 */
+		{
+			u32 *lg = (u32 *)gmu->gmu_log->hostptr;
+			u32 *hq = (u32 *)gmu->hfi_mem->hostptr;
+
+			dev_err(&gmu->pdev->dev,
+				"DIAG gmu mem: log=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+				lg[0], lg[1], lg[2], lg[3],
+				lg[4], lg[5], lg[6], lg[7]);
+			dev_err(&gmu->pdev->dev,
+				"DIAG gmu mem: hfi=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+				hq[0], hq[1], hq[2], hq[3],
+				hq[4], hq[5], hq[6], hq[7]);
+		}
 		{
 			u32 busy = 0, cfg = 0, cxc = 0, gxc = 0, misc = 0;
 			u32 sysrst = 0, gen7 = 0, hfi = 0, cpmsg = 0;
-			u32 cgm = 0, it0 = 0, it1 = 0;
 
+			/* safe: all of these read fine at this point in
+			 * md_g49_64f6cbb60a70_opt0450
+			 */
 			gmu_core_regread(device, A6XX_GMU_CM3_FW_BUSY, &busy);
 			gmu_core_regread(device, A6XX_GMU_CM3_CFG, &cfg);
 			gmu_core_regread(device, A6XX_GPU_CC_CX_GDSCR, &cxc);
@@ -552,11 +579,6 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			gmu_core_regread(device, A6XX_GMU_HFI_QTBL_INFO, &hfi);
 			gmu_core_regread(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_MSG,
 					&cpmsg);
-			/* DIAG: did the CM3 clock change while it was idle? */
-			gmu_core_regread(device, DIAG_GPUCC_CX_GMU_CBCR, &cgm);
-			/* DIAG: the reset vector the CM3 would fetch */
-			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0, &it0);
-			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 1, &it1);
 
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: busy=0x%08x cfg=0x%08x gen7=0x%08x sysrst=0x%08x\n",
@@ -564,18 +586,25 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: cx_gdscr=0x%08x gx_gdscr=0x%08x gx_misc=0x%08x hfi=0x%08x cp_msg=0x%08x\n",
 				cxc, gxc, misc, hfi, cpmsg);
-			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 timeout: cx_gmu_cbcr=0x%08x itcm0=0x%08x itcm1=0x%08x\n",
-				cgm, it0, it1);
-			{
-				u32 *lg = (u32 *)gmu->gmu_log->hostptr;
-				u32 *hq = (u32 *)gmu->hfi_mem->hostptr;
+		}
+		{
+			u32 cgm = 0;
 
-				dev_err(&gmu->pdev->dev,
-					"DIAG gmu mem: log=%08x %08x %08x %08x hfi=%08x %08x %08x %08x\n",
-					lg[0], lg[1], lg[2], lg[3],
-					hq[0], hq[1], hq[2], hq[3]);
-			}
+			dev_err(&gmu->pdev->dev, "DIAG probe: reading cx_gmu_cbcr\n");
+			gmu_core_regread(device, DIAG_GPUCC_CX_GMU_CBCR, &cgm);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 timeout: cx_gmu_cbcr=0x%08x\n", cgm);
+		}
+		{
+			u32 it0 = 0, it1 = 0, dt0 = 0;
+
+			dev_err(&gmu->pdev->dev, "DIAG probe: reading itcm/dtcm\n");
+			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0, &it0);
+			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 1, &it1);
+			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0xFFF, &dt0);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 timeout: itcm0=0x%08x itcm1=0x%08x dtcm_fff=0x%08x\n",
+				it0, it1, dt0);
 		}
 		return -ETIMEDOUT;
 	}
