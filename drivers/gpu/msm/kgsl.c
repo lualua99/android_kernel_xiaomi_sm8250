@@ -15,6 +15,7 @@
 #include <linux/io.h>
 #include <linux/ion.h>
 #include <linux/mman.h>
+#include <linux/namei.h>
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/msm-bus.h>
@@ -1287,33 +1288,90 @@ err:
  * access to /dev/kgsl-3d0 (-EACCES, measured).  Calling open_device() directly
  * runs exactly the driver side of open(), which is what we want to probe.
  */
-#define ALIOTH_SELFSTART_TRIES 200
+#define ALIOTH_SELFSTART_TRIES 400
 #define ALIOTH_SELFSTART_STEP  50
 
-int alioth_kgsl_selfstart(struct kgsl_device *device)
+/*
+ * alioth 6.1: the GPU firmware lives on the vendor partition, and /vendor is
+ * mounted by init, i.e. by userspace.  So the self-start has to wait for it.
+ *
+ * md_g49_51df409d5186_opt0450 shows why that wait must NOT happen in the probe
+ * context.  The inline version (dbc2003e7) busy-waited 200 x 52 ms inside
+ * adreno_probe(), and that held the whole deferred-probe workqueue for 10.4 s.
+ * init's mounts need that queue to drain, so the vendor partition was mounted
+ * 10.4 s late:
+ *
+ *   opt 0440 (no self-start):  EXT4-fs (dm-6) mounted at  1.54 s
+ *   opt 0450 (self-start):     EXT4-fs (dm-6) mounted at 11.90 s
+ *
+ * and the self-start gave up at 11.70 s, 0.2 s before the firmware became
+ * readable.  All 200 attempts were "request_firmware(a650_sqe.fw) failed with
+ * error -2".  Waiting for the firmware from inside the probe blocked the very
+ * thing it was waiting for.
+ *
+ * So: run the attempts in a kthread that busy-waits (never sleeps -- on this
+ * port a sleeping thread is not woken again, see alioth_bootlog.c), and wait
+ * for /vendor/firmware to show up before the first attempt.  The kthread does
+ * not hold the probe queue, so init can mount the vendor partition as usual.
+ *
+ * kthreads do work on this port: in that same dump the heartbeat thread
+ * printed beats up to 40.9 s and the dump writer up to 40.2 s.
+ */
+/*
+ * alioth: is the GPU firmware readable yet?
+ *
+ * The GPU firmware (a650_sqe.fw, a650_gmu.bin) lives on the vendor partition,
+ * which init mounts.  So "is the firmware there" is the same question as "has
+ * /vendor been mounted", and kern_path() answers it without touching the
+ * firmware loader (and without the two error lines per request_firmware()
+ * call that a not-yet-mounted /vendor produces).
+ */
+static bool alioth_firmware_ready(void)
 {
+	static const char * const dirs[] = {
+		"/vendor/firmware",
+		"/vendor/firmware_mnt/image",
+		"/odm/firmware",
+	};
+	struct path path;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(dirs); i++) {
+		if (!kern_path(dirs[i], LOOKUP_DIRECTORY, &path)) {
+			path_put(&path);
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static int alioth_kgsl_selfstart_thread(void *arg)
+{
+	struct kgsl_device *device = arg;
+	unsigned long deadline = jiffies + msecs_to_jiffies(
+				ALIOTH_SELFSTART_TRIES * ALIOTH_SELFSTART_STEP);
 	int i, ret = -ENOENT;
 
-	/*
-	 * Inline, in the probe context, on purpose.  A kthread is at the mercy of
-	 * the scheduler exactly when this boot is at its flakiest (runs have been
-	 * seen to stop at 1.27 s, 1.36 s, 1.59 s, 1.75 s), and the probe context
-	 * is already the one place we know runs: it prints the lines below even
-	 * when the machine dies a few milliseconds later.  Holding the probe
-	 * workqueue for a few seconds also keeps the boot from racing ahead into
-	 * whatever wall would otherwise end it before the GPU gets a turn.
-	 *
-	 * The -ENOENT attempts are free: request_firmware() fails before any
-	 * hardware is touched, and /vendor (where a650_sqe.fw lives) is one of the
-	 * dm mounts that init does at ~1.35 s.
-	 */
 	for (i = 0; i < ALIOTH_SELFSTART_TRIES; i++) {
-		if (i) {
-			unsigned long end = jiffies + msecs_to_jiffies(ALIOTH_SELFSTART_STEP);
+		unsigned long end;
 
-			while (time_before(jiffies, end))
-				cpu_relax();
+		/*
+		 * Wait for the vendor partition, not for the clock: at 1.35 s
+		 * it is not mounted yet, and every attempt before that is a
+		 * wasted request_firmware() call with its own two error lines.
+		 */
+		while (!alioth_firmware_ready()) {
+			if (time_after(jiffies, deadline)) {
+				pr_info("alioth: kgsl self-start gave up, no firmware\n");
+				return -ENOENT;
+			}
+			cpu_relax();
 		}
+
+		end = jiffies + msecs_to_jiffies(ALIOTH_SELFSTART_STEP);
+		while (time_before(jiffies, end))
+			cpu_relax();
 
 		ret = kgsl_open_device(device);
 		pr_info("alioth: kgsl self-start try %d ret=%d\n", i, ret);
@@ -1328,6 +1386,21 @@ int alioth_kgsl_selfstart(struct kgsl_device *device)
 
 	kgsl_close_device(device);
 	pr_info("alioth: kgsl self-start closed\n");
+	return 0;
+}
+
+int alioth_kgsl_selfstart(struct kgsl_device *device)
+{
+	struct task_struct *task;
+
+	task = kthread_run(alioth_kgsl_selfstart_thread, device,
+			   "alioth-gpuopen");
+	if (IS_ERR(task)) {
+		pr_info("alioth: kgsl self-start thread failed %ld\n",
+			PTR_ERR(task));
+		return PTR_ERR(task);
+	}
+
 	return 0;
 }
 
