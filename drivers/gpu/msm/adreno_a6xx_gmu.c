@@ -365,6 +365,19 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
 }
 
 /*
+ * DIAG: GPUCC registers sit at 0x3d90000, inside the GPU register window, and
+ * gmu_core_regread() subtracts device->gmu_core.gmu2gpu_offset, so the byte
+ * offset / 4 from 0x3d00000 is what the probe has to pass.  A6XX_GPU_CC_CX_GDSCR
+ * is 0x2441B = 0x3d9106c, which is how these were derived.
+ */
+#define DIAG_GPUCC_AHB_CBCR	0x2441E	/* 0x3d91078 gpu_cc_ahb_clk */
+#define DIAG_GPUCC_CX_GMU_CBCR	0x24426	/* 0x3d91098 gpu_cc_cx_gmu_clk (CM3) */
+#define DIAG_GPUCC_CXO_CBCR	0x24427	/* 0x3d9109c gpu_cc_cxo_clk */
+#define DIAG_GPUCC_GMU_CMD_RCGR	0x24448	/* 0x3d91120 gmu_clk_src CMD_RCGR */
+#define DIAG_GPUCC_GMU_CFG_RCGR	0x24449	/* 0x3d91124 gmu_clk_src CFG_RCGR */
+#define DIAG_GPUCC_GMU_MND	0x2444A	/* 0x3d91128 gmu_clk_src M/N/D */
+
+/*
  * a6xx_gmu_start() - Start GMU and wait until FW boot up.
  * @device: Pointer to KGSL device
  */
@@ -408,6 +421,7 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		u32 initr = 0, pwr = 0, busy = 0, cfg = 0, gen7 = 0;
 		u32 cxc = 0, gxc = 0, misc = 0, sysrst = 0, bootcfg = 0;
 		u32 hfi = 0, cpmsg = 0;
+		u32 ahb = 0, cgm = 0, cxo = 0, rcg = 0, cfgr = 0, mnd = 0;
 
 		gmu_core_regread(device, A6XX_GMU_CM3_FW_INIT_RESULT, &initr);
 		gmu_core_regread(device, A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, &pwr);
@@ -422,6 +436,34 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		gmu_core_regread(device, A6XX_GMU_HFI_QTBL_INFO, &hfi);
 		gmu_core_regread(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_MSG,
 				&cpmsg);
+
+		/*
+		 * DIAG: the CM3 core clock.  A Cortex-M3 with its reset
+		 * released but no clock fetches nothing at all, which is
+		 * exactly what initr=0/busy=0/gen7 untouched looks like.
+		 * The CBCR status bits say whether the branch really runs:
+		 * bit31 = branch off (halted), bit0 = software enable,
+		 * bits 11:8 wake / 7:4 sleep counters (the gpucc probe sets
+		 * them to 0xf each, so 0 means the write never happened).
+		 * The RCG fields say whether the source is running at all.
+		 */
+		gmu_core_regread(device, DIAG_GPUCC_AHB_CBCR, &ahb);
+		gmu_core_regread(device, DIAG_GPUCC_CX_GMU_CBCR, &cgm);
+		gmu_core_regread(device, DIAG_GPUCC_CXO_CBCR, &cxo);
+		gmu_core_regread(device, DIAG_GPUCC_GMU_CMD_RCGR, &rcg);
+		gmu_core_regread(device, DIAG_GPUCC_GMU_CFG_RCGR, &cfgr);
+		gmu_core_regread(device, DIAG_GPUCC_GMU_MND, &mnd);
+
+		dev_err(&gmu->pdev->dev,
+			"DIAG cm3 clk: ahb=0x%08x cx_gmu=0x%08x cxo=0x%08x\n",
+			ahb, cgm, cxo);
+		dev_err(&gmu->pdev->dev,
+			"DIAG cm3 clk: src_cmd=0x%08x src_cfg=0x%08x src_mnd=0x%08x\n",
+			rcg, cfgr, mnd);
+		dev_err(&gmu->pdev->dev,
+			"DIAG cm3 ver: core=0x%08x core_dev=0x%08x pwr=0x%08x pwr_dev=0x%08x hfi=0x%08x\n",
+			gmu->ver.core, gmu->ver.core_dev, gmu->ver.pwr,
+			gmu->ver.pwr_dev, gmu->ver.hfi);
 
 		dev_err(&gmu->pdev->dev,
 			"DIAG cm3: initr=0x%08x pwr=0x%08x(gx_on=%d) busy=0x%08x cfg=0x%08x gen7=0x%08x\n",
@@ -448,6 +490,7 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		{
 			u32 busy = 0, cfg = 0, cxc = 0, gxc = 0, misc = 0;
 			u32 sysrst = 0, gen7 = 0, hfi = 0, cpmsg = 0;
+			u32 cgm = 0, it0 = 0, it1 = 0;
 
 			gmu_core_regread(device, A6XX_GMU_CM3_FW_BUSY, &busy);
 			gmu_core_regread(device, A6XX_GMU_CM3_CFG, &cfg);
@@ -459,6 +502,11 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			gmu_core_regread(device, A6XX_GMU_HFI_QTBL_INFO, &hfi);
 			gmu_core_regread(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_MSG,
 					&cpmsg);
+			/* DIAG: did the CM3 clock change while it was idle? */
+			gmu_core_regread(device, DIAG_GPUCC_CX_GMU_CBCR, &cgm);
+			/* DIAG: the reset vector the CM3 would fetch */
+			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0, &it0);
+			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 1, &it1);
 
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: busy=0x%08x cfg=0x%08x gen7=0x%08x sysrst=0x%08x\n",
@@ -466,6 +514,9 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: cx_gdscr=0x%08x gx_gdscr=0x%08x gx_misc=0x%08x hfi=0x%08x cp_msg=0x%08x\n",
 				cxc, gxc, misc, hfi, cpmsg);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 timeout: cx_gmu_cbcr=0x%08x itcm0=0x%08x itcm1=0x%08x\n",
+				cgm, it0, it1);
 		}
 		return -ETIMEDOUT;
 	}
@@ -642,6 +693,31 @@ static int load_gmu_fw(struct kgsl_device *device)
 				tcm_addr += A6XX_GMU_CM3_DTCM_START;
 
 			gmu_core_blkwrite(device, tcm_addr, fw, blk->size);
+
+			/*
+			 * DIAG: did the TCM really take the firmware?  Read the
+			 * first words of the first ITCM block back and print
+			 * them next to what was written: a CM3 whose reset is
+			 * released on top of an empty TCM fetches 0x00000000
+			 * forever, and that looks exactly like "the firmware
+			 * never started" (initr=0, busy=0, no register moved).
+			 */
+			if (md->mem_type == GMU_ITCM &&
+				tcm_addr == A6XX_GMU_CM3_ITCM_START &&
+				blk->size >= 4 * sizeof(u32)) {
+				const u32 *wr = (const u32 *)fw;
+				u32 rd0 = 0, rd1 = 0, rd2 = 0, rd3 = 0;
+
+				gmu_core_regread(device, tcm_addr + 0, &rd0);
+				gmu_core_regread(device, tcm_addr + 1, &rd1);
+				gmu_core_regread(device, tcm_addr + 2, &rd2);
+				gmu_core_regread(device, tcm_addr + 3, &rd3);
+
+				dev_info(&gmu->pdev->dev,
+					"DIAG tcm: itcm@0x%x wrote=%08x %08x %08x %08x read=%08x %08x %08x %08x\n",
+					tcm_addr, wr[0], wr[1], wr[2], wr[3],
+					rd0, rd1, rd2, rd3);
+			}
 		} else {
 			uint32_t offset = blk->addr - (uint32_t)md->gmuaddr;
 
