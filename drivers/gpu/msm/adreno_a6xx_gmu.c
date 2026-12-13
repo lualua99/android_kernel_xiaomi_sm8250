@@ -422,6 +422,22 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		dev_err(&gmu->pdev->dev,
 			"DIAG cm3 pre-release: sysrst=0x%08x cm3cfg=0x%08x opt=0x%04x\n",
 			pre_rst, pre_cfg, ALIOTH_OPT_BITS());
+
+		/*
+		 * DIAG: poison the GMU log buffer.  "initr stayed 0" cannot
+		 * tell "the CM3 never executed" from "it executed and died
+		 * later", but a poison pattern can: any byte that is not 0xbe
+		 * after the boot proves the CM3 ran, and the log is the first
+		 * thing the firmware writes.
+		 */
+		if (gmu->gmu_log && gmu->gmu_log->hostptr) {
+			memset(gmu->gmu_log->hostptr, 0xbe, gmu->gmu_log->size);
+			/* make sure the firmware sees the pattern, not a stale
+			 * line: coherent memory, so this is just an ordering
+			 * fence for the write
+			 */
+			wmb();
+		}
 	}
 
 	/* DIAG (opt bit14): deassert the GMU AHB reset before the release */
@@ -551,6 +567,15 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: cx_gmu_cbcr=0x%08x itcm0=0x%08x itcm1=0x%08x\n",
 				cgm, it0, it1);
+			{
+				u32 *lg = (u32 *)gmu->gmu_log->hostptr;
+				u32 *hq = (u32 *)gmu->hfi_mem->hostptr;
+
+				dev_err(&gmu->pdev->dev,
+					"DIAG gmu mem: log=%08x %08x %08x %08x hfi=%08x %08x %08x %08x\n",
+					lg[0], lg[1], lg[2], lg[3],
+					hq[0], hq[1], hq[2], hq[3]);
+			}
 		}
 		return -ETIMEDOUT;
 	}
@@ -1273,8 +1298,21 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 	gmu_core_regwrite(device, A6XX_GMU_CM3_FW_INIT_RESULT, 0);
 	gmu_core_regwrite(device, A6XX_GMU_CM3_BOOT_CONFIG, gmu->load_mode);
 
+	/*
+	 * DIAG: the address the CM3 is actually told.  With no GMU IOMMU
+	 * gmu_mem_addr() hands over the physical address instead of the
+	 * 0x60000000 IOVA that nothing maps -- a CM3 whose HFI queue and log
+	 * live at an unreachable address takes a bus fault on its first DDR
+	 * access and dies without ever writing the init result.
+	 */
+	dev_err(&gmu->pdev->dev,
+		"DIAG gmu addr: hfi iova=0x%08llx phys=0x%pa prog=0x%08llx log iova=0x%08llx phys=0x%pa prog=0x%08llx\n",
+		gmu->hfi_mem->gmuaddr, &gmu->hfi_mem->physaddr,
+		gmu_mem_addr(gmu->hfi_mem), gmu->gmu_log->gmuaddr,
+		&gmu->gmu_log->physaddr, gmu_mem_addr(gmu->gmu_log));
+
 	gmu_core_regwrite(device, A6XX_GMU_HFI_QTBL_ADDR,
-			gmu->hfi_mem->gmuaddr);
+			(unsigned int) gmu_mem_addr(gmu->hfi_mem));
 	gmu_core_regwrite(device, A6XX_GMU_HFI_QTBL_INFO, 1);
 
 	gmu_core_regwrite(device, A6XX_GMU_AHB_FENCE_RANGE_0,
@@ -1303,7 +1341,7 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 	gmu_core_regwrite(device, A6XX_GMU_HFI_SFR_ADDR, chipid);
 
 	/* Log size is encoded in (number of 4K units - 1) */
-	gmu_log_info = (gmu->gmu_log->gmuaddr & 0xFFFFF000) |
+	gmu_log_info = (gmu_mem_addr(gmu->gmu_log) & 0xFFFFF000) |
 		((LOGMEM_SIZE/SZ_4K - 1) & 0xFF);
 	gmu_core_regwrite(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_MSG,
 			gmu_log_info);

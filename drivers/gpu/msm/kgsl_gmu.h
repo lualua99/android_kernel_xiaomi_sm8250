@@ -214,6 +214,7 @@ struct gmu_device {
 
 struct gmu_memdesc *gmu_get_memdesc(struct gmu_device *gmu,
 		unsigned int addr, unsigned int size);
+uint64_t gmu_mem_addr(const struct gmu_memdesc *md);
 unsigned int gmu_get_memtype_base(struct gmu_device *gmu,
 		enum gmu_mem_type type);
 

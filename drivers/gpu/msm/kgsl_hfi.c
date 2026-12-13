@@ -26,8 +26,13 @@
 #define HOST_QUEUE_START_ADDR(hfi_mem, i) \
 	((hfi_mem)->hostptr + HFI_QUEUE_OFFSET(i))
 
+/*
+ * alioth 6.1: same reason as gmu_mem_addr() -- without the GMU IOMMU the only
+ * address the firmware can use is the physical one, so every queue address put
+ * into an HFI message goes through the helper instead of the raw IOVA.
+ */
 #define GMU_QUEUE_START_ADDR(hfi_mem, i) \
-	((hfi_mem)->gmuaddr + HFI_QUEUE_OFFSET(i))
+	(gmu_mem_addr(hfi_mem) + HFI_QUEUE_OFFSET(i))
 
 #define MSG_HDR_GET_ID(hdr) ((hdr) & 0xFF)
 #define MSG_HDR_GET_SIZE(hdr) (((hdr) >> 8) & 0xFF)
@@ -364,7 +369,7 @@ static int hfi_send_gmu_init(struct gmu_device *gmu, uint32_t boot_state)
 	struct hfi_gmu_init_cmd cmd = {
 		.hdr = CMD_MSG_HDR(H2F_MSG_INIT, sizeof(cmd)),
 		.seg_id = 0,
-		.dbg_buffer_addr = (unsigned int) gmu->dump_mem->gmuaddr,
+		.dbg_buffer_addr = (unsigned int) gmu_mem_addr(gmu->dump_mem),
 		.dbg_buffer_size = (unsigned int) gmu->dump_mem->size,
 		.boot_state = boot_state,
 	};

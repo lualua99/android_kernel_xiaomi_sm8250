@@ -147,6 +147,15 @@ static int alloc_and_map(struct gmu_device *gmu, struct gmu_memdesc *md,
 
 	domain = gmu_ctx[md->ctx_idx].domain;
 
+	/*
+	 * alioth 6.1 / nommu: without the GMU IOMMU the GMU-visible address of
+	 * a buffer is its physical address (see gmu_mem_addr()), and the GMU
+	 * programs those into 32-bit registers, so the allocation has to stay
+	 * below 4 GiB or the address cannot be handed over at all.
+	 */
+	if (!domain)
+		dma_set_mask_and_coherent(&gmu->pdev->dev, DMA_BIT_MASK(32));
+
 	md->hostptr = dma_alloc_attrs(&gmu->pdev->dev, (size_t) md->size,
 		&md->physaddr, GFP_KERNEL, 0);
 
@@ -173,6 +182,31 @@ static int alloc_and_map(struct gmu_device *gmu, struct gmu_memdesc *md,
 	}
 
 	return ret;
+}
+
+/*
+ * gmu_mem_addr() - address the GMU must be told for a buffer
+ * @md: the memory descriptor
+ *
+ * With the GMU IOMMU the GMU-visible address is md->gmuaddr, an IOVA carved
+ * out of the per-context VMA.  Without it (this tree: no qsmmu-v500 driver, so
+ * kgsl runs nommu) nothing maps that IOVA -- 0x60006000 is not even RAM -- and
+ * every address handed to the CM3 (HFI queue, log) is unreachable.  In that
+ * case the only address the GMU can use is the physical one.
+ */
+uint64_t gmu_mem_addr(const struct gmu_memdesc *md)
+{
+	if (!md)
+		return 0;
+
+	/* TCM is addressed by its own numbers, never through the IOMMU */
+	if (md->mem_type == GMU_ITCM || md->mem_type == GMU_DTCM)
+		return md->gmuaddr;
+
+	if (!gmu_ctx[md->ctx_idx].domain)
+		return (uint64_t)md->physaddr;
+
+	return md->gmuaddr;
 }
 
 struct gmu_memdesc *gmu_get_memdesc(struct gmu_device *gmu,
