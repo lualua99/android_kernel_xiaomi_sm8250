@@ -83,7 +83,15 @@ struct task_struct;
  * held while the GMU CSR window keeps answering, which is exactly the shape
  * md_g49_64f6cbb60a70_opt0450 shows.  A/B switch for the same question. */
 #define ALIOTH_OPT_GMU_BCR_DEASSERT	(1U << 14)
-#define ALIOTH_OPT_ALL		0x3fffU
+/* Overwrite the CM3 ITCM with a 12-instruction stub before the release:
+ * store 0xDEADBEEF into the GMU log (DDR), the HFI queue (DDR) and DTCM, then
+ * loop.  Nothing about power, clock or firmware is involved any more -- either
+ * the core executes, or it does not.  This is the tie-breaker between "the
+ * platform never lets the CM3 run" and "the CM3 runs and dies inside the
+ * firmware" (the poisoned log only proves the latter's absence, not the
+ * former). */
+#define ALIOTH_OPT_CM3_STUB		(1U << 15)
+#define ALIOTH_OPT_ALL		0xffffU
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through

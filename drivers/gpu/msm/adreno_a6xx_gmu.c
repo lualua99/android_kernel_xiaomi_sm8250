@@ -455,6 +455,82 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		dev_err(&gmu->pdev->dev, "DIAG cm3 reset: pulsed (1 -> 0)\n");
 	}
 
+	/*
+	 * DIAG (opt 0x8000): replace the firmware with a stub and see whether
+	 * the core executes at all.  Everything the platform controls (CX
+	 * power, the gmu clock, the reset, the TCM writes) stays exactly the
+	 * same; only the code the CM3 fetches changes.  The stub stores
+	 * 0xDEADBEEF into the GMU log and the HFI table (both DDR, host
+	 * readable) and into DTCM 0x10007ff0, then spins.
+	 *
+	 *   0x10007f80  SP          (the firmware's own stack top)
+	 *   0x40        entry       | 1 = thumb
+	 *     ldr r4,[pc,#0x10]  -> 0x54 log address
+	 *     ldr r5,[pc,#0x14]  -> 0x58 hfi address
+	 *     ldr r6,[pc,#0x18]  -> 0x60 0xdeadbeef
+	 *     ldr r7,[pc,#0x14]  -> 0x5c DTCM marker address
+	 *     str r6,[r4] / str r6,[r5] / str r6,[r7]
+	 *     b .
+	 *
+	 * log[0] or hfi[0] becoming 0xdeadbeef proves the core ran and can
+	 * reach DDR; dtcm 0x10007ff0 becoming 0xdeadbeef proves it ran even if
+	 * DDR is not reachable; nothing changing anywhere means the core never
+	 * executes and no amount of firmware work will fix it.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
+		unsigned int i;
+		u32 log = (u32) gmu_mem_addr(gmu->gmu_log);
+		u32 hfi = (u32) gmu_mem_addr(gmu->hfi_mem);
+		/*
+		 * Halfwords, two per 32-bit register write, little endian:
+		 *
+		 *   0x40  4C04  ldr r4,[pc,#0x10]  -> 0x54 log address
+		 *   0x42  4D05  ldr r5,[pc,#0x14]  -> 0x58 hfi address
+		 *   0x44  4E06  ldr r6,[pc,#0x18]  -> 0x60 0xdeadbeef
+		 *   0x46  4F05  ldr r7,[pc,#0x14]  -> 0x5c DTCM marker address
+		 *   0x48  6026  str r6,[r4]
+		 *   0x4a  602e  str r6,[r5]
+		 *   0x4c  603e  str r6,[r7]
+		 *   0x4e  e7fe  b .
+		 *   0x50  bf00  nop        (pad to 0x54)
+		 *   0x52  bf00  nop
+		 *   0x54  log / 0x58 hfi / 0x5c 0x10007ff0 / 0x60 value
+		 *
+		 * LDR (literal) scales its imm8 by 4 and reads from Align(pc, 4),
+		 * which is 0x44 for both instructions at 0x40 and 0x42 and 0x48
+		 * for the ones at 0x44 and 0x46 -- that is where the offsets
+		 * come from.
+		 */
+		static const u32 stub_code[] = {
+			0x4D054C04,	/* ldr r4,[pc,#0x10]; ldr r5,[pc,#0x14] */
+			0x4F054E06,	/* ldr r6,[pc,#0x18]; ldr r7,[pc,#0x14] */
+			0x602E6026,	/* str r6,[r4];       str r6,[r5]       */
+			0xE7FE603E,	/* str r6,[r7];       b .               */
+			0xBF00BF00,	/* pad to 0x54                          */
+		};
+
+		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0,
+				0x10007f80);		/* SP */
+		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 1,
+				0x00000041);		/* entry 0x40 | thumb */
+
+		for (i = 0; i < ARRAY_SIZE(stub_code); i++)
+			gmu_core_regwrite(device,
+				A6XX_GMU_CM3_ITCM_START + 0x10 + i, stub_code[i]);
+
+		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0x15, log);
+		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0x16, hfi);
+		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0x17,
+				0x10007ff0);		/* DTCM marker */
+		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0x18,
+				0xdeadbeef);		/* value */
+
+		wmb();
+		dev_err(&gmu->pdev->dev,
+			"DIAG cm3 stub: installed, log=0x%08x hfi=0x%08x\n",
+			log, hfi);
+	}
+
 	/* Bring GMU out of reset */
 	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 0);
 	/* Make sure the request completes before continuing */
@@ -595,16 +671,34 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: cx_gmu_cbcr=0x%08x\n", cgm);
 		}
+		/*
+		 * DIAG: the DTCM marker the stub writes, read before anything
+		 * else that touches TCM -- AHB reads of ITCM/DTCM after the
+		 * release are what wedged the whole block in the previous
+		 * round, and 0xdeadbeef here is the strongest possible
+		 * statement that the core executed (it does not depend on DDR
+		 * being reachable at all).
+		 */
 		{
-			u32 it0 = 0, it1 = 0, dt0 = 0;
+			u32 dtm = 0;
 
-			dev_err(&gmu->pdev->dev, "DIAG probe: reading itcm/dtcm\n");
+			dev_err(&gmu->pdev->dev,
+				"DIAG probe: reading dtcm marker\n");
+			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x1FFC,
+					&dtm);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 timeout: dtcm_marker=0x%08x (0xdeadbeef = CM3 executed)\n",
+				dtm);
+		}
+		{
+			u32 it0 = 0, it1 = 0;
+
+			dev_err(&gmu->pdev->dev, "DIAG probe: reading itcm\n");
 			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0, &it0);
 			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 1, &it1);
-			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0xFFF, &dt0);
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 timeout: itcm0=0x%08x itcm1=0x%08x dtcm_fff=0x%08x\n",
-				it0, it1, dt0);
+				"DIAG cm3 timeout: itcm0=0x%08x itcm1=0x%08x\n",
+				it0, it1);
 		}
 		return -ETIMEDOUT;
 	}
