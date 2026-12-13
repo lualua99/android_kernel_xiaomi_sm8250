@@ -618,6 +618,7 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 	fwid = fwspec->ids[0];
 	sid = FIELD_GET(QSMMU_SMR_ID, fwid);
 	mask = FIELD_GET(QSMMU_SMR_MASK, fwid);
+	dev_info(dev, "DIAG attach: sid=0x%x mask=0x%x", sid, mask);
 
 	/*
 	 * First attach is also the first time the register block is touched, so
@@ -631,6 +632,7 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 		return ret;
 	}
 
+	dev_info(dev, "DIAG attach: picking a context bank\n");
 	cb = qsmmu_pick_cb(qs, sid, mask);
 	if (cb < 0) {
 		mutex_unlock(&qs->lock);
@@ -648,6 +650,7 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 		.iommu_dev	= qs->dev,
 	};
 
+	dev_info(dev, "DIAG attach: cb=%d, allocating page tables\n", cb);
 	ops = alloc_io_pgtable_ops(ARM_64_LPAE_S1, &d->pgtbl_cfg, d);
 	if (!ops) {
 		dev_err(dev, "failed to allocate LPAE page tables\n");
@@ -665,9 +668,13 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 	 * later per-ASID invalidation matches what the stream table expects. */
 	d->asid = cb + 1;
 
+	dev_info(dev, "DIAG attach: programming CB%d\n", cb);
 	qsmmu_cb_program(d, false);
+	dev_info(dev, "DIAG attach: CB%d programmed\n", cb);
 
+	dev_info(dev, "DIAG attach: routing SID 0x%x\n", sid);
 	ret = qsmmu_route_sid(qs, sid, mask, cb);
+	dev_info(dev, "DIAG attach: route returned %d\n", ret);
 	if (ret) {
 		dev_err(dev, "failed to route SID 0x%x to CB%d\n", sid, cb);
 		goto err_pgtbl;
@@ -915,12 +922,29 @@ static int qsmmu_hw_init(struct qsmmu_device *qs)
 		qs->num_clks = ret;
 	}
 
+	/*
+	 * DIAG: enable the clocks one at a time and name the one that fails.
+	 * clk_bulk_prepare_enable() stops at the first error and only reports
+	 * the errno -- md_g49_4e58a67e18be_opt0450 showed "-16, continuing"
+	 * with a "status stuck at 'off'" warning right before it, and the
+	 * attach wedged not long after, so which clock it is matters.
+	 */
 	if (qs->num_clks) {
-		ret = clk_bulk_prepare_enable(qs->num_clks, qs->clks);
-		if (ret) {
-			dev_warn(qs->dev,
-				 "failed to enable clocks: %d, continuing\n",
+		int i;
+		int failed = 0;
+
+		for (i = 0; i < qs->num_clks; i++) {
+			ret = clk_prepare_enable(qs->clks[i].clk);
+			dev_info(qs->dev, "DIAG clk[%d] %s: %d\n", i,
+				 qs->clks[i].id ? qs->clks[i].id : "?",
 				 ret);
+			if (ret)
+				failed++;
+		}
+		if (failed) {
+			dev_warn(qs->dev,
+				 "failed to enable clocks: %d of %d, continuing\n",
+				 failed, qs->num_clks);
 			clk_bulk_put_all(qs->num_clks, qs->clks);
 			qs->num_clks = 0;
 			qs->clks = NULL;
