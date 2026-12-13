@@ -4,6 +4,7 @@
  */
 
 #include <dt-bindings/regulator/qcom,rpmh-regulator-levels.h>
+#include <linux/alioth_probe.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/io.h>
@@ -420,6 +421,52 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 	 * instead of failing the whole kgsl probe: the character device then
 	 * still comes up and the log says exactly which side is missing.
 	 */
+	/*
+	 * alioth 6.1: the GPU SMMU's TCU half (sCR0 and up: SMR, S2CR, the
+	 * context banks) is clocked by gcc_gpu_memnoc_gfx, a BRANCH_HALT_VOTED
+	 * gate that only an external vote can open, and this tree votes
+	 * nothing (no msm_bus/icc).  Measured in md_g49_bc752ff9cb90_opt0450:
+	 * the block answers at 0x00 (ID and sCR0 read back) and wedges at
+	 * 0x800, so writes beyond that are silently posted and dropped and the
+	 * qsmmuv500 attach can never finish.
+	 *
+	 * So do not ask the SMMU for a mapping at all.  sCR0 is in the half
+	 * that answers, and once unidentified streams neither fault nor
+	 * abort, the GMU's own AHB master reaches DDR at plain physical
+	 * addresses -- exactly what kgsl's nommu path hands it.
+	 *
+	 * Two polarity variants in one image: bit 13 clears sCR0 bit 5,
+	 * bit 14 sets it.  Everything else (GFRE/GFIE/GCFGFRE/GCFGFIE) is
+	 * cleared either way so no fault response is generated.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG0) ||
+			ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG1)) {
+		void __iomem *smmu;
+		u32 before, after;
+
+		smmu = devm_ioremap(&gmu->pdev->dev, 0x3da0000, 0x1000);
+		if (!smmu) {
+			dev_err(&gmu->pdev->dev, "DIAG smmu: ioremap failed\n");
+			return 0;
+		}
+
+		before = readl_relaxed(smmu);
+		after = before & ~(BIT(1) | BIT(2) | BIT(3) | BIT(4));
+		if (ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG1))
+			after |= BIT(5);
+		else
+			after &= ~BIT(5);
+		writel_relaxed(after, smmu);
+		wmb();
+
+		dev_err(&gmu->pdev->dev,
+			"DIAG smmu scr0: before=0x%08x wrote=0x%08x read=0x%08x\n",
+			before, after, readl_relaxed(smmu));
+		dev_err(&gmu->pdev->dev,
+			"DIAG smmu: GMU stays nommu, physical addresses\n");
+		return 0;
+	}
+
 	if (!KGSL_GMU_IOMMU_SUPPORTED) {
 		dev_info(&gmu->pdev->dev,
 			 "nommu for GMU (KGSL_GMU_IOMMU_SUPPORTED=0)\n");

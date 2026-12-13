@@ -69,20 +69,16 @@ struct task_struct;
  * ladder records right after it still land, so this bit is the A/B for "is the
  * instrument what kills the boot". */
 #define ALIOTH_OPT_NO_PAYLOAD		(1U << 12)
-/* Set the GPU SMMU's stream table entries for the GMU's stream ids to
- * BYPASS before the CM3 is released.  The CM3 executes (proven by the TCM
- * fetch contention signature in md_g49_024abb47fb8c_opt8450) but its DDR
- * accesses never land, and the kernel never programs the GPU SMMU (kgsl is
- * nommu here), so the stream table is whatever the boot chain left behind.
- * With those entries bypassed, a physical address is a physical address and
- * the stub's store Must land.  Replaces the falsified reset-pulse switch. */
-#define ALIOTH_OPT_GMU_SMMU_BYPASS	(1U << 13)
-/* Deassert the GPU_CC GMU AHB reset (GPUCC_GPU_CC_GMU_BCR, 0x3d9111c) before
- * releasing the CM3.  Nothing in either tree asserts it, so this only matters
- * if the boot chain left it asserted -- but if it is asserted, the core is
- * held while the GMU CSR window keeps answering, which is exactly the shape
- * md_g49_64f6cbb60a70_opt0450 shows.  A/B switch for the same question. */
-#define ALIOTH_OPT_GMU_BCR_DEASSERT	(1U << 14)
+/* Do not attach the GMU to the GPU SMMU at all; instead poke sCR0 so that a
+ * stream with no matching entry stops being "configured to abort" and the GMU
+ * can use plain physical addresses.  Two variants, because the polarity of
+ * sCR0.USFCFG is the one thing we are not sure of: bit 13 clears it, bit 14
+ * sets it.  kgsl stays nommu either way, which is what makes this cheap: the
+ * SMMU's TCU block (SMR/S2CR/CB at 0x800+) is clocked by
+ * gcc_gpu_memnoc_gfx, a BRANCH_HALT_VOTED gate that nothing in this tree
+ * votes, so any access there hangs and every write there is dropped. */
+#define ALIOTH_OPT_SMMU_USFCFG0		(1U << 13)
+#define ALIOTH_OPT_SMMU_USFCFG1		(1U << 14)
 /* Overwrite the CM3 ITCM with a 12-instruction stub before the release:
  * store 0xDEADBEEF into the GMU log (DDR), the HFI queue (DDR) and DTCM, then
  * loop.  Nothing about power, clock or firmware is involved any more -- either

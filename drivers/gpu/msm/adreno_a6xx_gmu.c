@@ -377,7 +377,6 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
 #define DIAG_GPUCC_GMU_CMD_RCGR	0x24448	/* 0x3d91120 gmu_clk_src CMD_RCGR */
 #define DIAG_GPUCC_GMU_CFG_RCGR	0x24449	/* 0x3d91124 gmu_clk_src CFG_RCGR */
 #define DIAG_GPUCC_GMU_MND	0x2444A	/* 0x3d91128 gmu_clk_src M/N/D */
-#define DIAG_GPUCC_GMU_BCR	0x24447	/* 0x3d9111c GPUCC_GPU_CC_GMU_BCR */
 
 /*
  * a6xx_gmu_start() - Start GMU and wait until FW boot up.
@@ -437,56 +436,6 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			 * fence for the write
 			 */
 			wmb();
-		}
-	}
-
-	/* DIAG (opt bit14): deassert the GMU AHB reset before the release */
-	if (ALIOTH_OPT(ALIOTH_OPT_GMU_BCR_DEASSERT)) {
-		gmu_core_regwrite(device, DIAG_GPUCC_GMU_BCR, 0x0);
-		wmb();
-		dev_err(&gmu->pdev->dev, "DIAG cm3 bcr: GMU_BCR written 0\n");
-	}
-
-	/*
-	 * DIAG (opt 0x2000): the CM3 executes but nothing it writes reaches
-	 * DDR, and this tree never programs the GPU SMMU, so the stream table
-	 * is whatever the boot chain left.  Set the GMU's stream ids to
-	 * BYPASS so a physical address stays a physical address, print the
-	 * entries before and after, and (with opt 0x8000) let the stub's
-	 * store decide: log[0] == 0xdeadbeef means the DDR path is open.
-	 *
-	 * Every access is behind its own marker print, because if the SMMU
-	 * block is unclocked (no driver in this tree ever enables its clocks)
-	 * the very first read may never come back.
-	 */
-	if (ALIOTH_OPT(ALIOTH_OPT_GMU_SMMU_BYPASS)) {
-		void __iomem *smmu;
-		u32 sid;
-
-		dev_err(&gmu->pdev->dev, "DIAG probe: smmu ioremap\n");
-		smmu = devm_ioremap(&gmu->pdev->dev, 0x3da0000, 0x10000);
-		if (!smmu) {
-			dev_err(&gmu->pdev->dev, "DIAG smmu: ioremap failed\n");
-		} else {
-			/* SMMU_GR0_S2CR(n) = 0x200 + 4n, TYPE in bits 19:16,
-			 * BYPASS = 1 << 16 (arm-smmu S2CR_TYPE_BYPASS) */
-			for (sid = 0; sid < 8; sid++) {
-				u32 before = readl_relaxed(smmu + 0x200 + 4 * sid);
-
-				dev_err(&gmu->pdev->dev,
-					"DIAG smmu: s2cr[%u]=0x%08x\n", sid, before);
-			}
-			for (sid = 4; sid <= 5; sid++) {
-				writel_relaxed(1 << 16, smmu + 0x200 + 4 * sid);
-				wmb();
-			}
-			for (sid = 4; sid <= 5; sid++) {
-				u32 after = readl_relaxed(smmu + 0x200 + 4 * sid);
-
-				dev_err(&gmu->pdev->dev,
-					"DIAG smmu: s2cr[%u] now 0x%08x (want 0x00010000)\n",
-					sid, after);
-			}
 		}
 	}
 
