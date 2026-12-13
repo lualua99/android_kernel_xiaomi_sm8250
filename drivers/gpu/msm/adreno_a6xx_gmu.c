@@ -397,14 +397,41 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 	/* Make sure the request completes before continuing */
 	wmb();
 
-	/* DIAG: state right after CM3 reset release (before the poll) */
+	/*
+	 * DIAG: dump every register that could keep the CM3 from running.
+	 * The CM3 is a Cortex-M3 inside the GMU: it boots from TCM, so it
+	 * needs the CX domain (powered), its own TCM loaded, the PDC/RSC
+	 * sequencer configured, and a clock.  Nothing in the driver told
+	 * us which of those is missing, so read them all.
+	 */
 	{
-		u32 initr = 0, pwr = 0;
+		u32 initr = 0, pwr = 0, busy = 0, cfg = 0, gen7 = 0;
+		u32 cxc = 0, gxc = 0, misc = 0, sysrst = 0, bootcfg = 0;
+		u32 hfi = 0, cpmsg = 0;
+
 		gmu_core_regread(device, A6XX_GMU_CM3_FW_INIT_RESULT, &initr);
 		gmu_core_regread(device, A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, &pwr);
+		gmu_core_regread(device, A6XX_GMU_CM3_FW_BUSY, &busy);
+		gmu_core_regread(device, A6XX_GMU_CM3_CFG, &cfg);
+		gmu_core_regread(device, A6XX_GMU_GENERAL_7, &gen7);
+		gmu_core_regread(device, A6XX_GPU_CC_CX_GDSCR, &cxc);
+		gmu_core_regread(device, A6XX_GPU_CC_GX_GDSCR, &gxc);
+		gmu_core_regread(device, A6XX_GPU_CC_GX_DOMAIN_MISC, &misc);
+		gmu_core_regread(device, A6XX_GMU_CM3_SYSRESET, &sysrst);
+		gmu_core_regread(device, A6XX_GMU_CM3_BOOT_CONFIG, &bootcfg);
+		gmu_core_regread(device, A6XX_GMU_HFI_QTBL_INFO, &hfi);
+		gmu_core_regread(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_MSG,
+				&cpmsg);
+
 		dev_err(&gmu->pdev->dev,
-			"DIAG gmu_start pre-poll: initr=0x%08x pwr=0x%08x(gx_on=%d)\n",
-			initr, pwr, !(pwr & 0xC0));
+			"DIAG cm3: initr=0x%08x pwr=0x%08x(gx_on=%d) busy=0x%08x cfg=0x%08x gen7=0x%08x\n",
+			initr, pwr, !(pwr & 0xC0), busy, cfg, gen7);
+		dev_err(&gmu->pdev->dev,
+			"DIAG cm3: cx_gdscr=0x%08x gx_gdscr=0x%08x gx_misc=0x%08x sysrst=0x%08x bootcfg=0x%08x\n",
+			cxc, gxc, misc, sysrst, bootcfg);
+		dev_err(&gmu->pdev->dev,
+			"DIAG cm3: hfi_qtbl_info=0x%08x cp_msg=0x%08x\n",
+			hfi, cpmsg);
 	}
 
 	if (timed_poll_check(device,
@@ -418,6 +445,28 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		dev_err(&gmu->pdev->dev,
 			"DIAG gmu_start TIMEOUT: initr=0x%08x pwr=0x%08x(gx_on=%d)\n",
 			initr, pwr, !(pwr & 0xC0));
+		{
+			u32 busy = 0, cfg = 0, cxc = 0, gxc = 0, misc = 0;
+			u32 sysrst = 0, gen7 = 0, hfi = 0, cpmsg = 0;
+
+			gmu_core_regread(device, A6XX_GMU_CM3_FW_BUSY, &busy);
+			gmu_core_regread(device, A6XX_GMU_CM3_CFG, &cfg);
+			gmu_core_regread(device, A6XX_GPU_CC_CX_GDSCR, &cxc);
+			gmu_core_regread(device, A6XX_GPU_CC_GX_GDSCR, &gxc);
+			gmu_core_regread(device, A6XX_GPU_CC_GX_DOMAIN_MISC, &misc);
+			gmu_core_regread(device, A6XX_GMU_CM3_SYSRESET, &sysrst);
+			gmu_core_regread(device, A6XX_GMU_GENERAL_7, &gen7);
+			gmu_core_regread(device, A6XX_GMU_HFI_QTBL_INFO, &hfi);
+			gmu_core_regread(device, A6XX_GPU_GMU_CX_GMU_PWR_COL_CP_MSG,
+					&cpmsg);
+
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 timeout: busy=0x%08x cfg=0x%08x gen7=0x%08x sysrst=0x%08x\n",
+				busy, cfg, gen7, sysrst);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 timeout: cx_gdscr=0x%08x gx_gdscr=0x%08x gx_misc=0x%08x hfi=0x%08x cp_msg=0x%08x\n",
+				cxc, gxc, misc, hfi, cpmsg);
+		}
 		return -ETIMEDOUT;
 	}
 
