@@ -672,6 +672,30 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 	qsmmu_cb_program(d, false);
 	dev_info(dev, "DIAG attach: CB%d programmed\n", cb);
 
+	{
+		/*
+		 * DIAG: the block wedges when qsmmu_route_sid() reads SMR at
+		 * GR0 + 0x800, so walk the register map one word at a time
+		 * with a marker before each access.  A bus that never answers
+		 * only kills this thread, and every offset that answered
+		 * before the wedge stays in the ring.
+		 */
+		static const u16 probe[] = {
+			0x000, 0x004, 0x008, 0x00c, 0x010, 0x014, 0x018, 0x01c,
+			0x020, 0x024, 0x028, 0x060, 0x064, 0x068, 0x06c, 0x070,
+			0x074, 0x078, 0x07c, 0x7f8, 0x7fc,
+			0x800, 0x804, 0x808, 0x80c,
+			0xbf8, 0xbfc, 0xc00, 0xc04, 0xc08,
+			0x1000, 0x1800, 0x2000, 0x8000,
+		};
+		unsigned int k;
+
+		for (k = 0; k < ARRAY_SIZE(probe); k++) {
+			dev_info(dev, "DIAG smmu scan: read 0x%03x\n", probe[k]);
+			dev_info(dev, "DIAG smmu scan: 0x%03x = 0x%08x\n",
+				 probe[k], qsmmu_gr0_read(qs, probe[k]));
+		}
+	}
 	dev_info(dev, "DIAG attach: routing SID 0x%x\n", sid);
 	ret = qsmmu_route_sid(qs, sid, mask, cb);
 	dev_info(dev, "DIAG attach: route returned %d\n", ret);
@@ -942,12 +966,16 @@ static int qsmmu_hw_init(struct qsmmu_device *qs)
 				failed++;
 		}
 		if (failed) {
+			/*
+			 * Keep the handles: clk_put() on an enabled clock is
+			 * wrong, and gcc_gpu_memnoc_gfx is BRANCH_HALT_VOTED
+			 * in this tree (vendor 4.19 uses BRANCH_VOTED and
+			 * never polls), so a -EBUSY here means "the gate did
+			 * not acknowledge", not "the clock is off".
+			 */
 			dev_warn(qs->dev,
 				 "failed to enable clocks: %d of %d, continuing\n",
 				 failed, qs->num_clks);
-			clk_bulk_put_all(qs->num_clks, qs->clks);
-			qs->num_clks = 0;
-			qs->clks = NULL;
 		}
 	}
 
