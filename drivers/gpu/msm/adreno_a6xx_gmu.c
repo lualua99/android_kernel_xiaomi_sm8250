@@ -6,6 +6,7 @@
 
 /* soc/qcom/cmd-db.h needs types.h */
 #include <linux/alioth_probe.h>
+#include <linux/clk.h>
 #include <linux/firmware.h>
 #include <linux/io.h>
 #include <linux/of.h>
@@ -1390,6 +1391,93 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 
 	/* Populate the GMU version info before GMU boots */
 	load_gmu_version_info(device);
+
+	/*
+	 * DIAG: the rates behind the CBCR bits.  A branch that reads
+	 * "enabled" but is fed by a 0 Hz source looks exactly like a core
+	 * that never executes (initr=0, busy=0, nothing moved), and the CBCR
+	 * status bits cannot tell those two apart.  Names are the DT order of
+	 * the gmu node; the parent rate matters because gpu_cc_gmu_clk_src
+	 * sits on the gpucc RCG whose SRC_SEL comes from assigned-clocks.
+	 */
+	{
+		static const char * const gmu_clk_names[] = {
+			"gmu_clk", "cxo_clk", "axi_clk", "memnoc_clk",
+			"gpu_cc_ahb",
+		};
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(gmu_clk_names) && i < MAX_GMU_CLKS;
+				i++) {
+			struct clk *c = gmu->clks[i];
+			struct clk *p;
+
+			if (IS_ERR_OR_NULL(c))
+				continue;
+			p = clk_get_parent(c);
+			dev_err(&gmu->pdev->dev,
+				"DIAG clk rate: %s=%lu parent=%ld\n",
+				gmu_clk_names[i], clk_get_rate(c),
+				IS_ERR_OR_NULL(p) ? -1L : (long)clk_get_rate(p));
+		}
+	}
+
+	/*
+	 * DIAG (opt bit15): run a stub on the CM3 that answers two things
+	 * with one round of memory, because the sCR0 bypass removed every bus
+	 * excuse (md_g49_ee538bc48544_opt2450/opt4450: sCR0 write lands and
+	 * reads back, TCM and the AHB fence read fine, machine alive to 23 s)
+	 * and the firmware still leaves initr=0 with the log untouched:
+	 *
+	 *   DTCM 0x10004020 == 0xdeadbeef -> the CM3 executes at all
+	 *   GMU log[0]      == 0xdeadbeef -> its DDR stores land (nommu path)
+	 *
+	 * The stub does both stores itself, so neither answer can be blamed
+	 * on the firmware's own logic (RSC/PDC, HFI handshake, GX power):
+	 *
+	 *   w0 4c05  ldr r4,[pc,#20]  -> w6  0x10004020 (DTCM marker)
+	 *   w1 4906  ldr r1,[pc,#24]  -> w8  0xdeadbeef
+	 *   w2 6021  str r1,[r4]      DTCM marker
+	 *   w3 4d05  ldr r5,[pc,#20]  -> w9  log physical address
+	 *   w4 6029  str r1,[r5]      GMU log[0] in DDR
+	 *   w5 e7fe  b .
+	 *
+	 * A6XX_GMU_CM3_DTCM_START is the base of the DTCM aperture and
+	 * decodes to 0x10004000; 27b5b80c2 proved the block only answers
+	 * inside the region the firmware declares, so every access stays
+	 * within 0x10004000..0x1000402c.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
+		u32 dtcm_code[] = {
+			0x4C05,		/* ldr r4,[pc,#20] -> 0x10004018 */
+			0x4906,		/* ldr r1,[pc,#24] -> 0x10004020 */
+			0x6021,		/* str r1,[r4]  DTCM marker     */
+			0x4D05,		/* ldr r5,[pc,#20] -> 0x10004024 */
+			0x6029,		/* str r1,[r5]  log[0] in DDR   */
+			0xE7FE,		/* b .                          */
+			0x10004020,	/* w6: marker address           */
+			0xBF00BF00,	/* w7: pad                      */
+			0xDEADBEEF,	/* w8: value                    */
+			0x00000000,	/* w9: log physaddr, filled in  */
+		};
+		u32 log_phys = (u32)gmu_mem_addr(gmu->gmu_log);
+		unsigned int i;
+
+		dtcm_code[9] = log_phys;
+		for (i = 0; i < ARRAY_SIZE(dtcm_code); i++)
+			gmu_core_regwrite(device,
+				A6XX_GMU_CM3_DTCM_START + i, dtcm_code[i]);
+
+		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0,
+				0x10007f80);		/* SP */
+		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 1,
+				0x10004001);		/* PC -> DTCM, thumb */
+
+		wmb();
+		dev_err(&gmu->pdev->dev,
+			"DIAG cm3 stub: DTCM stub installed, log store -> 0x%08x\n",
+			log_phys);
+	}
 
 	ret = a6xx_gmu_start(device);
 	if (ret)
