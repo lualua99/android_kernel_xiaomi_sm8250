@@ -119,19 +119,21 @@
 		qcom,bus-control;
 
 		/*
-		 * alioth 6.1: vddcx/vdd are dropped.  They were
-		 * <&gpu_cx_gdsc>/<&gpu_gx_gdsc>, i.e. the vendor "GDSC as a
-		 * regulator" shim that this tree does not have, and the phandle
-		 * target nodes exist with no driver behind them, so
-		 * regulator_dev_lookup() returns -EPROBE_DEFER and never
-		 * -ENODEV: the dummy-regulator fallback in _regulator_get() is
-		 * unreachable while the property is there.  Without the
-		 * properties of_get_regulator() returns NULL, the lookup fails
-		 * with -ENODEV and devm_regulator_get(dev, "vdd") hands back the
-		 * dummy regulator (have_full_constraints() is true because
-		 * of_have_populated_dt()), which is exactly the degraded power
-		 * vote we want.
+		 * alioth 6.1: vddcx/vdd restored (vendor 4.19 values).  The "GDSC
+		 * as a regulator" shim (CONFIG_REGULATOR_QCOM_GDSC) and the
+		 * vendor RPMh regulator (CONFIG_REGULATOR_RPMH, which provides
+		 * the VDD_CX_LEVEL / VDD_GFX_LEVEL parent rails of
+		 * gpu_cx_gdsc / gpu_gx_gdsc) are both in this tree now, so these
+		 * phandles resolve to real regulators instead of deferring
+		 * forever on -EPROBE_DEFER.
+		 *
+		 * gmu_regulators_probe() needs regulator-names to iterate, so the
+		 * GMU node below must carry them too -- otherwise gmu->cx_gdsc
+		 * and gmu->gx_gdsc stay NULL and gmu_enable_gdsc() is a no-op.
 		 */
+		regulator-names = "vddcx", "vdd";
+		vddcx-supply = <&gpu_cx_gdsc>;
+		vdd-supply = <&gpu_gx_gdsc>;
 
 		/* GPU OPP data */
 		operating-points-v2 = <&gpu_opp_table>;
@@ -378,18 +380,19 @@
 			<26 10036 0 100>;	/* CNOC on */
 
 		/*
-		 * alioth 6.1: no regulator-names here either.  gmu_regulators_probe()
-		 * returns the error straight out of devm_regulator_get(), and the
-		 * vddcx/vdd phandles point at the vendor GDSC nodes that have no
-		 * driver in this tree, so the GMU probe deferred on -517 forever.
-		 * Every consumer of gmu->cx_gdsc/gx_gdsc is NULL-safe
-		 * (IS_ERR_OR_NULL in gmu_enable_gdsc/gmu_disable_gdsc, "if (ptr)"
-		 * around devm_regulator_put, and the two regulator_set_mode() calls
-		 * are gated on ADRENO_QUIRK_CX_GDSC, which this DT does not set).
+		 * alioth 6.1: regulator-names restored (vendor 4.19 values).
+		 * gmu_regulators_probe() (drivers/gpu/msm/kgsl_gmu.c) iterates
+		 * regulator-names and takes "vddcx" into gmu->cx_gdsc and "vdd"
+		 * into gmu->gx_gdsc; with the GDSC shim and the vendor RPMh
+		 * regulator now in this tree both phandles resolve to real
+		 * regulators, so gmu_enable_gdsc() can finally vote CX.
 		 *
 		 * The gcc ids are the gcc-sm8250 ones for the same reason as in the
 		 * kgsl node above.
 		 */
+		regulator-names = "vddcx", "vdd";
+		vddcx-supply = <&gpu_cx_gdsc>;
+		vdd-supply = <&gpu_gx_gdsc>;
 		/*
 		 * alioth 6.1: the vendor sixth clock is gone.  4.19 has
 		 * <&clock_aop QDSS_CLK> as "apb_pclk", but clock_aop
