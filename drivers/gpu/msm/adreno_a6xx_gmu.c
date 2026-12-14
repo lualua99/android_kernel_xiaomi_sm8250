@@ -772,6 +772,30 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: dtcm_ddr_read=0x%08x (bebebebe = the core read DDR fine)\n",
 				dtm);
+			/*
+			 * DIAG gbif: a halted CX GBIF answers every access
+			 * with OKAY and no data -- reads come back zero, writes
+			 * vanish, and the GPU SMMU sees nothing (GFSR stays 0).
+			 * That is exactly what the CM3 reports, so read the halt
+			 * back.  The define is 0x3c45 (not 4-byte aligned), so
+			 * the clear in gmu_start may be landing nowhere: try the
+			 * aligned sibling 0x3c44 as well and read both after.
+			 */
+			{
+				unsigned int g0 = 0, g1 = 0, g2 = 0, g3 = 0;
+
+				dev_err(&gmu->pdev->dev, "DIAG gbif: probe begin\n");
+				kgsl_regread(device, 0x3c45, &g0);
+				dev_err(&gmu->pdev->dev, "DIAG gbif: HALT(0x3c45)=%08x\n", g0);
+				kgsl_regread(device, 0x3c46, &g1);
+				dev_err(&gmu->pdev->dev, "DIAG gbif: ACK(0x3c46)=%08x\n", g1);
+				kgsl_regread(device, 0x3c44, &g2);
+				dev_err(&gmu->pdev->dev, "DIAG gbif: HALT(0x3c44)=%08x\n", g2);
+				kgsl_regwrite(device, 0x3c44, 0);
+				kgsl_regread(device, 0x3c45, &g3);
+				dev_err(&gmu->pdev->dev, "DIAG gbif: after clear 0x3c44 HALT(0x3c45)=%08x\n", g3);
+				dev_err(&gmu->pdev->dev, "DIAG gbif: probe end\n");
+			}
 		}
 		return -ETIMEDOUT;
 	}
@@ -1620,36 +1644,38 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
 		u32 itcm_code[] = {
-			0x4D13,		/* ldr r5,[pc,#76] -> log physaddr   */
-			0x4E13,		/* ldr r6,[pc,#76] -> log IOVA       */
-			0x4B13,		/* ldr r3,[pc,#76] -> hfi physaddr   */
-			0x4C13,		/* ldr r4,[pc,#76] -> DTCM 0x10004100*/
-			0x4F13,		/* ldr r7,[pc,#76] -> ITCM 0x900     */
-			0x4913,		/* ldr r1,[pc,#76] -> 0xDEADBEE1     */
-			0x6029,		/* str r1,[r5]      log[0]  physical */
-			0x4912,		/* ldr r1,[pc,#72] -> 0xDEADBEE2     */
-			0x60B1,		/* str r1,[r6,#8]   log[2]  as IOVA  */
-			0x4911,		/* ldr r1,[pc,#68] -> 0xDEADBEE3     */
-			0x6019,		/* str r1,[r3]      hfi[0]  physical */
-			0x4910,		/* ldr r1,[pc,#64] -> 0xDEADBEE4     */
-			0x6121,		/* str r1,[r4,#0x10] DTCM control    */
-			0x490F,		/* ldr r1,[pc,#60] -> 0xB0000002     */
-			0x6039,		/* str r1,[r7]      ITCM marker      */
-			0x6869,		/* ldr r1,[r5,#4]   read log[1]      */
-			0x6421,		/* str r1,[r4,#0x40] DTCM = what we read */
-			0xBF30,		/* wfi                               */
-			0xBF30,		/* wfi                               */
-			0xE7FE,		/* b .                               */
-			0x00000000,	/* lit: log physaddr, filled in      */
-			0x00000000,	/* lit: log IOVA, filled in          */
-			0x00000000,	/* lit: hfi physaddr, filled in      */
-			0x10004100,	/* lit: DTCM base                    */
-			0x00000900,	/* lit: ITCM marker address          */
-			0xDEADBEE1,	/* lit: value written to log[0]      */
-			0xDEADBEE2,	/* lit: value written to log[2] iova */
-			0xDEADBEE3,	/* lit: value written to hfi[0]      */
-			0xDEADBEE4,	/* lit: value written to DTCM        */
-			0xB0000002,	/* lit: "the stub reached its end"   */
+			0x4D15,		/* ldr r5,[pc,#84] -> log physaddr    */
+			0x4E15,		/* ldr r6,[pc,#84] -> log IOVA        */
+			0x4B15,		/* ldr r3,[pc,#84] -> hfi physaddr    */
+			0x4C15,		/* ldr r4,[pc,#84] -> DTCM 0x10004100 */
+			0x4F15,		/* ldr r7,[pc,#84] -> ITCM 0x900      */
+			0x4915,		/* ldr r1,[pc,#84] -> 0xDEADBEE1      */
+			0x6029,		/* str r1,[r5]      log[0]  physical  */
+			0x4914,		/* ldr r1,[pc,#80] -> 0xDEADBEE2      */
+			0x60B1,		/* str r1,[r6,#8]   log[2]  as IOVA   */
+			0x4913,		/* ldr r1,[pc,#76] -> 0xDEADBEE3      */
+			0x6019,		/* str r1,[r3]      hfi[0]  physical  */
+			0x4912,		/* ldr r1,[pc,#72] -> 0xDEADBEE4      */
+			0x6121,		/* str r1,[r4,#0x10] DTCM control     */
+			0x4911,		/* ldr r1,[pc,#68] -> 0xB0000002      */
+			0x6039,		/* str r1,[r7]      ITCM marker       */
+			0x6869,		/* ldr r1,[r5,#4]   read log[1]       */
+			0x6421,		/* str r1,[r4,#0x40] DTCM = log[1]    */
+			0x6819,		/* ldr r1,[r3]      read hfi[0]       */
+			0x6621,		/* str r1,[r4,#0x60] DTCM = hfi[0]    */
+			0xBF30,		/* wfi                                */
+			0xBF30,		/* wfi                                */
+			0xE7FE,		/* b .                                */
+			0x00000000,	/* lit: log physaddr, filled in       */
+			0x00000000,	/* lit: log IOVA, filled in           */
+			0x00000000,	/* lit: hfi physaddr, filled in       */
+			0x10004100,	/* lit: DTCM base                     */
+			0x00000900,	/* lit: ITCM marker address           */
+			0xDEADBEE1,	/* lit: value for log[0]              */
+			0xDEADBEE2,	/* lit: value for log[2] via IOVA     */
+			0xDEADBEE3,	/* lit: value for hfi[0]              */
+			0xDEADBEE4,	/* lit: value for DTCM (control)      */
+			0xB0000002,	/* lit: "the stub reached its end"    */
 		};
 		u32 log_phys = (u32)gmu_mem_addr(gmu->gmu_log);
 		u32 log_iova = (u32)gmu->gmu_log->gmuaddr;
@@ -1657,9 +1683,9 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 		u32 rb0 = 0, rb1 = 0;
 		unsigned int i;
 
-		itcm_code[20] = log_phys;
-		itcm_code[21] = log_iova;
-		itcm_code[22] = hfi_phys;
+		itcm_code[22] = log_phys;
+		itcm_code[23] = log_iova;
+		itcm_code[24] = hfi_phys;
 		for (i = 0; i < ARRAY_SIZE(itcm_code); i++)
 			gmu_core_regwrite(device,
 				A6XX_GMU_CM3_ITCM_START + 0x40 + i, itcm_code[i]);
