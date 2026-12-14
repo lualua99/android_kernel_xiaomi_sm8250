@@ -380,6 +380,104 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
 #define DIAG_GPUCC_GMU_MND	0x2444A	/* 0x3d91128 gmu_clk_src M/N/D */
 
 /*
+ * DIAG: the two register blocks that decide whether a store issued by the CM3
+ * can reach DDR at all.
+ *
+ *  - GPU SMMU at 0x3da0000.  sCR0 says what an unmatched stream does:
+ *    USFCFG (bit 10) = 0 bypasses, 1 faults (see arm_smmu_device_reset()'s
+ *    disable_bypass handling).  sGFSR/sGFSYNR0..2 are the global fault
+ *    record: a set USF bit there says the SMMU *saw* the stream and threw it
+ *    away, which is a completely different failure from "the transaction
+ *    never left the GPU".  Everything at 0x800 and up (SMR/S2CR/CB) wedges
+ *    the AHB in this tree, so nothing here may touch it.
+ *
+ *  - GCC at 0x100000.  gcc_gpu_memnoc_gfx (0x7100c) and gcc_ddrss_gpu_axi
+ *    (0x71154) gate the GPU's DDR path and the GPU SMMU's translation half.
+ *    Bit 0 of a CBCR is the enable, bit 31 (BRANCH_CLK_OFF) the halt status;
+ *    a branch that reads "enabled" while bit 31 is still set never opened.
+ *
+ * Both blocks are read-only here apart from one deliberate repair: with
+ * ALIOTH_OPT_SMMU_USFCFG0 the bypass may be re-asserted right before the CM3
+ * is released, so the state that matters is the state printed next to the
+ * release, not the state left behind by the probe 500 ms earlier.
+ */
+#define ALIOTH_GPU_SMMU_BASE	0x3da0000
+#define ALIOTH_GPU_SMMU_LEN	0x1000
+#define ALIOTH_SMMU_SCR0	0x000
+#define ALIOTH_SMMU_SGFSR	0x048
+#define ALIOTH_SMMU_SGFSYNR0	0x050
+#define ALIOTH_SMMU_SGFSYNR1	0x054
+#define ALIOTH_SMMU_SGFSYNR2	0x058
+#define ALIOTH_SMMU_SCR0_CLIENTPD	BIT(0)
+#define ALIOTH_SMMU_SCR0_USFCFG		BIT(10)
+#define ALIOTH_SMMU_SGFSR_USF		BIT(1)
+
+#define ALIOTH_GCC_BASE		0x100000
+#define ALIOTH_GCC_LEN		0x200000
+#define ALIOTH_GCC_MEMNOC_GFX	0x7100c	/* gcc_gpu_memnoc_gfx_clk */
+#define ALIOTH_GCC_DDRSS_GPU_AXI	0x71154	/* gcc_ddrss_gpu_axi_clk */
+#define ALIOTH_GCC_GPU_PLL0_DIV	0x52000	/* gcc_gpu_gpll0_div_clk_src */
+#define ALIOTH_CBCR_CLK_OFF		BIT(31)
+
+static void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg)
+{
+	struct device *dev = &gmu->pdev->dev;
+	void __iomem *smmu, *gcc;
+	u32 cr0 = 0, cr0_out = 0, gfsr = 0, syn0 = 0, syn1 = 0, syn2 = 0;
+	u32 memnoc = 0, axi = 0, pll0div = 0;
+
+	smmu = ioremap(ALIOTH_GPU_SMMU_BASE, ALIOTH_GPU_SMMU_LEN);
+	if (!smmu) {
+		dev_err(dev, "DIAG bus: smmu ioremap failed\n");
+	} else {
+		cr0 = readl_relaxed(smmu + ALIOTH_SMMU_SCR0);
+		gfsr = readl_relaxed(smmu + ALIOTH_SMMU_SGFSR);
+		syn0 = readl_relaxed(smmu + ALIOTH_SMMU_SGFSYNR0);
+		syn1 = readl_relaxed(smmu + ALIOTH_SMMU_SGFSYNR1);
+		syn2 = readl_relaxed(smmu + ALIOTH_SMMU_SGFSYNR2);
+
+		cr0_out = cr0;
+		if (repair_usfcfg && ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG0) &&
+				(cr0 & ALIOTH_SMMU_SCR0_USFCFG)) {
+			writel_relaxed(cr0 & ~ALIOTH_SMMU_SCR0_USFCFG,
+					smmu + ALIOTH_SMMU_SCR0);
+			wmb();
+			cr0_out = readl_relaxed(smmu + ALIOTH_SMMU_SCR0);
+		}
+		iounmap(smmu);
+
+		dev_err(dev,
+			"DIAG bus: smmu scr0=0x%08x (usfcfg=%u clientpd=%u) after=0x%08x (usfcfg=%u) repaired=%u\n",
+			cr0, !!(cr0 & ALIOTH_SMMU_SCR0_USFCFG),
+			!!(cr0 & ALIOTH_SMMU_SCR0_CLIENTPD), cr0_out,
+			!!(cr0_out & ALIOTH_SMMU_SCR0_USFCFG),
+			!(cr0_out == cr0));
+		dev_err(dev,
+			"DIAG bus: smmu gfsr=0x%08x usf=%u syn=0x%08x/0x%08x/0x%08x\n",
+			gfsr, !!(gfsr & ALIOTH_SMMU_SGFSR_USF),
+			syn0, syn1, syn2);
+	}
+
+	gcc = ioremap(ALIOTH_GCC_BASE, ALIOTH_GCC_LEN);
+	if (!gcc) {
+		dev_err(dev, "DIAG bus: gcc ioremap failed\n");
+		return;
+	}
+	memnoc = readl_relaxed(gcc + ALIOTH_GCC_MEMNOC_GFX);
+	axi = readl_relaxed(gcc + ALIOTH_GCC_DDRSS_GPU_AXI);
+	pll0div = readl_relaxed(gcc + ALIOTH_GCC_GPU_PLL0_DIV);
+	iounmap(gcc);
+
+	dev_err(dev,
+		"DIAG bus: gcc memnoc_gfx=0x%08x (en=%u off=%u) ddrss_gpu_axi=0x%08x (en=%u off=%u)\n",
+		memnoc, !!(memnoc & BIT(0)), !!(memnoc & ALIOTH_CBCR_CLK_OFF),
+		axi, !!(axi & BIT(0)), !!(axi & ALIOTH_CBCR_CLK_OFF));
+	dev_err(dev, "DIAG bus: gcc gpu_gpll0_div=0x%08x (en=%u off=%u)\n",
+		pll0div, !!(pll0div & BIT(0)),
+		!!(pll0div & ALIOTH_CBCR_CLK_OFF));
+}
+
+/*
  * a6xx_gmu_start() - Start GMU and wait until FW boot up.
  * @device: Pointer to KGSL device
  */
@@ -422,6 +520,14 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		dev_err(&gmu->pdev->dev,
 			"DIAG cm3 pre-release: sysrst=0x%08x cm3cfg=0x%08x opt=0x%04x\n",
 			pre_rst, pre_cfg, ALIOTH_OPT_BITS());
+
+		/*
+		 * DIAG: the SMMU state that applies *at the release*, not the
+		 * one the probe left behind.  With opt bit 13 the function also
+		 * re-clears sCR0.USFCFG when something turned it back on, so
+		 * the CM3 is always released with unmatched streams bypassing.
+		 */
+		alioth_diag_bus_window(gmu, true);
 
 		/*
 		 * DIAG: poison the GMU log buffer.  "initr stayed 0" cannot
@@ -606,6 +712,13 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 				"DIAG cm3 fence: ctrl=0x%08x status=0x%08x\n",
 				fen, fst);
 		}
+		/*
+		 * DIAG: after the timeout, ask the SMMU itself whether it ate
+		 * the CM3's stores (sGFSR.USF) and whether its DDR/TCU gates are
+		 * actually open.  This has to come before the DTCM read, which
+		 * wedges the thread.
+		 */
+		alioth_diag_bus_window(gmu, false);
 		{
 			u32 dtm = 0;
 
