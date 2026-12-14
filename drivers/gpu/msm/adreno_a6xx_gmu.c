@@ -815,21 +815,31 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			dev_err(&gmu->pdev->dev,
 				"DIAG cm3 timeout: dtcm_ctrl=0x%08x (0xdeadbee4 = the core wrote DTCM)\n",
 				dtm);
-			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x50,
-					&dtm);
-			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 ddr: hfi[1] via PHYS = 0x%08x (00000036 = the host's marker in the CM3's view)\n",
-				dtm);
-			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x58,
-					&dtm);
-			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 map: log[0] read back = 0x%08x (expect the log physaddr = shift 0)\n",
-				dtm);
-			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x60,
-					&dtm);
-			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 map: log[1] read back = 0x%08x (expect log physaddr + 4)\n",
-				dtm);
+			{
+				static const char * const rlbl[6] = {
+					"read 0x00000000 (ITCM SP)",
+					"read 0x10004110 (DTCM)",
+					"read log[0] phys",
+					"read log[1] phys",
+					"read 0x80000000",
+					"read 0xE0000000",
+				};
+				unsigned int k;
+				u32 mrk = 0;
+
+				for (k = 0; k < 6; k++) {
+					gmu_core_regread(device,
+						A6XX_GMU_CM3_DTCM_START + 0x50 + k, &dtm);
+					dev_err(&gmu->pdev->dev,
+						"DIAG cm3 rd: %-24s -> 0x%08x\n",
+						rlbl[k], dtm);
+				}
+				gmu_core_regread(device,
+					A6XX_GMU_CM3_ITCM_START + 0x241, &mrk);
+				dev_err(&gmu->pdev->dev,
+					"DIAG cm3 rd: second marker=0x%08x (b0000003 = every safe read returned)\n",
+					mrk);
+			}
 			/*
 			 * DIAG gbif: a halted CX GBIF answers every access
 			 * with OKAY and no data -- reads come back zero, writes
@@ -1702,39 +1712,54 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
 		u32 itcm_code[] = {
-			0x4D10,		/* ldr r5,[pc,#64] -> log physaddr    */
-			0x4B10,		/* ldr r3,[pc,#64] -> hfi physaddr    */
-			0x4C10,		/* ldr r4,[pc,#64] -> DTCM 0x10004100 */
-			0x4F10,		/* ldr r7,[pc,#64] -> ITCM 0x900      */
-			0x4911,		/* ldr r1,[pc,#68] -> 0xB0000002      */
-			0x6039,		/* str r1,[r7]      ITCM marker       */
-			0x6859,		/* ldr r1,[r3,#4]   hfi[1] via phys   */
-			0x6421,		/* str r1,[r4,#0x40] DTCM = that      */
-			0x6829,		/* ldr r1,[r5]      log[0] via phys   */
-			0x6621,		/* str r1,[r4,#0x60] DTCM = that      */
-			0x6869,		/* ldr r1,[r5,#4]   log[1] via phys   */
-			0x6821,		/* str r1,[r4,#0x80] DTCM = that      */
-			0x4908,		/* ldr r1,[pc,#32] -> 0xDEADBEE4      */
+			0x491C,		/* ldr r1,[pc,#112] -> 0xB0000002     */
+			0x4F1C,		/* ldr r7,[pc,#112] -> ITCM 0x900     */
+			0x6039,		/* str r1,[r7]      "the core ran"    */
+			0x4C1B,		/* ldr r4,[pc,#108] -> DTCM base      */
+			0x491B,		/* ldr r1,[pc,#108] -> 0xDEADBEE4     */
 			0x6121,		/* str r1,[r4,#0x10] DTCM control     */
+			0x4D1A,		/* ldr r5,[pc,#104] -> DTCM results   */
+			0x4E1A,		/* ldr r6,[pc,#104] -> address 0      */
+			0x6832,		/* ldr r2,[r6]      read 0x00000000   */
+			0x602A,		/* str r2,[r5]      -> DTCM +0x40     */
+			0x4E18,		/* ldr r6,[pc,#96]  -> DTCM 0x10004110 */
+			0x6832,		/* ldr r2,[r6]      read DTCM control */
+			0x606A,		/* str r2,[r5,#4]   -> DTCM +0x44     */
+			0x4E16,		/* ldr r6,[pc,#88]  -> log physaddr   */
+			0x6832,		/* ldr r2,[r6]      read log[0]       */
+			0x60AA,		/* str r2,[r5,#8]   -> DTCM +0x48     */
+			0x6872,		/* ldr r2,[r6,#4]   read log[1]       */
+			0x60EA,		/* str r2,[r5,#12]  -> DTCM +0x4C     */
+			0x4912,		/* ldr r1,[pc,#72]  -> 0xB0000003     */
+			0x6079,		/* str r1,[r7,#4]   "safe reads done" */
+			0x4E11,		/* ldr r6,[pc,#68]  -> 0x80000000     */
+			0x6832,		/* ldr r2,[r6]      read it           */
+			0x612A,		/* str r2,[r5,#16]  -> DTCM +0x50     */
+			0x4E0F,		/* ldr r6,[pc,#60]  -> 0xE0000000     */
+			0x6832,		/* ldr r2,[r6]      read it           */
+			0x616A,		/* str r2,[r5,#20]  -> DTCM +0x54     */
 			0xBF30,		/* wfi                                */
 			0xBF30,		/* wfi                                */
 			0xE7FE,		/* b .                                */
-			0x00000000,	/* lit: log physaddr, filled in       */
-			0x00000000,	/* lit: hfi physaddr, filled in       */
-			0x10004100,	/* lit: DTCM base                     */
+			0xB0000002,	/* lit: "the core ran"                */
 			0x00000900,	/* lit: ITCM marker address           */
-			0xDEADBEE4,	/* lit: value for DTCM (control)      */
-			0xB0000002,	/* lit: "the stub reached its end"    */
+			0x10004100,	/* lit: DTCM base                     */
+			0xDEADBEE4,	/* lit: DTCM control value            */
+			0x10004140,	/* lit: where the results go          */
+			0x00000000,	/* lit: address 0 (the ITCM SP)       */
+			0x10004110,	/* lit: DTCM control word             */
+			0x00000000,	/* lit: log physaddr, filled in       */
+			0xB0000003,	/* lit: "safe reads done"             */
+			0x80000000,	/* lit: first DDR aperture guess      */
+			0xE0000000,	/* lit: second DDR aperture guess     */
 		};
 		u32 log_phys = (u32)gmu_mem_addr(gmu->gmu_log);
 		u32 log_iova = (u32)gmu->gmu_log->gmuaddr;
 		u32 hfi_phys = (u32)gmu_mem_addr(gmu->hfi_mem);
-		u32 hfi_iova = (u32)gmu->hfi_mem->gmuaddr;
 		u32 rb0 = 0, rb1 = 0;
 		unsigned int i;
 
-		itcm_code[17] = log_phys;
-		itcm_code[18] = hfi_phys;
+		itcm_code[36] = log_phys;
 		for (i = 0; i < ARRAY_SIZE(itcm_code); i++)
 			gmu_core_regwrite(device,
 				A6XX_GMU_CM3_ITCM_START + 0x40 + i, itcm_code[i]);
@@ -1749,8 +1774,8 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 
 		wmb();
 		dev_err(&gmu->pdev->dev,
-			"DIAG cm3 stub: ITCM stub installed at core 0x100 (readback %08x %08x), PC=0x00000101, log phys=0x%08x iova=0x%08x hfi phys=0x%08x iova=0x%08x\n",
-			rb0, rb1, log_phys, log_iova, hfi_phys, hfi_iova);
+			"DIAG cm3 stub: ITCM stub installed at core 0x100 (readback %08x %08x), PC=0x00000101, log phys=0x%08x iova=0x%08x hfi phys=0x%08x\n",
+			rb0, rb1, log_phys, log_iova, hfi_phys);
 	}
 
 	ret = a6xx_gmu_start(device);
