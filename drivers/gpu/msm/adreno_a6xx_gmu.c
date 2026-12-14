@@ -799,7 +799,17 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x50,
 					&dtm);
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 timeout: dtcm_ddr_read=0x%08x (bebebebe = the core read DDR fine)\n",
+				"DIAG cm3 ddr: hfi[1] via PHYS = 0x%08x (00000036 = DDR works)\n",
+				dtm);
+			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x58,
+					&dtm);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 ddr: hfi[1] via IOVA = 0x%08x (00000036 = translated, phys is wrong)\n",
+				dtm);
+			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x60,
+					&dtm);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 ddr: log[1] via PHYS = 0x%08x (bebebebe = DDR reads reach our buffer)\n",
 				dtm);
 			/*
 			 * DIAG gbif: a halted CX GBIF answers every access
@@ -1673,48 +1683,48 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
 		u32 itcm_code[] = {
-			0x4D15,		/* ldr r5,[pc,#84] -> log physaddr    */
-			0x4E15,		/* ldr r6,[pc,#84] -> log IOVA        */
-			0x4B15,		/* ldr r3,[pc,#84] -> hfi physaddr    */
-			0x4C15,		/* ldr r4,[pc,#84] -> DTCM 0x10004100 */
-			0x4F15,		/* ldr r7,[pc,#84] -> ITCM 0x900      */
-			0x4915,		/* ldr r1,[pc,#84] -> 0xDEADBEE1      */
-			0x6029,		/* str r1,[r5]      log[0]  physical  */
-			0x4914,		/* ldr r1,[pc,#80] -> 0xDEADBEE2      */
-			0x60B1,		/* str r1,[r6,#8]   log[2]  as IOVA   */
-			0x4913,		/* ldr r1,[pc,#76] -> 0xDEADBEE3      */
-			0x6019,		/* str r1,[r3]      hfi[0]  physical  */
-			0x4912,		/* ldr r1,[pc,#72] -> 0xDEADBEE4      */
-			0x6121,		/* str r1,[r4,#0x10] DTCM control     */
-			0x4911,		/* ldr r1,[pc,#68] -> 0xB0000002      */
+			0x4D14,		/* ldr r5,[pc,#80] -> log physaddr    */
+			0x4E14,		/* ldr r6,[pc,#80] -> log IOVA        */
+			0x4B14,		/* ldr r3,[pc,#80] -> hfi physaddr    */
+			0x4A14,		/* ldr r2,[pc,#80] -> hfi IOVA        */
+			0x4C14,		/* ldr r4,[pc,#80] -> DTCM 0x10004100 */
+			0x4F14,		/* ldr r7,[pc,#80] -> ITCM 0x900      */
+			0x4914,		/* ldr r1,[pc,#80] -> 0xDEADBEE1      */
+			0x6029,		/* str r1,[r5]      log[0] physical   */
+			0x4914,		/* ldr r1,[pc,#80] -> 0xB0000002      */
 			0x6039,		/* str r1,[r7]      ITCM marker       */
-			0x6869,		/* ldr r1,[r5,#4]   read log[1]       */
-			0x6421,		/* str r1,[r4,#0x40] DTCM = log[1]    */
-			0x6819,		/* ldr r1,[r3]      read hfi[0]       */
-			0x6621,		/* str r1,[r4,#0x60] DTCM = hfi[0]    */
+			0x6859,		/* ldr r1,[r3,#4]   hfi[1] via phys   */
+			0x6421,		/* str r1,[r4,#0x40] DTCM = that      */
+			0x6851,		/* ldr r1,[r2,#4]   hfi[1] via IOVA   */
+			0x6621,		/* str r1,[r4,#0x60] DTCM = that      */
+			0x6869,		/* ldr r1,[r5,#4]   log[1] via phys   */
+			0x6821,		/* str r1,[r4,#0x80] DTCM = that      */
+			0x490B,		/* ldr r1,[pc,#44] -> 0xDEADBEE4      */
+			0x6121,		/* str r1,[r4,#0x10] DTCM control     */
 			0xBF30,		/* wfi                                */
 			0xBF30,		/* wfi                                */
 			0xE7FE,		/* b .                                */
 			0x00000000,	/* lit: log physaddr, filled in       */
 			0x00000000,	/* lit: log IOVA, filled in           */
 			0x00000000,	/* lit: hfi physaddr, filled in       */
+			0x00000000,	/* lit: hfi IOVA, filled in           */
 			0x10004100,	/* lit: DTCM base                     */
 			0x00000900,	/* lit: ITCM marker address           */
 			0xDEADBEE1,	/* lit: value for log[0]              */
-			0xDEADBEE2,	/* lit: value for log[2] via IOVA     */
-			0xDEADBEE3,	/* lit: value for hfi[0]              */
 			0xDEADBEE4,	/* lit: value for DTCM (control)      */
 			0xB0000002,	/* lit: "the stub reached its end"    */
 		};
 		u32 log_phys = (u32)gmu_mem_addr(gmu->gmu_log);
 		u32 log_iova = (u32)gmu->gmu_log->gmuaddr;
 		u32 hfi_phys = (u32)gmu_mem_addr(gmu->hfi_mem);
+		u32 hfi_iova = (u32)gmu->hfi_mem->gmuaddr;
 		u32 rb0 = 0, rb1 = 0;
 		unsigned int i;
 
-		itcm_code[22] = log_phys;
-		itcm_code[23] = log_iova;
-		itcm_code[24] = hfi_phys;
+		itcm_code[21] = log_phys;
+		itcm_code[22] = log_iova;
+		itcm_code[23] = hfi_phys;
+		itcm_code[24] = hfi_iova;
 		for (i = 0; i < ARRAY_SIZE(itcm_code); i++)
 			gmu_core_regwrite(device,
 				A6XX_GMU_CM3_ITCM_START + 0x40 + i, itcm_code[i]);
