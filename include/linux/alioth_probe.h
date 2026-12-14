@@ -69,14 +69,11 @@ struct task_struct;
  * ladder records right after it still land, so this bit is the A/B for "is the
  * instrument what kills the boot". */
 #define ALIOTH_OPT_NO_PAYLOAD		(1U << 12)
-/* Do not attach the GMU to the GPU SMMU at all; instead poke sCR0 so that a
- * stream with no matching entry stops being "configured to abort" and the GMU
- * can use plain physical addresses.  Two variants, because the polarity of
- * sCR0.USFCFG is the one thing we are not sure of: bit 13 clears it, bit 14
- * sets it.  kgsl stays nommu either way, which is what makes this cheap: the
- * SMMU's TCU block (SMR/S2CR/CB at 0x800+) is clocked by
- * gcc_gpu_memnoc_gfx, a BRANCH_HALT_VOTED gate that nothing in this tree
- * votes, so any access there hangs and every write there is dropped. */
+/* Do not attach the GMU to the GPU SMMU at all; instead configure sCR0 so
+ * unmatched streams bypass and the GMU can use plain physical addresses.
+ * Two variants: bit 13 clears sCR0.USFCFG (the architected bit 10), bit 14
+ * sets it.  kgsl stays nommu either way, which makes this diagnostic cheap:
+ * it avoids the TCU context-bank window and tests the GMU's DDR path. */
 #define ALIOTH_OPT_SMMU_USFCFG0		(1U << 13)
 #define ALIOTH_OPT_SMMU_USFCFG1		(1U << 14)
 /* Overwrite the CM3 ITCM with a 12-instruction stub before the release:

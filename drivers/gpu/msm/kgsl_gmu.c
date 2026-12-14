@@ -34,6 +34,13 @@ struct gmu_iommu_context {
 
 #define DUMMY_SIZE   SZ_4K
 
+/* Standard ARM SMMU-v2 sCR0 fields used by the GPU SMMU. */
+#define GMU_SMMU_SCR0_GFRE		BIT(1)
+#define GMU_SMMU_SCR0_GFIE		BIT(2)
+#define GMU_SMMU_SCR0_GCFGFRE		BIT(4)
+#define GMU_SMMU_SCR0_GCFGFIE		BIT(5)
+#define GMU_SMMU_SCR0_USFCFG		BIT(10)
+
 /* Define target specific GMU VMA configurations */
 
 struct gmu_vma_entry {
@@ -435,14 +442,14 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 	 * abort, the GMU's own AHB master reaches DDR at plain physical
 	 * addresses -- exactly what kgsl's nommu path hands it.
 	 *
-	 * Two polarity variants in one image: bit 13 clears sCR0 bit 5,
-	 * bit 14 sets it.  Everything else (GFRE/GFIE/GCFGFRE/GCFGFIE) is
-	 * cleared either way so no fault response is generated.
+	 * Two variants in one image: bit 13 clears sCR0.USFCFG (bit 10) so
+	 * unmatched streams bypass; bit 14 sets it so they abort.  Disable all
+	 * global fault reporting in either case, but preserve unrelated fields.
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG0) ||
 			ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG1)) {
 		void __iomem *smmu;
-		u32 before, after;
+		u32 before, after, readback;
 
 		smmu = devm_ioremap(&gmu->pdev->dev, 0x3da0000, 0x1000);
 		if (!smmu) {
@@ -451,17 +458,23 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 		}
 
 		before = readl_relaxed(smmu);
-		after = before & ~(BIT(1) | BIT(2) | BIT(3) | BIT(4));
+		after = before & ~(GMU_SMMU_SCR0_GFRE |
+				   GMU_SMMU_SCR0_GFIE |
+				   GMU_SMMU_SCR0_GCFGFRE |
+				   GMU_SMMU_SCR0_GCFGFIE);
 		if (ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG1))
-			after |= BIT(5);
+			after |= GMU_SMMU_SCR0_USFCFG;
 		else
-			after &= ~BIT(5);
+			after &= ~GMU_SMMU_SCR0_USFCFG;
 		writel_relaxed(after, smmu);
 		wmb();
+		readback = readl_relaxed(smmu);
 
 		dev_err(&gmu->pdev->dev,
-			"DIAG smmu scr0: before=0x%08x wrote=0x%08x read=0x%08x\n",
-			before, after, readl_relaxed(smmu));
+			"DIAG smmu scr0: before=0x%08x wrote=0x%08x read=0x%08x USFCFG(bit10)=%u->%u\n",
+			before, after, readback,
+			!!(before & GMU_SMMU_SCR0_USFCFG),
+			!!(readback & GMU_SMMU_SCR0_USFCFG));
 		dev_err(&gmu->pdev->dev,
 			"DIAG smmu: GMU stays nommu, physical addresses\n");
 		return 0;
