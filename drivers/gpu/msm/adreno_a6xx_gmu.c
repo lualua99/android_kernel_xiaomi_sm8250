@@ -644,11 +644,30 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		{
 			u32 *lg = (u32 *)gmu->gmu_log->hostptr;
 			u32 *hq = (u32 *)gmu->hfi_mem->hostptr;
+			phys_addr_t lphys = (phys_addr_t)gmu_mem_addr(gmu->gmu_log);
+			void __iomem *uc = ioremap(lphys, 0x1000);
+			u32 u0 = 0, u2 = 0;
+
+			if (uc) {
+				u0 = ioread32(uc);
+				u2 = ioread32(uc + 8);
+				iounmap(uc);
+			}
 
 			dev_err(&gmu->pdev->dev,
 				"DIAG gmu mem: log=%08x %08x %08x %08x %08x %08x %08x %08x\n",
 				lg[0], lg[1], lg[2], lg[3],
 				lg[4], lg[5], lg[6], lg[7]);
+			/*
+			 * DIAG: the same two words through an uncached (device)
+			 * alias.  hostptr is the linear map; if the stub's store
+			 * reached DRAM while this CPU still holds the 0xbe line
+			 * it wrote just before the release, the two reads differ
+			 * and "the CM3's store was dropped" is a cache artefact.
+			 */
+			dev_err(&gmu->pdev->dev,
+				"DIAG gmu mem: uncached log[0]=%08x log[2]=%08x (cached %08x %08x)%s\n",
+				u0, u2, lg[0], lg[2], uc ? "" : " ioremap failed");
 			dev_err(&gmu->pdev->dev,
 				"DIAG gmu mem: hfi=%08x %08x %08x %08x %08x %08x %08x %08x\n",
 				hq[0], hq[1], hq[2], hq[3],
@@ -743,10 +762,15 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 
 			dev_err(&gmu->pdev->dev,
 				"DIAG probe: reading dtcm marker\n");
-			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x40,
+			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x44,
 					&dtm);
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 timeout: dtcm_marker=0x%08x (b0000001 = the core stored here)\n",
+				"DIAG cm3 timeout: dtcm_ctrl=0x%08x (0xdeadbee4 = the core wrote DTCM)\n",
+				dtm);
+			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x50,
+					&dtm);
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 timeout: dtcm_ddr_read=0x%08x (bebebebe = the core read DDR fine)\n",
 				dtm);
 		}
 		return -ETIMEDOUT;
@@ -1596,30 +1620,46 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
 		u32 itcm_code[] = {
-			0x4D0B,		/* ldr r5,[pc,#44] -> log physaddr */
-			0x490B,		/* ldr r1,[pc,#44] -> 0xDEADBEEF   */
-			0x6029,		/* str r1,[r5]     log[0] in DDR   */
-			0x4C0A,		/* ldr r4,[pc,#40] -> 0x10004100   */
-			0x490A,		/* ldr r1,[pc,#40] -> 0xB0000001   */
-			0x6021,		/* str r1,[r4]     DTCM marker     */
-			0x4F09,		/* ldr r7,[pc,#36] -> 0x00000900   */
-			0x4909,		/* ldr r1,[pc,#36] -> 0xB0000002   */
-			0x6039,		/* str r1,[r7]     ITCM marker     */
-			0xBF30,		/* wfi                             */
-			0xBF30,		/* wfi                             */
-			0xE7FE,		/* b .                             */
-			0x00000000,	/* lit: log physaddr, filled in    */
-			0xDEADBEEF,	/* lit: value stored to DDR        */
-			0x10004100,	/* lit: DTCM marker address        */
-			0xB0000001,	/* lit: "the core ran"             */
-			0x00000900,	/* lit: ITCM marker address        */
-			0xB0000002,	/* lit: "the ITCM store returned"  */
+			0x4D13,		/* ldr r5,[pc,#76] -> log physaddr   */
+			0x4E13,		/* ldr r6,[pc,#76] -> log IOVA       */
+			0x4B13,		/* ldr r3,[pc,#76] -> hfi physaddr   */
+			0x4C13,		/* ldr r4,[pc,#76] -> DTCM 0x10004100*/
+			0x4F13,		/* ldr r7,[pc,#76] -> ITCM 0x900     */
+			0x4913,		/* ldr r1,[pc,#76] -> 0xDEADBEE1     */
+			0x6029,		/* str r1,[r5]      log[0]  physical */
+			0x4912,		/* ldr r1,[pc,#72] -> 0xDEADBEE2     */
+			0x60B1,		/* str r1,[r6,#8]   log[2]  as IOVA  */
+			0x4911,		/* ldr r1,[pc,#68] -> 0xDEADBEE3     */
+			0x6019,		/* str r1,[r3]      hfi[0]  physical */
+			0x4910,		/* ldr r1,[pc,#64] -> 0xDEADBEE4     */
+			0x6121,		/* str r1,[r4,#0x10] DTCM control    */
+			0x490F,		/* ldr r1,[pc,#60] -> 0xB0000002     */
+			0x6039,		/* str r1,[r7]      ITCM marker      */
+			0x6869,		/* ldr r1,[r5,#4]   read log[1]      */
+			0x6421,		/* str r1,[r4,#0x40] DTCM = what we read */
+			0xBF30,		/* wfi                               */
+			0xBF30,		/* wfi                               */
+			0xE7FE,		/* b .                               */
+			0x00000000,	/* lit: log physaddr, filled in      */
+			0x00000000,	/* lit: log IOVA, filled in          */
+			0x00000000,	/* lit: hfi physaddr, filled in      */
+			0x10004100,	/* lit: DTCM base                    */
+			0x00000900,	/* lit: ITCM marker address          */
+			0xDEADBEE1,	/* lit: value written to log[0]      */
+			0xDEADBEE2,	/* lit: value written to log[2] iova */
+			0xDEADBEE3,	/* lit: value written to hfi[0]      */
+			0xDEADBEE4,	/* lit: value written to DTCM        */
+			0xB0000002,	/* lit: "the stub reached its end"   */
 		};
 		u32 log_phys = (u32)gmu_mem_addr(gmu->gmu_log);
+		u32 log_iova = (u32)gmu->gmu_log->gmuaddr;
+		u32 hfi_phys = (u32)gmu_mem_addr(gmu->hfi_mem);
 		u32 rb0 = 0, rb1 = 0;
 		unsigned int i;
 
-		itcm_code[12] = log_phys;
+		itcm_code[20] = log_phys;
+		itcm_code[21] = log_iova;
+		itcm_code[22] = hfi_phys;
 		for (i = 0; i < ARRAY_SIZE(itcm_code); i++)
 			gmu_core_regwrite(device,
 				A6XX_GMU_CM3_ITCM_START + 0x40 + i, itcm_code[i]);
@@ -1634,8 +1674,8 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 
 		wmb();
 		dev_err(&gmu->pdev->dev,
-			"DIAG cm3 stub: ITCM stub installed at core 0x100 (readback %08x %08x), PC=0x00000101, DDR store -> 0x%08x\n",
-			rb0, rb1, log_phys);
+			"DIAG cm3 stub: ITCM stub installed at core 0x100 (readback %08x %08x), PC=0x00000101, log phys=0x%08x iova=0x%08x hfi phys=0x%08x\n",
+			rb0, rb1, log_phys, log_iova, hfi_phys);
 	}
 
 	ret = a6xx_gmu_start(device);
