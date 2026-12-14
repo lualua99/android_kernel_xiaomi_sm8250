@@ -9,6 +9,7 @@
 #include <linux/clk.h>
 #include <linux/firmware.h>
 #include <linux/io.h>
+#include <linux/ktime.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 #include <soc/qcom/cmd-db.h>
@@ -698,25 +699,31 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		 */
 		{
 			u32 it0 = 0, it1 = 0, fen = 0, fst = 0, mk = 0;
+			ktime_t t0, t1, t2;
 
 			dev_err(&gmu->pdev->dev, "DIAG probe: reading itcm\n");
+			t0 = ktime_get();
 			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0, &it0);
 			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 1, &it1);
+			t1 = ktime_get();
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 timeout: itcm0=0x%08x itcm1=0x%08x\n",
-				it0, it1);
+				"DIAG cm3 timeout: itcm0=0x%08x itcm1=0x%08x lat=%lldus\n",
+				it0, it1, ktime_us_delta(t1, t0));
 
 			/*
-			 * The stub's stamp: B0000001 = the core ran and the DDR
-			 * store never returned, B0000002 = the core ran and the
-			 * store was accepted, anything else = the core never
-			 * reached its first instruction.
+			 * The stub's stamp, read through the host alias of ITCM
+			 * 0x900: 0xB0000002 = the core reached its third store,
+			 * anything else = it did not.  The latency of this read
+			 * is the second half of the answer: a core polling its
+			 * own ITCM starves this port, a core asleep in WFI does
+			 * not.
 			 */
-			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0xC0,
+			gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0x240,
 					&mk);
+			t2 = ktime_get();
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 stub: itcm marker=0x%08x (b0000001=ran, b0000002=store returned)\n",
-				mk);
+				"DIAG cm3 stub: itcm marker=0x%08x (b0000002=core stored, other=core never reached the store) lat=%lldus\n",
+				mk, ktime_us_delta(t2, t1));
 
 			gmu_core_regread(device, A6XX_GMU_AO_AHB_FENCE_CTRL, &fen);
 			gmu_core_regread(device, A6XX_GMU_AHB_FENCE_STATUS, &fst);
@@ -736,10 +743,10 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 
 			dev_err(&gmu->pdev->dev,
 				"DIAG probe: reading dtcm marker\n");
-			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 8,
+			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x40,
 					&dtm);
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 timeout: dtcm_marker=0x%08x (0xdeadbeef = CM3 executed)\n",
+				"DIAG cm3 timeout: dtcm_marker=0x%08x (b0000001 = the core stored here)\n",
 				dtm);
 		}
 		return -ETIMEDOUT;
@@ -1550,72 +1557,84 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 	/*
 	 * DIAG (opt bit15): does the CM3 core execute at all?
 	 *
-	 * md_g49_5f42356502a1_opta450 answered the previous version and the
-	 * answer was "no marker anywhere": the host's vector writes land
-	 * (itcm0=0x10007f80, itcm1=0x10004001 read back at every timeout) but
-	 * ITCM[8] still held firmware text (0x8808f380), i.e. the stub, which
-	 * lived in DTCM, never ran.  Two explanations are left and this round
-	 * separates them:
+	 * The a650 GMU firmware answers the addressing question itself: block 0
+	 * of a650_gmu.bin (16-byte header, then the image) is ITCM 0x0, 0xc0
+	 * bytes, and it starts with
 	 *
-	 *   a) the DTCM stub install never landed, so the core fetched garbage
-	 *      and hard-faulted, or
-	 *   b) the core is not released into execution at all.
+	 *   word0 = 0x10007f80   SP  -> DTCM high end
+	 *   word1 = 0x00000011   PC  -> ITCM byte 0x10, thumb
 	 *
-	 * Move the whole stub into ITCM, where the host has *proved* it can
-	 * write and read (words 0 and 1), and read the stub back before the
-	 * release so "the install worked" is not an assumption any more:
+	 * so the core addresses ITCM from 0x0 and DTCM from 0x10004000.  Both
+	 * earlier stub attempts wrote the PC in the *host* (AHB) alias space:
+	 * 0x10004001 lives in DTCM, which a Cortex-M3 cannot fetch from, and
+	 * 0x10000101 is a hole below DTCM.  Either way the core hard faulted on
+	 * its first fetch, so "no marker anywhere" said nothing about whether
+	 * the core executes at all.
 	 *
-	 *   ITCM[0x40..0x4D]: the stub, ITCM[0]=SP, ITCM[1]=0x10000101 (PC)
-	 *   ITCM[0xC0]      : the marker the stub itself stores
+	 * This version uses core addresses only:
 	 *
-	 *   marker == 0xB0000001 -> the core runs, the DDR store never returns
-	 *   marker == 0xB0000002 -> the core runs, the store is accepted (so
-	 *                           DDR writes are dropped downstream)
-	 *   marker unchanged     -> with a proven-good stub in proven-writable
-	 *                           ITCM, the core is simply not executing
+	 *   ITCM[0] = SP = 0x10007f80, ITCM[1] = PC = 0x101 (stub at ITCM+0x100)
+	 *   stub 0x108: store 0xDEADBEEF into the GMU log in DDR
+	 *   stub 0x114: store 0xB0000001 into DTCM 0x10004100
+	 *   stub 0x120: store 0xB0000002 into ITCM 0x900
+	 *   stub 0x124: wfi, wfi, b .   (asleep, so the TCM port stays free)
 	 *
-	 * Encodings are the same verified Thumb-1 sequence as before
-	 * (ldr r4/r5 -> literals at ITCM words 0x49/0x4B, ldr r1 -> 0x4A/0x4C/
-	 * 0x4D); only the base address moved, so the relative offsets and
-	 * therefore the opcodes are unchanged.
+	 * Every instruction sits in the low half of its 32-bit TCM word (the
+	 * host writes TCM one word at a time), so the upper half is 0x0000,
+	 * which decodes as the harmless `movs r0, r0`.
+	 *
+	 * Read back in the order that survives a wedged AHB port:
+	 *
+	 *   log[0]        plain DRAM, read by the AP   0xdeadbeef -> core ran
+	 *   ITCM[0x240]   ITCM 0x900 via the host      0xb0000002 -> core stores
+	 *   DTCM[0x40]    DTCM 0x10004100              0xb0000001 -> core stores
+	 *
+	 * A marker without the matching store means the core runs and the
+	 * memory in question is unreachable; no marker at all means the core
+	 * never executes, with the install itself proved by the readback the
+	 * block prints below.
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
 		u32 itcm_code[] = {
-			0x4C08,		/* ldr r4,[pc,#32] -> w0x49 0x10000300 */
-			0x4908,		/* ldr r1,[pc,#32] -> w0x4A 0xB0000001 */
-			0x6021,		/* str r1,[r4]  ITCM[0xC0] = 0xB0000001 */
-			0x4D07,		/* ldr r5,[pc,#28] -> w0x4B log phys   */
-			0x4907,		/* ldr r1,[pc,#28] -> w0x4C 0xDEADBEEF */
-			0x6029,		/* str r1,[r5]  log[0] in DDR          */
-			0x4906,		/* ldr r1,[pc,#24] -> w0x4D 0xB0000002 */
-			0x6021,		/* str r1,[r4]  ITCM[0xC0] = 0xB0000002 */
-			0xE7FE,		/* b .                                 */
-			0x10000300,	/* w0x49: marker address               */
-			0xB0000001,	/* w0x4A: "the core ran"               */
-			0x00000000,	/* w0x4B: log physaddr, filled in      */
-			0xDEADBEEF,	/* w0x4C: value stored to DDR          */
-			0xB0000002,	/* w0x4D: "the DDR store returned"     */
+			0x4D0B,		/* ldr r5,[pc,#44] -> log physaddr */
+			0x490B,		/* ldr r1,[pc,#44] -> 0xDEADBEEF   */
+			0x6029,		/* str r1,[r5]     log[0] in DDR   */
+			0x4C0A,		/* ldr r4,[pc,#40] -> 0x10004100   */
+			0x490A,		/* ldr r1,[pc,#40] -> 0xB0000001   */
+			0x6021,		/* str r1,[r4]     DTCM marker     */
+			0x4F09,		/* ldr r7,[pc,#36] -> 0x00000900   */
+			0x4909,		/* ldr r1,[pc,#36] -> 0xB0000002   */
+			0x6039,		/* str r1,[r7]     ITCM marker     */
+			0xBF30,		/* wfi                             */
+			0xBF30,		/* wfi                             */
+			0xE7FE,		/* b .                             */
+			0x00000000,	/* lit: log physaddr, filled in    */
+			0xDEADBEEF,	/* lit: value stored to DDR        */
+			0x10004100,	/* lit: DTCM marker address        */
+			0xB0000001,	/* lit: "the core ran"             */
+			0x00000900,	/* lit: ITCM marker address        */
+			0xB0000002,	/* lit: "the ITCM store returned"  */
 		};
 		u32 log_phys = (u32)gmu_mem_addr(gmu->gmu_log);
 		u32 rb0 = 0, rb1 = 0;
 		unsigned int i;
 
-		itcm_code[11] = log_phys;
+		itcm_code[12] = log_phys;
 		for (i = 0; i < ARRAY_SIZE(itcm_code); i++)
 			gmu_core_regwrite(device,
 				A6XX_GMU_CM3_ITCM_START + 0x40 + i, itcm_code[i]);
 
 		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 0,
-				0x10007f80);		/* SP */
+				0x10007f80);	/* SP, core address */
 		gmu_core_regwrite(device, A6XX_GMU_CM3_ITCM_START + 1,
-				0x10000101);		/* PC -> ITCM, thumb */
+				0x00000101);	/* PC, core address, thumb */
 
 		gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0x40, &rb0);
 		gmu_core_regread(device, A6XX_GMU_CM3_ITCM_START + 0x41, &rb1);
 
 		wmb();
 		dev_err(&gmu->pdev->dev,
-			"DIAG cm3 stub: ITCM stub installed at 0x10000100 (readback %08x %08x), DDR store -> 0x%08x\n",
+			"DIAG cm3 stub: ITCM stub installed at core 0x100 (readback %08x %08x), PC=0x00000101, DDR store -> 0x%08x\n",
 			rb0, rb1, log_phys);
 	}
 
