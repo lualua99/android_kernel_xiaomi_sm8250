@@ -529,6 +529,35 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		 * the CM3 is always released with unmatched streams bypassing.
 		 */
 		alioth_diag_bus_window(gmu, true);
+		/*
+		 * DIAG gbif: the CX GBIF is the GMU's only way to DDR, and it
+		 * answers exactly like a halted one (reads OKAY/no data, writes
+		 * dropped, and the GPU SMMU never sees the transaction).  The
+		 * halt register is 0x3c45 -- not 4-byte aligned -- while the ack
+		 * reads 0x3 on a boot where the halt reads 0, so clear it here,
+		 * right before the release, and watch the ack.  If the ack drops
+		 * the stub that runs next writes into DDR for real.
+		 */
+		{
+			u32 h0 = 0, a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+
+			kgsl_regread(device, 0x3c45, &h0);
+			kgsl_regread(device, 0x3c46, &a0);
+			dev_err(&gmu->pdev->dev,
+				"DIAG gbif: pre-release HALT(0x3c45)=%08x ACK(0x3c46)=%08x\n",
+				h0, a0);
+			kgsl_regwrite(device, 0x3c45, 0);
+			kgsl_regread(device, 0x3c46, &a1);
+			dev_err(&gmu->pdev->dev,
+				"DIAG gbif: clear via 0x3c45 -> ACK=%08x\n", a1);
+			kgsl_regwrite(device, 0x3c44, 0);
+			kgsl_regread(device, 0x3c46, &a2);
+			dev_err(&gmu->pdev->dev,
+				"DIAG gbif: clear via 0x3c44 -> ACK=%08x\n", a2);
+			kgsl_regread(device, 0x3c45, &a3);
+			dev_err(&gmu->pdev->dev,
+				"DIAG gbif: HALT now %08x\n", a3);
+		}
 
 		/*
 		 * DIAG: poison the GMU log buffer.  "initr stayed 0" cannot
