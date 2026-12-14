@@ -567,6 +567,25 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		 * thing the firmware writes.
 		 */
 		if (gmu->gmu_log && gmu->gmu_log->hostptr) {
+			/*
+			 * DIAG cm3 map: instead of a plain poison, stamp every
+			 * word with its own physical address.  Whatever the CM3
+			 * reads back then names the physical word its address
+			 * space actually reached: value - offset = the shift, or
+			 * a value that is not one of these proves its window is
+			 * not our buffer at all.
+			 */
+			u32 *fp = (u32 *)gmu->gmu_log->hostptr;
+			u32 fbase = (u32)gmu_mem_addr(gmu->gmu_log);
+			unsigned int k;
+
+			for (k = 0; k < 512; k++)
+				fp[k] = fbase + 4 * k;
+			dev_err(&gmu->pdev->dev,
+				"DIAG cm3 map: log stamped with its own physaddr, base=0x%08x words=512\n",
+				fbase);
+		}
+		if (0) {
 			memset(gmu->gmu_log->hostptr, 0xbe, gmu->gmu_log->size);
 			/* make sure the firmware sees the pattern, not a stale
 			 * line: coherent memory, so this is just an ordering
@@ -799,17 +818,17 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x50,
 					&dtm);
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 ddr: hfi[1] via PHYS = 0x%08x (00000036 = DDR works)\n",
+				"DIAG cm3 ddr: hfi[1] via PHYS = 0x%08x (00000036 = the host's marker in the CM3's view)\n",
 				dtm);
 			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x58,
 					&dtm);
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 ddr: hfi[1] via IOVA = 0x%08x (00000036 = translated, phys is wrong)\n",
+				"DIAG cm3 map: log[0] read back = 0x%08x (expect the log physaddr = shift 0)\n",
 				dtm);
 			gmu_core_regread(device, A6XX_GMU_CM3_DTCM_START + 0x60,
 					&dtm);
 			dev_err(&gmu->pdev->dev,
-				"DIAG cm3 ddr: log[1] via PHYS = 0x%08x (bebebebe = DDR reads reach our buffer)\n",
+				"DIAG cm3 map: log[1] read back = 0x%08x (expect log physaddr + 4)\n",
 				dtm);
 			/*
 			 * DIAG gbif: a halted CX GBIF answers every access
@@ -1683,34 +1702,27 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_CM3_STUB)) {
 		u32 itcm_code[] = {
-			0x4D14,		/* ldr r5,[pc,#80] -> log physaddr    */
-			0x4E14,		/* ldr r6,[pc,#80] -> log IOVA        */
-			0x4B14,		/* ldr r3,[pc,#80] -> hfi physaddr    */
-			0x4A14,		/* ldr r2,[pc,#80] -> hfi IOVA        */
-			0x4C14,		/* ldr r4,[pc,#80] -> DTCM 0x10004100 */
-			0x4F14,		/* ldr r7,[pc,#80] -> ITCM 0x900      */
-			0x4914,		/* ldr r1,[pc,#80] -> 0xDEADBEE1      */
-			0x6029,		/* str r1,[r5]      log[0] physical   */
-			0x4914,		/* ldr r1,[pc,#80] -> 0xB0000002      */
+			0x4D10,		/* ldr r5,[pc,#64] -> log physaddr    */
+			0x4B10,		/* ldr r3,[pc,#64] -> hfi physaddr    */
+			0x4C10,		/* ldr r4,[pc,#64] -> DTCM 0x10004100 */
+			0x4F10,		/* ldr r7,[pc,#64] -> ITCM 0x900      */
+			0x4911,		/* ldr r1,[pc,#68] -> 0xB0000002      */
 			0x6039,		/* str r1,[r7]      ITCM marker       */
 			0x6859,		/* ldr r1,[r3,#4]   hfi[1] via phys   */
 			0x6421,		/* str r1,[r4,#0x40] DTCM = that      */
-			0x6851,		/* ldr r1,[r2,#4]   hfi[1] via IOVA   */
+			0x6829,		/* ldr r1,[r5]      log[0] via phys   */
 			0x6621,		/* str r1,[r4,#0x60] DTCM = that      */
 			0x6869,		/* ldr r1,[r5,#4]   log[1] via phys   */
 			0x6821,		/* str r1,[r4,#0x80] DTCM = that      */
-			0x490B,		/* ldr r1,[pc,#44] -> 0xDEADBEE4      */
+			0x4908,		/* ldr r1,[pc,#32] -> 0xDEADBEE4      */
 			0x6121,		/* str r1,[r4,#0x10] DTCM control     */
 			0xBF30,		/* wfi                                */
 			0xBF30,		/* wfi                                */
 			0xE7FE,		/* b .                                */
 			0x00000000,	/* lit: log physaddr, filled in       */
-			0x00000000,	/* lit: log IOVA, filled in           */
 			0x00000000,	/* lit: hfi physaddr, filled in       */
-			0x00000000,	/* lit: hfi IOVA, filled in           */
 			0x10004100,	/* lit: DTCM base                     */
 			0x00000900,	/* lit: ITCM marker address           */
-			0xDEADBEE1,	/* lit: value for log[0]              */
 			0xDEADBEE4,	/* lit: value for DTCM (control)      */
 			0xB0000002,	/* lit: "the stub reached its end"    */
 		};
@@ -1721,10 +1733,8 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 		u32 rb0 = 0, rb1 = 0;
 		unsigned int i;
 
-		itcm_code[21] = log_phys;
-		itcm_code[22] = log_iova;
-		itcm_code[23] = hfi_phys;
-		itcm_code[24] = hfi_iova;
+		itcm_code[17] = log_phys;
+		itcm_code[18] = hfi_phys;
 		for (i = 0; i < ARRAY_SIZE(itcm_code); i++)
 			gmu_core_regwrite(device,
 				A6XX_GMU_CM3_ITCM_START + 0x40 + i, itcm_code[i]);
@@ -1739,8 +1749,8 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
 
 		wmb();
 		dev_err(&gmu->pdev->dev,
-			"DIAG cm3 stub: ITCM stub installed at core 0x100 (readback %08x %08x), PC=0x00000101, log phys=0x%08x iova=0x%08x hfi phys=0x%08x\n",
-			rb0, rb1, log_phys, log_iova, hfi_phys);
+			"DIAG cm3 stub: ITCM stub installed at core 0x100 (readback %08x %08x), PC=0x00000101, log phys=0x%08x iova=0x%08x hfi phys=0x%08x iova=0x%08x\n",
+			rb0, rb1, log_phys, log_iova, hfi_phys, hfi_iova);
 	}
 
 	ret = a6xx_gmu_start(device);
