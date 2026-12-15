@@ -474,12 +474,19 @@
 	status = "ok";
 };
 
-&usb0 {
-        dwc3@a600000 {
-                usb-phy = <&usb2_phy0>, <&usb_nop_phy>;
-                maximum-speed = "high-speed";
-        };
-};
+/*
+ * alioth 6.1: the "usb-phy" override is gone.  usb0 is now bound to the
+ * upstream "qcom,dwc3" glue, whose DWC3 core looks the PHYs up through the
+ * usb_phy framework (devm_usb_get_phy_by_phandle), not the generic PHY
+ * framework.  The usb_nop_phy node ("usb-nop-xceiv") only ever registered
+ * with the generic PHY framework, so keeping it in the usb-phy list would
+ * make the DWC3 core probe defer forever -- the lookup for the second
+ * usb-phy phandle returns -EPROBE_DEFER, which is not one of the two error
+ * codes DWC3 tolerates (-ENXIO, -ENODEV).
+ *
+ * The port is USB2 only either way: the QMP DP combo PHY of this port is
+ * status = "disabled" below.
+ */
 
 &usb_qmp_dp_phy {
         status = "disabled";

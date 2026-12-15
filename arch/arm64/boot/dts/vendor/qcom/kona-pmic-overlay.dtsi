@@ -267,9 +267,15 @@
 	};
 };
 
-&usb0 {
-	extcon = <&pm8150b_pdphy>, <&eud>;
-};
+/*
+ * alioth 6.1: the "extcon" property is gone from usb0.  usb0 is now bound to
+ * the upstream "qcom,dwc3" glue, which reads the extcon phandles with
+ * extcon_get_edev_by_phandle() and treats a missing one as fatal (it returns
+ * the error straight out of dwc3_qcom_register_extcon()).  Neither provider
+ * has a driver in this tree -- pm8150b_pdphy is "qcom,qpnp-pdphy" and eud is
+ * "qcom,msm-eud", and 4.19's drivers for both were not ported -- so no
+ * extcon device would ever register and the DWC3 probe would fail.
+ */
 
 &usb_qmp_dp_phy {
 	 extcon = <&pm8150b_pdphy>;

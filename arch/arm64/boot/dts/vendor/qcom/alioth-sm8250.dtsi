@@ -249,9 +249,6 @@ this file is for attribution only of alioth
 	status = "disabled";
 };
 
-&usb1 {
-        extcon = <&extcon_usb1>;
-};
 
 &sde_dsi {
 	/delete-property/ vdd-supply;

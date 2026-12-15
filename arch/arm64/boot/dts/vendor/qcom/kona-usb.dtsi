@@ -4,94 +4,76 @@
 &soc {
 	/* Primary USB port related controller */
 	usb0: ssusb@a600000 {
-		compatible = "qcom,dwc-usb3-msm";
-		reg = <0x0a600000 0x100000>;
+		/*
+		 * alioth 6.1: bound to the upstream "qcom,dwc3" driver instead of
+		 * the vendor "qcom,dwc-usb3-msm" glue.  The vendor glue is 5124
+		 * lines and drives 108 dwc-> members that no longer exist in
+		 * 6.1's struct dwc3, so porting it would be a rewrite; the upstream
+		 * glue needs a different DT shape instead.
+		 *
+		 * This is the physical USB port of the K40: usb1 (a800000) is
+		 * status = "disabled" in xiaomi-sm8250-common.dtsi, and the
+		 * usb2_phy1/usb_qmp_phy pair that goes with it is disabled too.
+		 *
+		 * Upstream expects the parent node to describe the QSCRATCH
+		 * wrapper window (0x400 bytes at core_base + 0xf8800) and to own
+		 * the four PHY wakeup IRQs, while the child "snps,dwc3" node owns
+		 * the core registers.
+		 */
+		compatible = "qcom,dwc3";
+		reg = <0xa6f8800 0x400>;
 		reg-names = "core_base";
 
 		iommus = <&apps_smmu 0x0 0x0>;
-		qcom,iommu-dma = "atomic";
-		qcom,iommu-dma-addr-pool = <0x90000000 0x60000000>;
 		#address-cells = <1>;
 		#size-cells = <1>;
 		ranges;
 
-		interrupts-extended = <&pdc 14 IRQ_TYPE_EDGE_RISING>,
-			     <&intc GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>,
-			     <&pdc 17 IRQ_TYPE_LEVEL_HIGH>,
-			     <&pdc 15 IRQ_TYPE_EDGE_RISING>;
-		interrupt-names = "dp_hs_phy_irq", "pwr_event_irq",
-				"ss_phy_irq", "dm_hs_phy_irq";
-		qcom,use-pdc-interrupts;
+		interrupts-extended = <&intc GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>,
+				     <&pdc 17 IRQ_TYPE_LEVEL_HIGH>,
+				     <&pdc 15 IRQ_TYPE_EDGE_BOTH>,
+				     <&pdc 14 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "hs_phy_irq", "ss_phy_irq",
+				  "dm_hs_phy_irq", "dp_hs_phy_irq";
 
-		USB3_GDSC-supply = <&usb30_prim_gdsc>;
-		dpdm-supply = <&usb2_phy0>;
-		clocks = <&clock_gcc GCC_USB30_PRIM_MASTER_CLK>,
-			<&clock_gcc GCC_CFG_NOC_USB3_PRIM_AXI_CLK>,
+		clocks = <&clock_gcc GCC_CFG_NOC_USB3_PRIM_AXI_CLK>,
+			<&clock_gcc GCC_USB30_PRIM_MASTER_CLK>,
 			<&clock_gcc GCC_AGGRE_USB3_PRIM_AXI_CLK>,
-			<&clock_gcc GCC_USB30_PRIM_MOCK_UTMI_CLK>,
 			<&clock_gcc GCC_USB30_PRIM_SLEEP_CLK>,
-			/*
-			 * GCC_USB3_SEC_CLKREF_EN provides ref_clk for both
-			 * USB instances.
-			 */
-			 <&clock_gcc GCC_USB3_SEC_CLKREF_EN>;
-		clock-names = "core_clk", "iface_clk", "bus_aggr_clk",
-					"utmi_clk", "sleep_clk", "xo";
+			<&clock_gcc GCC_USB30_PRIM_MOCK_UTMI_CLK>,
+			<&clock_gcc GCC_USB3_SEC_CLKREF_EN>;
+		clock-names = "cfg_noc",
+			      "core",
+			      "iface",
+			      "sleep",
+			      "mock_utmi",
+			      "xo";
+
+		assigned-clocks = <&clock_gcc GCC_USB30_PRIM_MOCK_UTMI_CLK>,
+				  <&clock_gcc GCC_USB30_PRIM_MASTER_CLK>;
+		assigned-clock-rates = <19200000>, <200000000>;
 
 		resets = <&clock_gcc GCC_USB30_PRIM_BCR>;
-		reset-names = "core_reset";
 
-		qcom,core-clk-rate = <200000000>;
-		qcom,core-clk-rate-hs = <66666667>;
-		qcom,num-gsi-evt-buffs = <0x3>;
-		qcom,gsi-reg-offset =
-			<0x0fc /* GSI_GENERAL_CFG */
-			0x110 /* GSI_DBL_ADDR_L */
-			0x120 /* GSI_DBL_ADDR_H */
-			0x130 /* GSI_RING_BASE_ADDR_L */
-			0x144 /* GSI_RING_BASE_ADDR_H */
-			0x1a4>; /* GSI_IF_STS */
-		qcom,dwc-usb3-msm-tx-fifo-size = <27696>;
-
-		qcom,msm-bus,name = "usb0";
-		qcom,msm-bus,num-cases = <4>;
-		qcom,msm-bus,num-paths = <3>;
-		qcom,msm-bus,vectors-KBps =
-			/*  suspend vote */
-			<MSM_BUS_MASTER_USB3 MSM_BUS_SLAVE_EBI_CH0 0 0>,
-			<MSM_BUS_MASTER_USB3 MSM_BUS_SLAVE_IPA_CFG 0 0>,
-			<MSM_BUS_MASTER_AMPSS_M0 MSM_BUS_SLAVE_USB3 0 0>,
-
-			/*  nominal vote */
-			<MSM_BUS_MASTER_USB3
-				MSM_BUS_SLAVE_EBI_CH0 1000000 2500000>,
-			<MSM_BUS_MASTER_USB3 MSM_BUS_SLAVE_IPA_CFG 0 2400>,
-			<MSM_BUS_MASTER_AMPSS_M0 MSM_BUS_SLAVE_USB3 0 40000>,
-
-			/*  svs vote */
-			<MSM_BUS_MASTER_USB3
-				MSM_BUS_SLAVE_EBI_CH0 240000 700000>,
-			<MSM_BUS_MASTER_USB3 MSM_BUS_SLAVE_IPA_CFG 0 2400>,
-			<MSM_BUS_MASTER_AMPSS_M0 MSM_BUS_SLAVE_USB3 0 40000>,
-
-			/*  min vote */
-			<MSM_BUS_MASTER_USB3 MSM_BUS_SLAVE_EBI_CH0 1 1>,
-			<MSM_BUS_MASTER_USB3 MSM_BUS_SLAVE_IPA_CFG 1 1>,
-			<MSM_BUS_MASTER_AMPSS_M0 MSM_BUS_SLAVE_USB3 1 1>;
+		power-domains = <&usb30_prim_gdsc>;
 
 		dwc3@a600000 {
 			compatible = "snps,dwc3";
 			reg = <0x0a600000 0xd93c>;
 			interrupts = <GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>;
-			usb-phy = <&usb2_phy0>, <&usb_qmp_dp_phy>;
+			usb-phy = <&usb2_phy0>;
 			linux,sysdev_is_parent;
-			snps,disable-clk-gating;
 			snps,has-lpm-erratum;
 			snps,hird-threshold = /bits/ 8 <0x10>;
-			snps,usb3-u1u2-disable;
 			usb-core-id = <0>;
 			tx-fifo-resize;
-			maximum-speed = "super-speed-plus";
+			/*
+			 * alioth 6.1: USB2 only, as in 4.19 -- the QMP DP combo
+			 * PHY of this port is status = "disabled" in
+			 * xiaomi-sm8250-common.dtsi and was replaced by the
+			 * usb_nop_phy there.
+			 */
+			maximum-speed = "high-speed";
 			dr_mode = "drd";
 		};
 
