@@ -24,12 +24,33 @@
 		reg = <0xa6f8800 0x400>;
 		reg-names = "core_base";
 
-		iommus = <&apps_smmu 0x0 0x0>;
+		/*
+		 * alioth 6.1: no "iommus" on usb0.  The DT still points at
+		 * apps_smmu, but that node never binds in this tree (the
+		 * arm-smmu-qcom side has no driver -- see
+		 * notes/appsmmu-port.md), so of_dma_configure() ->
+		 * of_iommu_xlate() returns -EPROBE_DEFER and the platform bus
+		 * never even calls dwc3_qcom_probe().  The only reason the
+		 * glue probed at all was the deferred-probe timeout (10 s):
+		 * 6ba397286 dump, "dwc3-qcom a6f8800.ssusb: deferred probe
+		 * timeout, ignoring dependency" at 11.524 s, and the DWC3
+		 * core child only started probing at 11.611 s -- after the
+		 * USB HAL had already started at 11.07 s.  Without the IOMMU
+		 * the controller does plain DMA, which is what a USB2 gadget
+		 * needs.  Put the property back once apps_smmu is ported.
+		 */
 		#address-cells = <1>;
 		#size-cells = <1>;
 		ranges;
 
-		interrupts-extended = <&intc GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>,
+		/*
+		 * alioth 6.1: hs_phy_irq is GIC_SPI 131, not 130.  130 is
+		 * the vendor glue's "pwr_event_irq" (kona-usb.dtsi in 4.19
+		 * and this tree's usb1 at GIC_SPI 135), and upstream's
+		 * sm8250.dtsi usb@a6f8800 uses 131 for hs_phy_irq; upstream
+		 * dwc3-qcom knows nothing about pwr_event_irq.
+		 */
+		interrupts-extended = <&intc GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
 				     <&pdc 17 IRQ_TYPE_LEVEL_HIGH>,
 				     <&pdc 15 IRQ_TYPE_EDGE_BOTH>,
 				     <&pdc 14 IRQ_TYPE_EDGE_BOTH>;
@@ -55,7 +76,34 @@
 
 		resets = <&clock_gcc GCC_USB30_PRIM_BCR>;
 
-		power-domains = <&usb30_prim_gdsc>;
+		/*
+		 * alioth 6.1: the power domain provider is gcc's GDSC, not the
+		 * "qcom,gdsc" regulator shim node (usb30_prim_gdsc,
+		 * qcom,gdsc@10f004).  The shim (drivers/regulator/
+		 * qcom_gdsc_regulator.c) registers a regulator and nothing
+		 * else, so it has no #power-domain-cells; pointing
+		 * "power-domains" at it made genpd fail to parse the phandle
+		 * ("OF: /soc/ssusb@a600000: could not get #power-domain-cells
+		 * for /soc/qcom,gdsc@10f004", 6ba397286 dump at 0.193 s and
+		 * 11.524 s) and the USB GDSC was never attached/enabled by
+		 * genpd.  clock_gcc (qcom,gcc-sm8250) registers the same
+		 * GDSCR as a genpd (drivers/clk/qcom/gcc-sm8250.c:
+		 * usb30_prim_gdsc, gdscr 0xf004) with #power-domain-cells = 1,
+		 * and USB30_PRIM_GDSC (5) is its index in the gdsc table.
+		 */
+		power-domains = <&clock_gcc USB30_PRIM_GDSC>;
+
+		/*
+		 * alioth 6.1: USB2 only, so there is no USB3 PIPE clock to
+		 * wait for.  Upstream dwc3-qcom only calls
+		 * dwc3_qcom_select_utmi_clk() (QSCRATCH_GENERAL_CFG:
+		 * PIPE_UTMI_CLK_DIS / PIPE_UTMI_CLK_SEL / PIPE3_PHYSTATUS_SW)
+		 * when this boolean is present; the vendor glue did the same
+		 * in its DWC3_CONTROLLER_POST_RESET_EVENT path when
+		 * maximum_speed <= HIGH (4.19 dwc3-msm.c:2087-2103).  Without
+		 * it the core's PIPE clock requirement is never satisfied.
+		 */
+		qcom,select-utmi-as-pipe-clk;
 
 		dwc3@a600000 {
 			compatible = "snps,dwc3";
@@ -64,6 +112,16 @@
 			usb-phy = <&usb2_phy0>;
 			linux,sysdev_is_parent;
 			snps,has-lpm-erratum;
+			/*
+			 * alioth 6.1: same two quirks upstream's sm8250.dtsi
+			 * puts on usb@a600000 (usb_1_dwc3).  The vendor 4.19
+			 * glue managed U2 LPM itself through pwr_event_irq
+			 * (dwc3_msm_prepare_suspend() sets SUSPHY/ENBLSLPM),
+			 * which upstream's dwc3-qcom does not have, so keep
+			 * the PHY out of L2 here instead.
+			 */
+			snps,dis_u2_susphy_quirk;
+			snps,dis_enblslpm_quirk;
 			snps,hird-threshold = /bits/ 8 <0x10>;
 			usb-core-id = <0>;
 			tx-fifo-resize;
