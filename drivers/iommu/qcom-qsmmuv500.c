@@ -555,28 +555,47 @@ static void qsmmu_cb_program(struct qsmmu_domain *d, bool enable)
 	u32 sctlr;
 	int cb = d->cbndx;
 
-	/* Never translate until the whole CB is consistent */
-	qsmmu_cb_write(qs, cb, QSMMU_CB_SCTLR, 0);
+#define CB_WR(qs, cb, reg, val) do {                                    \
+		dev_info((qs)->dev, "DIAG cbwr: CB%d %s (0x%x)=0x%x\n",       \
+			 (cb), #reg, (u32)(reg), (u32)(val));             \
+		qsmmu_cb_write((qs), (cb), (reg), (val));                    \
+		dev_info((qs)->dev, "DIAG cbwr: CB%d %s done\n", (cb), #reg); \
+	} while (0)
+#define GR1_WR(qs, reg, val) do {                                       \
+		dev_info((qs)->dev, "DIAG cbwr: GR1 %s (0x%x)=0x%x\n",        \
+			 #reg, (u32)(reg), (u32)(val));                    \
+		qsmmu_gr1_write((qs), (reg), (val));                         \
+		dev_info((qs)->dev, "DIAG cbwr: GR1 %s done\n", #reg);        \
+	} while (0)
+#define CB_WR64(qs, cb, reg, val) do {                                  \
+		dev_info((qs)->dev, "DIAG cbwr: CB%d %s64 (0x%x)=0x%llx\n",   \
+			 (cb), #reg, (u32)(reg), (unsigned long long)(val));\
+		writeq_relaxed((val), qsmmu_cb((qs), (cb)) + (reg));         \
+		dev_info((qs)->dev, "DIAG cbwr: CB%d %s64 done\n", (cb), #reg);\
+	} while (0)
 
-	qsmmu_gr1_write(qs, QSMMU_GR1_CBA2R(cb), QSMMU_CBA2R_VA64);
-	qsmmu_gr1_write(qs, QSMMU_GR1_CBAR(cb),
+	/* Never translate until the whole CB is consistent */
+	CB_WR(qs, cb, QSMMU_CB_SCTLR, 0);
+
+	GR1_WR(qs, QSMMU_GR1_CBA2R(cb), QSMMU_CBA2R_VA64);
+	GR1_WR(qs, QSMMU_GR1_CBAR(cb),
 			FIELD_PREP(QSMMU_CBAR_TYPE,
 				   QSMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS) |
 			FIELD_PREP(QSMMU_CBAR_S1_MEMATTR, QSMMU_CBAR_S1_MEMATTR_WB) |
 			FIELD_PREP(QSMMU_CBAR_S1_BPSHCFG, QSMMU_CBAR_S1_BPSHCFG_NSH));
 
-	qsmmu_cb_write(qs, cb, QSMMU_CB_TCR2, qsmmu_lpae_tcr2(cfg));
-	qsmmu_cb_write(qs, cb, QSMMU_CB_TCR, qsmmu_lpae_tcr(cfg));
-	writeq_relaxed(FIELD_PREP(QSMMU_TTBRn_ASID, d->asid) |
-		       cfg->arm_lpae_s1_cfg.ttbr, qsmmu_cb(qs, cb) + QSMMU_CB_TTBR0);
-	writeq_relaxed(FIELD_PREP(QSMMU_TTBRn_ASID, d->asid),
-		       qsmmu_cb(qs, cb) + QSMMU_CB_TTBR1);
-	qsmmu_cb_write(qs, cb, QSMMU_CB_S1_MAIR0, (u32)cfg->arm_lpae_s1_cfg.mair);
-	qsmmu_cb_write(qs, cb, QSMMU_CB_S1_MAIR1,
+	CB_WR(qs, cb, QSMMU_CB_TCR2, qsmmu_lpae_tcr2(cfg));
+	CB_WR(qs, cb, QSMMU_CB_TCR, qsmmu_lpae_tcr(cfg));
+	CB_WR64(qs, cb, QSMMU_CB_TTBR0,
+		FIELD_PREP(QSMMU_TTBRn_ASID, d->asid) | cfg->arm_lpae_s1_cfg.ttbr);
+	CB_WR64(qs, cb, QSMMU_CB_TTBR1,
+		FIELD_PREP(QSMMU_TTBRn_ASID, d->asid));
+	CB_WR(qs, cb, QSMMU_CB_S1_MAIR0, (u32)cfg->arm_lpae_s1_cfg.mair);
+	CB_WR(qs, cb, QSMMU_CB_S1_MAIR1,
 		       (u32)(cfg->arm_lpae_s1_cfg.mair >> 32));
 
 	/* Clear any stale fault state before enabling */
-	qsmmu_cb_write(qs, cb, QSMMU_CB_FSR, QSMMU_FSR_FAULT);
+	CB_WR(qs, cb, QSMMU_CB_FSR, QSMMU_FSR_FAULT);
 
 	if (!enable)
 		return;
@@ -589,8 +608,12 @@ static void qsmmu_cb_program(struct qsmmu_domain *d, bool enable)
 	 */
 	sctlr = QSMMU_SCTLR_CFIE | QSMMU_SCTLR_CFRE | QSMMU_SCTLR_AFE |
 		QSMMU_SCTLR_TRE | QSMMU_SCTLR_S1_ASIDPNE | QSMMU_SCTLR_M;
-	qsmmu_cb_write(qs, cb, QSMMU_CB_SCTLR, sctlr);
+	CB_WR(qs, cb, QSMMU_CB_SCTLR, sctlr);
 	qsmmu_tlb_sync_cb(qs, cb);
+
+#undef CB_WR
+#undef GR1_WR
+#undef CB_WR64
 }
 
 /* ------------------------------------------------------------------ */
