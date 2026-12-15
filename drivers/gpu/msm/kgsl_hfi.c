@@ -11,7 +11,6 @@
  * but it is owned by another change, so do not depend on it silently.
  */
 #include <linux/interrupt.h>
-#include <linux/alioth_probe.h>
 
 #include "adreno.h"
 #include "adreno_a6xx.h"
@@ -285,51 +284,17 @@ static int poll_adreno_gmu_reg(struct adreno_device *adreno_dev,
 
 	ts1 = gmu_core_dev_read_ao_counter(device);
 
-	/*
-	 * alioth DIAG: hfi-start (H2F_MSG_START) sticks after gmu_start OK
-	 * with no "Timed out" line at all -- the 100 ms loop never finishes,
-	 * so the read of GMU2HOST_INTR_INFO itself is wedging (CM3 owns the
-	 * GMU AHB port after boot, cf. pathB-preflight §18-19).  Breadcrumbs
-	 * before/after the first read and at the last read tell the dump
-	 * apart: "HFI-poll read-in" with no "read-out" == the AHB read wedged;
-	 * read-out + final-val + Timed out == the ACK never arrived.
-	 */
-	ALIOTH_KGSL_OPEN_STAGE("hfi-poll-enter");
-	{
-		int reads = 0;
-
-		while (time_is_after_jiffies(timeout)) {
-			/* breadcrumbs only for the first three reads: a full
-			 * 100 ms loop is ~2000 iterations and would flood the
-			 * ring (the two known probe-self-injury rounds). */
-			if (reads < 3)
-				ALIOTH_KGSL_OPEN_STAGE("hfi-poll-read-in");
-			adreno_read_gmureg(adreno_dev, offset_name, &val);
-			if (reads < 3)
-				ALIOTH_KGSL_OPEN_STAGE("hfi-poll-read-out");
-			if (++reads <= 3)
-				dev_err(&gmu->pdev->dev,
-					"DIAG hfi-poll read[%d] reg=%d val=0x%08x want=0x%08x mask=0x%08x\n",
-					reads, (int)offset_name, val,
-					expected_val, mask);
-			if ((val & mask) == expected_val) {
-				dev_err(&gmu->pdev->dev,
-					"DIAG hfi-poll ACK after %d reads, val=0x%08x\n",
-					reads, val);
-				return 0;
-			}
-			usleep_range(10, 100);
-		}
-		dev_err(&gmu->pdev->dev,
-			"DIAG hfi-poll done %d reads, no ACK\n", reads);
+	while (time_is_after_jiffies(timeout)) {
+		adreno_read_gmureg(adreno_dev, offset_name, &val);
+		if ((val & mask) == expected_val)
+			return 0;
+		usleep_range(10, 100);
 	}
 
 	ts2 = gmu_core_dev_read_ao_counter(device);
 
 	/* Check one last time */
-	ALIOTH_KGSL_OPEN_STAGE("hfi-poll-final-read");
 	adreno_read_gmureg(adreno_dev, offset_name, &val);
-	dev_err(&gmu->pdev->dev, "DIAG hfi-poll final val=0x%08x\n", val);
 	if ((val & mask) == expected_val)
 		return 0;
 
