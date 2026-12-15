@@ -1,4 +1,4 @@
-#include <dt-bindings/clock/qcom,gcc-kona.h>
+#include <dt-bindings/clock/qcom,gcc-sm8250.h>	/* upstream ids, see kona.dtsi */
 
 &soc {
 	pcie0: qcom,pcie@1c00000 {

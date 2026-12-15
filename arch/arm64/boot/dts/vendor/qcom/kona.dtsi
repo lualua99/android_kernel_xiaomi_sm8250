@@ -2,7 +2,21 @@
 #include <dt-bindings/clock/qcom,camcc-kona.h>
 #include <dt-bindings/clock/qcom,cpucc-kona.h>
 #include <dt-bindings/clock/qcom,dispcc-sm8250.h>
-#include <dt-bindings/clock/qcom,gcc-kona.h>
+/*
+ * alioth 6.1: use the upstream gcc-sm8250 numbering, not the vendor
+ * gcc-kona one.  The node's compatible is "qcom,gcc-sm8250" and that is the
+ * only driver in this tree, but the vendor header numbers the same hardware
+ * differently: it has no GPLL0/GPLL0_OUT_EVEN/GPLL4/GPLL9 block at the front
+ * (three HW clocks live there instead) and it carries ten extra UFS *_HW_CTL
+ * clocks, so every branch clock id is off by +1, -1, -2 ... -9 depending on
+ * how many of those extras precede it.  For example vendor GCC_CAMERA_AHB_CLK
+ * is 11 while upstream has it at 10, and vendor GCC_UFS_PHY_AXI_CLK is 167,
+ * which upstream defines as GCC_UFS_PHY_PHY_AUX_CLK_SRC.  The reset (BCR and
+ * *_ARES) ids are identical in both headers, so resets are unaffected.
+ * The full vendor-id -> upstream-id table is in notes/gccid-audit.md;
+ * never take a gcc clock id straight from a vendor header.
+ */
+#include <dt-bindings/clock/qcom,gcc-sm8250.h>
 /*
  * alioth 6.1: use the upstream gpucc-sm8250 numbering, not the vendor
  * gpucc-kona one.  The vendor header carries the extra CX_QDSS_AT/TRIG/TSCTR,
@@ -3374,7 +3388,7 @@
 		qcom,enable-ice-clk;
 		clock-names = "ufs_core_clk", "bus_clk",
 				"iface_clk", "ice_core_clk";
-		clocks = <&clock_gcc GCC_UFS_CARD_AXI_HW_CTL_CLK>,
+		clocks = <&clock_gcc GCC_UFS_CARD_AXI_CLK>,	/* vendor had GCC_UFS_CARD_AXI_HW_CTL_CLK(153) */
 			<&clock_gcc GCC_UFS_1X_CLKREF_EN>,
 			<&clock_gcc GCC_UFS_CARD_AHB_CLK>,
 			<&clock_gcc GCC_UFS_CARD_ICE_CORE_CLK>;
@@ -3404,7 +3418,7 @@
 			"ref_aux_clk";
 		clocks = <&clock_rpmh RPMH_CXO_CLK>,
 			<&clock_gcc GCC_UFS_1X_CLKREF_EN>,
-			<&clock_gcc GCC_UFS_CARD_PHY_AUX_HW_CTL_CLK>;
+			<&clock_gcc GCC_UFS_CARD_PHY_AUX_CLK>;	/* vendor had GCC_UFS_CARD_PHY_AUX_HW_CTL_CLK(159) */
 
 		status = "disabled";
 	};
@@ -3430,10 +3444,10 @@
 			"tx_lane0_sync_clk",
 			"rx_lane0_sync_clk";
 		clocks =
-			<&clock_gcc GCC_UFS_CARD_AXI_HW_CTL_CLK>,
-			<&clock_gcc GCC_AGGRE_UFS_CARD_AXI_HW_CTL_CLK>,
+			<&clock_gcc GCC_UFS_CARD_AXI_CLK>,	/* vendor had GCC_UFS_CARD_AXI_HW_CTL_CLK(153) */
+			<&clock_gcc GCC_AGGRE_UFS_CARD_AXI_CLK>,	/* vendor had GCC_AGGRE_UFS_CARD_AXI_HW_CTL_CLK(5) */
 			<&clock_gcc GCC_UFS_CARD_AHB_CLK>,
-			<&clock_gcc GCC_UFS_CARD_UNIPRO_CORE_HW_CTL_CLK>,
+			<&clock_gcc GCC_UFS_CARD_UNIPRO_CORE_CLK>,	/* vendor had GCC_UFS_CARD_UNIPRO_CORE_HW_CTL_CLK(165) */
 			<&clock_gcc GCC_UFS_CARD_ICE_CORE_CLK>,
 			<&clock_rpmh RPMH_CXO_CLK>,
 			<&clock_gcc GCC_UFS_CARD_TX_SYMBOL_0_CLK>,
