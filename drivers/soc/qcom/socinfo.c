@@ -17,6 +17,8 @@
 
 #include <asm/unaligned.h>
 
+#include <soc/qcom/socinfo.h>
+
 /*
  * SoC version type with major number in the upper 16 bits and minor
  * number in the lower 16 bits.
@@ -205,6 +207,13 @@ struct soc_id {
 	unsigned int id;
 	const char *name;
 };
+
+/*
+ * alioth 6.1: the upstream driver keeps the platform version only in the
+ * debugfs node.  The vendor USB PHY driver needs the hardware country
+ * code that is encoded in it, so keep a copy here.
+ */
+static uint32_t socinfo_plat_ver;
 
 static const struct soc_id soc_id[] = {
 	{ 87, "MSM8960" },
@@ -660,6 +669,14 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
 			return -ENOMEM;
 	}
 
+	/*
+	 * alioth 6.1: keep the platform version (format >= 0.4) around for
+	 * get_hw_country_version().  The SMEM item is the same one the upstream
+	 * driver reads for its debugfs node.
+	 */
+	if (offsetofend(struct socinfo, plat_ver) <= item_size)
+		socinfo_plat_ver = le32_to_cpu(info->plat_ver);
+
 	qs->soc_dev = soc_device_register(&qs->attr);
 	if (IS_ERR(qs->soc_dev))
 		return PTR_ERR(qs->soc_dev);
@@ -684,6 +701,18 @@ static int qcom_socinfo_remove(struct platform_device *pdev)
 
 	return 0;
 }
+
+/*
+ * alioth 6.1: vendor export, copied from alioth-4.19/drivers/soc/qcom/socinfo.c.
+ * Returns the hardware country code encoded in the upper bits of the
+ * platform version.
+ */
+uint32_t get_hw_country_version(void)
+{
+	return (socinfo_plat_ver & HW_COUNTRY_VERSION_MASK) >>
+		HW_COUNTRY_VERSION_SHIFT;
+}
+EXPORT_SYMBOL(get_hw_country_version);
 
 static struct platform_driver qcom_socinfo_driver = {
 	.probe = qcom_socinfo_probe,
