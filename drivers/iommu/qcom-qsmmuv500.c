@@ -478,16 +478,22 @@ static void qsmmu_read_stream_table(struct qsmmu_device *qs)
 /**
  * qsmmu_pick_cb() - choose the context bank for a stream
  *
- * Preference order: the CB the firmware routed the SID to (that is the only
- * one that can work without touching the stream table), then the SID itself
- * if it is free (this is the naming convention these DTs use), then the first
- * free one.
+ * Vendor arm_smmu_alloc_cb() pulls from a bitmap starting at
+ * num_s2_context_banks (0 on this SMMU: ID1 0x20000005 -> NUMS2CB=0),
+ * i.e. the first free normal CB counting from 0.  The SID number is NOT a
+ * CB number.  Using sid-as-cbndx made gmu_kernel pick CB5, whose first
+ * writel_relaxed wedges the whole attach thread (measured: DIAG cbwr
+ * "CB5 SCTLR (0x0)=0x0" with no "done", while CB4 completed all 12 writes).
+ * Match the vendor allocator: scan from CB0 upward.
  */
 static int qsmmu_pick_cb(struct qsmmu_device *qs, u16 sid, u16 mask)
 {
 	unsigned int i;
 	int cb = -1;
 
+	/* Only honour a firmware-routed CB when the firmware actually handed
+	 * this SID off; our DT has 0 inherited SIDs, so this loop is normally
+	 * empty. */
 	for (i = 0; i < qs->num_sids; i++) {
 		if (!qsmmu_sid_match(&qs->sids[i], sid, mask))
 			continue;
@@ -495,18 +501,8 @@ static int qsmmu_pick_cb(struct qsmmu_device *qs, u16 sid, u16 mask)
 			return qs->sids[i].cbndx;
 	}
 
-	/* Second pass: exact stream-ID match, in case the DT mask widened the
-	 * first one onto an unrelated entry. */
-	for (i = 0; i < qs->num_sids; i++) {
-		if (qs->sids[i].sid != sid)
-			continue;
-		if (qs->sids[i].cbndx < qs->num_cb)
-			return qs->sids[i].cbndx;
-	}
-
-	if (sid < qs->num_cb && !test_bit(sid, qs->cb_used))
-		return sid;
-
+	/* First free CB from the bottom, exactly like
+	 * __arm_smmu_alloc_bitmap(context_map, num_s2_context_banks=0, ...). */
 	for (i = 0; i < qs->num_cb; i++) {
 		if (!test_bit(i, qs->cb_used)) {
 			cb = i;
@@ -516,6 +512,9 @@ static int qsmmu_pick_cb(struct qsmmu_device *qs, u16 sid, u16 mask)
 
 	if (cb < 0)
 		dev_err(qs->dev, "no free context bank for SID 0x%x\n", sid);
+	else
+		dev_info(qs->dev, "DIAG pick_cb: SID 0x%x -> CB%d (was sid-as-cbndx)\n",
+			 sid, cb);
 	return cb;
 }
 
