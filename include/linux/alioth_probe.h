@@ -69,20 +69,22 @@ struct task_struct;
  * ladder records right after it still land, so this bit is the A/B for "is the
  * instrument what kills the boot". */
 #define ALIOTH_OPT_NO_PAYLOAD		(1U << 12)
-/* Do not attach the GMU to the GPU SMMU at all; instead configure sCR0 so
- * unmatched streams bypass and the GMU can use plain physical addresses.
- * Two variants: bit 13 clears sCR0.USFCFG (the architected bit 10), bit 14
- * sets it.  kgsl stays nommu either way, which makes this diagnostic cheap:
- * it avoids the TCU context-bank window and tests the GMU's DDR path. */
+/* Force the GMU off the GPU SMMU (nommu, physical addresses) for an A/B.
+ * bit 13 asks for sCR0.USFCFG=0 (unmatched streams bypass), bit 14 for
+ * USFCFG=1 (abort).  MEASURED: USFCFG is locked at 1 -- a write of 0x230000
+ * reads back 0x230400 -- so both variants end up in the same place, and
+ * "physical addresses through bypass" is not a thing on this hardware.  The
+ * real path (no bit set) is the vendor one: attach gmu_user/gmu_kernel to a
+ * powered qsmmuv500 and hand the CM3 IOVAs (0x60000000). */
 #define ALIOTH_OPT_SMMU_USFCFG0		(1U << 13)
 #define ALIOTH_OPT_SMMU_USFCFG1		(1U << 14)
-/* Overwrite the CM3 ITCM with a 12-instruction stub before the release:
- * store 0xDEADBEEF into the GMU log (DDR), the HFI queue (DDR) and DTCM, then
- * loop.  Nothing about power, clock or firmware is involved any more -- either
- * the core executes, or it does not.  This is the tie-breaker between "the
- * platform never lets the CM3 run" and "the CM3 runs and dies inside the
- * firmware" (the poisoned log only proves the latter's absence, not the
- * former). */
+/* Overwrite the CM3 ITCM with a stub before the release.  The current stub
+ * writes its own control word into DTCM, then reads ITCM, DTCM and the GMU
+ * log buffer (handed over at gmu_mem_addr(), so IOVA when the SMMU is
+ * attached) and parks the results in DTCM, then wfi.  This is the tie-breaker
+ * between "the platform never lets the CM3 run", "the CM3 runs but its DDR
+ * accesses do not reach the address the host gave it" and "the CM3 runs and
+ * only the firmware is broken". */
 #define ALIOTH_OPT_CM3_STUB		(1U << 15)
 #define ALIOTH_OPT_ALL		0xffffU
 

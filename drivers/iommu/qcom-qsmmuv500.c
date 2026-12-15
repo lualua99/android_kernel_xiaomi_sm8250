@@ -45,6 +45,7 @@
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
+#include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
@@ -203,6 +204,10 @@ struct qsmmu_device {
 
 	struct clk_bulk_data	*clks;
 	int			num_clks;
+
+	/* "vdd" (gpu_cx_gdsc): the TCU lives in the GPU's CX power domain */
+	struct regulator_bulk_data	*gdscs;
+	int				num_gdscs;
 
 	struct iommu_device	iommu;
 	struct mutex		lock;		/* protects cb_used/sids/hw init */
@@ -935,6 +940,61 @@ static int qsmmu_hw_init(struct qsmmu_device *qs)
 	if (qs->hw_ready)
 		return 0;
 
+	/*
+	 * The SMMU's TCU half -- SMR/S2CR and the context banks, everything
+	 * from 0x800 up -- lives in the GPU's CX power domain.  The DT gives
+	 * the SMMU that domain as "vdd" (qcom,regulator-names = "vdd",
+	 * vdd-supply = <&gpu_cx_gdsc>), and the vendor 4.19 arm-smmu enables
+	 * exactly that regulator around its register accesses
+	 * (arm_smmu_init_regulators() + arm_smmu_enable_regulators()).
+	 * This driver only ever enabled the clocks.  At the moment
+	 * gmu_iommu_init() runs (inside kgsl's gmu_probe, ~1.3 s) the CX
+	 * domain is still off -- the GMU's own gmu_enable_gdsc() only runs
+	 * later, in gmu_start() -- so the TCU was unpowered: sCR0/ID
+	 * answered, 0x800 and up returned zeros or wedged the bus,
+	 * gcc_gpu_memnoc_gfx would not acknowledge, and the attach died in
+	 * CB programming.  Turn CX on here, before any register access, and
+	 * keep the vote while the domains are attached.
+	 */
+	if (!qs->gdscs) {
+		int n = of_property_count_strings(qs->dev->of_node,
+						  "qcom,regulator-names");
+
+		if (n > 0 && n <= 8) {
+			const char *cname;
+			struct property *prop;
+			int i = 0;
+
+			qs->gdscs = devm_kcalloc(qs->dev, n,
+					sizeof(*qs->gdscs), GFP_KERNEL);
+			if (!qs->gdscs)
+				return -ENOMEM;
+			of_property_for_each_string(qs->dev->of_node,
+					"qcom,regulator-names", prop, cname)
+				qs->gdscs[i++].supply = cname;
+			ret = devm_regulator_bulk_get(qs->dev, n, qs->gdscs);
+			if (ret) {
+				dev_warn(qs->dev,
+					 "cannot get SMMU regulators: %d\n",
+					 ret);
+				qs->gdscs = NULL;
+			} else {
+				qs->num_gdscs = n;
+			}
+		}
+	}
+	if (qs->num_gdscs) {
+		ret = regulator_bulk_enable(qs->num_gdscs, qs->gdscs);
+		dev_info(qs->dev,
+			 "DIAG pwr: %s enable=%d is_enabled=%d\n",
+			 qs->gdscs[0].supply, ret,
+			 regulator_is_enabled(qs->gdscs[0].consumer));
+		if (ret)
+			dev_warn(qs->dev,
+				 "failed to enable SMMU regulators: %d, continuing\n",
+				 ret);
+	}
+
 	if (!qs->clks) {
 		ret = clk_bulk_get_all(qs->dev, &qs->clks);
 		if (ret < 0) {
@@ -1140,6 +1200,8 @@ static int qsmmu_remove(struct platform_device *pdev)
 	iommu_device_sysfs_remove(&qs->iommu);
 	if (qs->num_clks)
 		clk_bulk_disable_unprepare(qs->num_clks, qs->clks);
+	if (qs->num_gdscs)
+		regulator_bulk_disable(qs->num_gdscs, qs->gdscs);
 	if (qsmmu_singleton == qs)
 		qsmmu_singleton = NULL;
 

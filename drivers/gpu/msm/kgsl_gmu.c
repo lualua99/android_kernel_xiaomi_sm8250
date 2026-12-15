@@ -196,11 +196,15 @@ static int alloc_and_map(struct gmu_device *gmu, struct gmu_memdesc *md,
  * gmu_mem_addr() - address the GMU must be told for a buffer
  * @md: the memory descriptor
  *
- * With the GMU IOMMU the GMU-visible address is md->gmuaddr, an IOVA carved
- * out of the per-context VMA.  Without it (this tree: no qsmmu-v500 driver, so
- * kgsl runs nommu) nothing maps that IOVA -- 0x60006000 is not even RAM -- and
- * every address handed to the CM3 (HFI queue, log) is unreachable.  In that
- * case the only address the GMU can use is the physical one.
+ * With the GMU IOMMU (the normal path: qcom-qsmmuv500 attaches both GMU
+ * context banks) the GMU-visible address is md->gmuaddr, an IOVA carved out of
+ * the per-context VMA, and the GPU SMMU translates it.  Only when the attach
+ * failed or was forced off (opt bits 13/14) is there no domain: nothing maps
+ * the IOVA then, so the fallback hands over the physical address.  That
+ * fallback is an experiment knob, not a working configuration: with the
+ * bootloader's SMR table empty and USFCFG locked, the GMU's SID 5 is
+ * unmatched, and the measured CM3 accesses read back data that is not what
+ * the host stored there.
  */
 uint64_t gmu_mem_addr(const struct gmu_memdesc *md)
 {
@@ -437,14 +441,21 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 	 * 0x800, so writes beyond that are silently posted and dropped and the
 	 * qsmmuv500 attach can never finish.
 	 *
-	 * So do not ask the SMMU for a mapping at all.  sCR0 is in the half
-	 * that answers, and once unidentified streams neither fault nor
-	 * abort, the GMU's own AHB master reaches DDR at plain physical
-	 * addresses -- exactly what kgsl's nommu path hands it.
-	 *
 	 * Two variants in one image: bit 13 clears sCR0.USFCFG (bit 10) so
-	 * unmatched streams bypass; bit 14 sets it so they abort.  Disable all
-	 * global fault reporting in either case, but preserve unrelated fields.
+	 * unmatched streams should bypass; bit 14 sets it so they abort.
+	 * Global fault reporting is disabled in either case, preserving
+	 * unrelated fields.
+	 *
+	 * MEASURED: sCR0.USFCFG cannot be changed from Linux -- with bit 13
+	 * set the write 0x230000 reads back as 0x230400 (md_g49_7674e8f3a3bf
+	 * /opt e450: "usfcfg=1 ... after=0x00230400 repaired=0").  Bits 1/2
+	 * (GFRE/GFIE) do take, so the block is writable; USFCFG is simply
+	 * held by the bootloader/secure side.  So "unmatched streams bypass"
+	 * is not achievable, and with an empty SMR table the GMU's SID 5 was
+	 * always the "abort" case.  What this path is good for, then, is only
+	 * "force nommu" (keep the GMU off the SMMU) as an A/B for the real
+	 * path -- the real path is the vendor one: attach the two GMU context
+	 * banks to a powered GPU SMMU and give the firmware IOVAs.
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG0) ||
 			ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG1)) {
