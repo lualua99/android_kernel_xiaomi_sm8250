@@ -16,6 +16,28 @@
 #include <linux/android_kabi.h>
 #include <uapi/linux/usb/charger.h>
 
+/*
+ * alioth 6.1: the vendor USB PHY drivers (drivers/usb/phy/phy-msm-snps-hs.c,
+ * phy-msm-ssusb-qmp.c) were written against the 4.19 header, which carries
+ * a set of board-level flags on top of the upstream ones.  They are copied
+ * verbatim from alioth-4.19/include/linux/usb/phy.h; the bit positions do
+ * not clash with anything upstream 6.1 defines here.
+ */
+#define ENABLE_DP_MANUAL_PULLUP	BIT(0)
+#define ENABLE_SECONDARY_PHY	BIT(1)
+#define PHY_HOST_MODE		BIT(2)
+#define PHY_CHARGER_CONNECTED	BIT(3)
+#define PHY_VBUS_VALID_OVERRIDE	BIT(4)
+#define DEVICE_IN_SS_MODE	BIT(5)
+#define PHY_LANE_A		BIT(6)
+#define PHY_LANE_B		BIT(7)
+#define PHY_HSFS_MODE		BIT(8)
+#define PHY_LS_MODE		BIT(9)
+#define PHY_USB_DP_CONCURRENT_MODE	BIT(10)
+#define EUD_SPOOF_DISCONNECT	BIT(11)
+#define EUD_SPOOF_CONNECT	BIT(12)
+#define PHY_SUS_OVERRIDE	BIT(13)
+
 enum usb_phy_interface {
 	USBPHY_INTERFACE_MODE_UNKNOWN,
 	USBPHY_INTERFACE_MODE_UTMI,
@@ -38,6 +60,8 @@ enum usb_phy_type {
 	USB_PHY_TYPE_UNDEFINED,
 	USB_PHY_TYPE_USB2,
 	USB_PHY_TYPE_USB3,
+	USB_PHY_TYPE_USB3_OR_DP,
+	USB_PHY_TYPE_USB3_AND_DP,
 };
 
 /* OTG defines lots of enumeration states before device reset */
@@ -163,8 +187,14 @@ struct usb_phy {
 	 * https://lore.kernel.org/linux-usb/20230607062500.24669-1-stanley_chang@realtek.com/
 	 * for details.  All other slots are for "normal" future ABI breaks in LTS updates
 	 */
-	ANDROID_KABI_RESERVE(0);
-	ANDROID_KABI_RESERVE(1);
+	/*
+	 * alioth 6.1: the vendor USB PHY drivers (drivers/usb/phy/phy-msm-snps-hs.c,
+	 * phy-msm-ssusb-qmp.c) drive the PHY reset and the DP pulse through two
+	 * callbacks that upstream 6.1 does not have.  They take the place of two
+	 * of the ABI reserve slots, which is what the reserve slots are for.
+	 */
+	int	(*reset)(struct usb_phy *x);
+	int	(*drive_dp_pulse)(struct usb_phy *x, unsigned int pulse_width);
 	ANDROID_KABI_RESERVE(2);
 	ANDROID_KABI_RESERVE(3);
 	ANDROID_KABI_RESERVE(4);
