@@ -211,8 +211,11 @@ def main():
     else:
         print(f"  newest record: {best[1]}")
         body = best[2].split(b"\n", 1)[1].decode("utf-8", "replace")
-        lines = [l for l in body.splitlines() if l.strip()]
-        for line in lines[-18:]:
+        # Do not clobber `lines`: every section from 1 onward greps the whole
+        # deduped dump (pureason / poff / wdt regs / ladder / hang samples),
+        # while the tail body is only the last 8 KiB of printk.
+        tail_lines = [l for l in body.splitlines() if l.strip()]
+        for line in tail_lines[-18:]:
             print(f"    {line}")
         verdicts.append(("last printk", "MEASURED", f"tail recorded at {best[0]} ms"))
 
@@ -242,10 +245,15 @@ def main():
     if hits:
         for h in hits[:4]:
             m = re.search(r"poff1=0x([0-9a-f]+)", h)
-            idx = int(m.group(1))
+            # POFF_REASON1 is a bitmap, not an index: vendor
+            # qpnp-power-on.c:2229 does ffs(poff_sts) - 1.  0x1=SOFT,
+            # 0x2=PS_HOLD, 0x4=PMIC_WD.  Parsing the raw value as a decimal
+            # index (and in base 10!) made 0x2 read as PMIC_WD.
+            raw = int(m.group(1), 16)
+            idx = raw.bit_length() - 1 if raw else 0
             print(f"  {h.strip()}")
-            print(f"     -> POFF_REASON1 index {idx}: {POFF.get(idx, 'unknown')}")
-            if idx:
+            print(f"     -> POFF_REASON1 bit{idx} (raw 0x{raw:x}): {POFF.get(idx, 'unknown')}")
+            if raw:
                 verdicts.append(("last power-off", "INFO", POFF.get(idx, f"index {idx}")))
     else:
         print("  missing: no qpnp-power-on / alioth_pon_reason in this build")
