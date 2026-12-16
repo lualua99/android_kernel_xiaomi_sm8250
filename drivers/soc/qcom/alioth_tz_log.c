@@ -100,14 +100,28 @@ struct tzdbg_log_pos_t {
 static void __iomem *tzdiag_base;	/* the diagnostic area itself */
 static u32 tzdiag_size;
 static struct tzdbg_t tzdiag_hdr;
-static struct tzdbg_log_pos_t tzlog_cur;	/* next byte we have not read */
 static bool tzlog_v2;			/* v2 uses u32 positions */
 static u32 tzlog_ring_len;
 static u32 tzlog_ring_off;
 static bool tzdiag_ready;
 
+/*
+ * Absolute read position in the ring: abs = wrap * ring_len + offset.  The
+ * ring is read forward from here; everything before it has been printed
+ * already.
+ */
+static u64 tzlog_cur_abs;
+
 /* How often the ring wrapped between two polls (data we did not see). */
 static u32 tzlog_truncations;
+
+/* The oldest byte still in the ring: one wrap earlier at the same offset. */
+static u64 tzlog_oldest_abs(u32 wrap_end, u32 off_end)
+{
+	if (!wrap_end)
+		return 0;
+	return (u64)(wrap_end - 1) * tzlog_ring_len + off_end;
+}
 
 /* Copy of the diagnostic area, refreshed by the poller. */
 static char tzdiag_copy[ALIOTH_TZDIAG_MAX_SIZE];
@@ -183,21 +197,22 @@ static void tzdbg_report_reset_stats(const char *diag)
 /*
  * Copy the new part of TZ's log ring into out[].
  *
- * Returns the number of bytes written (out is NUL terminated).  The ring
- * position is "next byte to write", so the new bytes are the half open
- * interval [cur.offset, end.offset).  If TZ wrapped the ring more than once
- * since our last read, the oldest bytes are gone and we restart at the
- * current end (same policy as the vendor reader).
+ * The ring is read with an absolute byte counter: abs = wrap * ring_len +
+ * offset.  The write pointer ("next byte to write") gives the newest byte,
+ * and the oldest byte still in the ring is one wrap earlier at the same
+ * offset -- so a fresh reader starts at (wrap-1, offset) and walks forward
+ * over at most one full ring.  That is what we want: TZ's own startup log,
+ * written before we probed, is exactly the interesting part.
+ *
+ * Returns the number of bytes written (out is NUL terminated).
  */
 static int tzdbg_read_new(const char *diag, char *out, size_t max)
 {
 	const char *ring = diag + tzlog_ring_off;
-	u32 wrap_start = tzlog_cur.wrap;
-	u32 wrap_end, wrap_cnt;
-	u32 off_start = tzlog_cur.offset;
-	u32 off_end, off;
+	u32 wrap_end, off_end, pos_size;
+	u64 end_abs, avail;
 	size_t len = 0;
-	const char *pos;
+	u32 off;
 
 	/* The position sits right in front of the ring bytes (tz_log.c:195). */
 	if (tzlog_v2) {
@@ -205,55 +220,42 @@ static int tzdbg_read_new(const char *diag, char *out, size_t max)
 
 		wrap_end = __le32_to_cpu(p[0]);
 		off_end = __le32_to_cpu(p[1]);
-		pos = ring + 8;
+		pos_size = 8;
 	} else {
 		const struct tzdbg_log_pos_t *p =
 			(const struct tzdbg_log_pos_t *)ring;
 
 		wrap_end = le16_to_cpu(p->wrap);
 		off_end = le16_to_cpu(p->offset);
-		pos = ring + sizeof(*p);
+		pos_size = sizeof(*p);
 	}
 
-	if (wrap_end >= wrap_start)
-		wrap_cnt = wrap_end - wrap_start;
-	else
-		wrap_cnt = 2;
+	end_abs = (u64)wrap_end * tzlog_ring_len + off_end;
 
-	/*
-	 * The ring position is "next byte to write", so the fresh bytes are
-	 * the half open interval [start, end).
-	 *
-	 * wrap_cnt == 0 is the normal case: the write pointer did not wrap
-	 * since our last read and [off_start, off_end) is exactly what TZ
-	 * added.
-	 *
-	 * wrap_cnt >= 1 means the pointer went around the end at least once
-	 * between two reads.  The bytes at the head [0, off_end) are then the
-	 * newest ones, while the tail [off_start, ring_len) may or may not
-	 * have been written after our last read.  The vendor reader
-	 * (alioth-4.19 tz_log.c:735) mixes these two cases up and can end up
-	 * copying a whole ring of stale bytes, so we do not follow it here:
-	 * we take the head only and say that something was skipped.
-	 */
-	if (wrap_cnt) {
+	if (end_abs < tzlog_cur_abs) {
+		/* TZ's wrap counter went backwards: resync to the oldest byte
+		 * that is still in the ring. */
+		tzlog_cur_abs = tzlog_oldest_abs(wrap_end, off_end);
+	}
+
+	avail = end_abs - tzlog_cur_abs;
+	if (avail > tzlog_ring_len) {
+		/* More than one ring of data: the oldest part is gone. */
 		if (tzlog_truncations++ == 0)
-			pr_warn("alioth: tzlog: ring wrapped (%u) between polls, some bytes skipped\n",
-				wrap_cnt);
-		tzlog_cur.wrap = (u16)wrap_end;
-		tzlog_cur.offset = (u16)off_end;
-		off = off_end;
-	} else {
-		off = off_start;
+			pr_warn("alioth: tzlog: ring wrapped between polls, oldest bytes lost\n");
+		tzlog_cur_abs = end_abs - tzlog_ring_len;
+		avail = tzlog_ring_len;
 	}
 
-	while (off != off_end && len + 1 < max) {
-		out[len++] = pos[off];
+	off = (u32)(tzlog_cur_abs % tzlog_ring_len);
+	while (avail && len + 1 < max) {
+		out[len++] = ring[pos_size + off];
 		off = (off + 1) % tzlog_ring_len;
+		avail--;
+		tzlog_cur_abs++;
 	}
 	out[len] = '\0';
 
-	tzlog_cur.offset = (u16)off;
 	return (int)len;
 }
 
@@ -387,21 +389,25 @@ static int tz_log_probe(struct platform_device *pdev)
 	tzlog_ring_len = tzdiag_hdr.ring_len;
 	tzlog_v2 = enlarged;
 
-	/* Start reading at the current end of the ring: whatever TZ wrote
-	 * before we got here belongs to the previous boot and is gone with
-	 * DRAM anyway. */
+	/*
+	 * Start reading at the *oldest* byte still in the ring, not at the
+	 * write pointer: TZ wrote its startup log before we probed, and that
+	 * log is the whole point.  Reading from the write pointer instead
+	 * would skip exactly the interesting part (measured: an empty ring on
+	 * the first attempt).
+	 */
 	if (tzlog_v2) {
 		const u32 *p = (const u32 *)(tzdiag_copy + tzlog_ring_off);
 
-		tzlog_cur.wrap = (u16)le32_to_cpu(p[0]);
-		tzlog_cur.offset = (u16)le32_to_cpu(p[1]);
+		tzlog_cur_abs = tzlog_oldest_abs(le32_to_cpu(p[0]),
+						 le32_to_cpu(p[1]));
 	} else {
 		const struct tzdbg_log_pos_t *p =
 			(const struct tzdbg_log_pos_t *)
 			(tzdiag_copy + tzlog_ring_off);
 
-		tzlog_cur.wrap = le16_to_cpu(p->wrap);
-		tzlog_cur.offset = le16_to_cpu(p->offset);
+		tzlog_cur_abs = tzlog_oldest_abs(le16_to_cpu(p->wrap),
+						 le16_to_cpu(p->offset));
 	}
 
 	tzdiag_ready = true;

@@ -1149,6 +1149,23 @@ static void alioth_bb_take(void)
 #define ALIOTH_LADDER_SLOTS	64
 #define ALIOTH_LADDER_MAGIC	0x4c444144U	/* "DADL" */
 
+/*
+ * Layout of the minidump partition, in 4 KiB blocks:
+ *
+ *	[0, 5120)	 the kmsg snapshot window (20 MiB)
+ *	[5120, 5184)	 the write ladder (64 slots)
+ *	[5184, 5192)	 the text tail (8 slots, the last 8 KiB of printk)
+ *	[5192, 5200)	 the hang samples (8 slots, one per sampling round)
+ *
+ * The last two are defined here rather than next to their users, because the
+ * hang sampler (which comes earlier in this file) needs the tail's offset to
+ * place its own area.
+ */
+#define ALIOTH_TAIL_BYTES	8192
+#define ALIOTH_TAIL_SLOTS	8
+#define ALIOTH_TAIL_OFF		(ALIOTH_LADDER_OFF + \
+				 ALIOTH_LADDER_SLOTS * ALIOTH_BLOCK_SIZE)
+
 struct alioth_ladder_rec {
 	u32 magic;
 	u32 seq;
@@ -1564,6 +1581,56 @@ static void alioth_hang_anom(u32 kind, unsigned int cpu, u64 arg)
 	dcache_clean_poc(start, end);
 }
 
+/*
+ * Publish one round of hang samples to the minidump partition.
+ *
+ * The samples themselves live in DDR, which this machine's reset takes with
+ * it: the black box boot counter reads 1 on every boot, so nothing in DDR
+ * survives to be read by the next boot.  The partition does survive, so the
+ * last rounds are copied there as plain text, one 4 KiB slot each, rotating.
+ * A dump then says where every CPU was in the last second before the
+ * machine stopped -- which is the one thing the kmsg window cannot say,
+ * because the thread that writes it dies with the machine.
+ */
+#define ALIOTH_HANGP_SLOTS	8
+#define ALIOTH_HANGP_OFF	(ALIOTH_TAIL_OFF + \
+				 ALIOTH_TAIL_SLOTS * ALIOTH_BLOCK_SIZE)
+
+static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
+				 u32 miss_mask)
+{
+	/* Static: this runs from a kthread whose frame is already deep, and
+	 * 4 KiB there trips -Wframe-larger-than. */
+	static char rec[ALIOTH_BLOCK_SIZE];
+	unsigned int cpu, len = 0;
+	u32 slot;
+
+	len += scnprintf(rec + len, sizeof(rec) - len,
+			 "==== hang t=%llums seq=%u miss=0x%x cpus=%u ====\n",
+			 (unsigned long long)div_u64(a->hdr.t_ns, 1000000),
+			 seq, miss_mask, a->hdr.ncpu);
+
+	for (cpu = 0; cpu < ALIOTH_HANG_CPUS && len + 256 < sizeof(rec); cpu++) {
+		const struct alioth_hang_cpu *c = &a->cpu[cpu];
+		char comm[TASK_COMM_LEN];
+
+		if (!c->ack && !c->miss)
+			continue;
+		memcpy(comm, c->comm, TASK_COMM_LEN);
+		comm[TASK_COMM_LEN - 1] = '\0';
+		len += scnprintf(rec + len, sizeof(rec) - len,
+				 "cpu%u ack=%u pc=%px sp=%px comm=%s preempt=%u irqoff=%d miss=%u lr=%px\n",
+				 cpu, c->ack, (void *)(unsigned long)c->pc,
+				 (void *)(unsigned long)c->sp, comm,
+				 c->preempt, (int)c->irqoff, c->miss,
+				 (void *)(unsigned long)c->lr);
+	}
+
+	slot = seq % ALIOTH_HANGP_SLOTS;
+	alioth_submit_block(ALIOTH_HANGP_OFF +
+			    (loff_t)slot * ALIOTH_BLOCK_SIZE, rec);
+}
+
 static int alioth_hang_thread(void *unused)
 {
 	struct alioth_hang_area *a = alioth_hang_area();
@@ -1628,6 +1695,15 @@ static int alioth_hang_thread(void *unused)
 			a->hdr.miss_total++;
 		dsb(sy);
 		dcache_clean_poc((unsigned long)a, (unsigned long)a + sizeof(a->hdr));
+
+		/*
+		 * Publish the round to the minidump partition.  The samples in
+		 * DDR are gone after the reset (measured: the black box boot
+		 * counter reads 1 on every boot), but the partition is not, so
+		 * this is the only copy that survives to tell us where each
+		 * CPU was when the machine stopped.
+		 */
+		alioth_hang_publish(a, seq, miss_mask);
 
 		alioth_spin_ms(ALIOTH_HANG_PERIOD_MS);
 	}
@@ -4930,11 +5006,6 @@ static void alioth_tz_log_capture(void)
  * submit as the ladder -- four times a second, 4 KiB of text each time, in
  * eight rotating slots after the ladder.  The panic hook flushes it too.
  */
-#define ALIOTH_TAIL_BYTES	8192
-#define ALIOTH_TAIL_SLOTS	8
-#define ALIOTH_TAIL_OFF		(ALIOTH_LADDER_OFF + \
-				 ALIOTH_LADDER_SLOTS * ALIOTH_BLOCK_SIZE)
-
 static char alioth_tail_buf[ALIOTH_TAIL_BYTES];
 static u32 alioth_tail_len;
 static DEFINE_SPINLOCK(alioth_tail_lock);

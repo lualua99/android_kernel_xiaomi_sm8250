@@ -121,6 +121,10 @@ def decode_pureason(hexval):
 # records, {magic, seq, tag, sum, t_ms, arg, pad}.
 LADDER_OFF = 20 * 1024 * 1024
 LADDER_SLOTS = 64
+TAIL_OFF = LADDER_OFF + LADDER_SLOTS * 4096
+TAIL_SLOTS = 8
+HANGP_OFF = TAIL_OFF + TAIL_SLOTS * 4096
+HANGP_SLOTS = 8
 LADDER_MAGIC = 0x4C444144
 
 
@@ -189,7 +193,6 @@ def main():
                                  f"{b} beats ~ {b * 250} ms, mask=0x{mask}"))
 
     section("0c text tail -- the last 8 KiB of printk, four times a second")
-    TAIL_OFF = LADDER_OFF + LADDER_SLOTS * 4096
     best = None
     try:
         with open(path, "rb") as f:
@@ -309,6 +312,36 @@ def main():
             verdicts.append(("TZ log", "EMPTY", "TZ wrote nothing new"))
         for h in grep(lines, r"alioth: tzlog: ring wrapped")[:1]:
             print(f"  {h.strip()}")
+
+    section("3c hang samples (per-CPU state, survives the reset)")
+    try:
+        with open(path, "rb") as f:
+            f.seek(HANGP_OFF)
+            blob = f.read(HANGP_SLOTS * 4096)
+    except OSError:
+        blob = b""
+    rounds = []
+    for i in range(HANGP_SLOTS):
+        rec = blob[i * 4096:(i + 1) * 4096]
+        if not rec.startswith(b"==== hang"):
+            continue
+        head = rec.split(b"\n", 1)[0].decode("utf-8", "replace")
+        m = re.search(r"t=(\d+)ms seq=(\d+)", head)
+        if m:
+            rounds.append((int(m.group(2)), int(m.group(1)), rec))
+    if not rounds:
+        print("  missing: opt 0100 off, or no sampling round was published")
+    else:
+        rounds.sort()
+        print(f"  {len(rounds)} round(s) published; newest:")
+        for seq, t_ms, rec in rounds[-2:]:
+            body = rec.decode("utf-8", "replace")
+            for line in body.splitlines():
+                if line.strip():
+                    print("    " + line[:150])
+        verdicts.append(("hang samples", "PRESENT",
+                         f"{len(rounds)} rounds, newest seq={rounds[-1][0]} "
+                         f"t={rounds[-1][1]}ms"))
 
     section("4  bbl -- which step of the previous dump died")
     hits = grep(lines, r"alioth: bbl recap|alioth: bbl +\d+ tag=", 80)
