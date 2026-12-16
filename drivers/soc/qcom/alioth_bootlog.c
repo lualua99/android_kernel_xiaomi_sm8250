@@ -1596,6 +1596,43 @@ static void alioth_hang_anom(u32 kind, unsigned int cpu, u64 arg)
 #define ALIOTH_HANGP_OFF	(ALIOTH_TAIL_OFF + \
 				 ALIOTH_TAIL_SLOTS * ALIOTH_BLOCK_SIZE)
 
+/*
+ * The last SMC each CPU called, from the per-CPU breadcrumb ring in the hang
+ * area.  A CPU whose newest breadcrumb is an ENTER without a matching EXIT
+ * went into EL3 and did not come back -- the signature of the old "smc
+ * 0x72000101 enter, no exit" dumps, and the only per-CPU proof that a hang
+ * was in the secure world rather than in a driver.
+ */
+static void alioth_hang_publish_marks(const struct alioth_hang_area *a,
+				      char *rec, size_t size, unsigned int *len)
+{
+	unsigned int cpu, j;
+
+	for (cpu = 0; cpu < ALIOTH_HANG_CPUS && *len + 128 < size; cpu++) {
+		const struct alioth_mark_rec *ring = a->mark[cpu];
+		const struct alioth_mark_rec *last = NULL;
+
+		for (j = 0; j < ALIOTH_MARK_SLOTS; j++) {
+			if (!ring[j].tag)
+				continue;
+			if (!last || ring[j].seq > last->seq)
+				last = &ring[j];
+		}
+		if (!last)
+			continue;
+
+		*len += scnprintf(rec + *len, size - *len,
+				   "mark cpu=%u tag=%u arg=%#llx t=%llums%s\n",
+				   cpu, last->tag,
+				   (unsigned long long)last->arg,
+				   (unsigned long long)
+				   div_u64(last->t_ns, 1000000),
+				   (last->tag == ALIOTH_MARK_SMC_ENTER ||
+				    last->tag == ALIOTH_MARK_TA_ENTER) ?
+				   " OPEN" : "");
+	}
+}
+
 static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
 				 u32 miss_mask)
 {
@@ -1627,6 +1664,7 @@ static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
 	}
 
 	slot = seq % ALIOTH_HANGP_SLOTS;
+	alioth_hang_publish_marks(a, rec + len, sizeof(rec) - len, &len);
 	alioth_submit_block(ALIOTH_HANGP_OFF +
 			    (loff_t)slot * ALIOTH_BLOCK_SIZE, rec);
 }
