@@ -8,8 +8,10 @@
 #   <Image>   arch/arm64/boot/Image from CI (uncompressed, carries the
 #             "alioth.probe=", "alioth.grep=" and "alioth.opt=" fields)
 #   <gate>    1..2 decimal digits, the probe site (49 = the dump gate)
-#   <opt>     1..4 hex digits, the runtime option mask
+#   <opt>     1..5 hex digits, the runtime option mask
 #             bit0 NO_KGSL, bit1 NO_SPLASH, bit2 KGSL_VERBOSE, bit3 NO_TASKS
+#             bit8 HANG_SAMPLE, bit10 HB, bit11 QUIET_CONSOLE, bit12 NO_PAYLOAD
+#             bit15 CM3_STUB, bit16 NO_PARTITION_IO, bit17 NO_SDAM
 #   [grep]    optional comma separated on-screen keyword list
 #
 # Output image: $ALIOTH_OUT_DIR/boot_g<gate>_<sha>_opt<opt>.img, default
