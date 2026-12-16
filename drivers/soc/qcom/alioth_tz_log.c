@@ -106,6 +106,9 @@ static u32 tzlog_ring_len;
 static u32 tzlog_ring_off;
 static bool tzdiag_ready;
 
+/* How often the ring wrapped between two polls (data we did not see). */
+static u32 tzlog_truncations;
+
 /* Copy of the diagnostic area, refreshed by the poller. */
 static char tzdiag_copy[ALIOTH_TZDIAG_MAX_SIZE];
 
@@ -217,21 +220,36 @@ static int tzdbg_read_new(const char *diag, char *out, size_t max)
 	else
 		wrap_cnt = 2;
 
-	if (wrap_cnt > 1) {
-		/* Our start is stale: TZ overwrote what we had not read. */
-		tzlog_cur.wrap = (u16)(wrap_end - 1);
-		tzlog_cur.offset = (u16)((off_end + 1) % tzlog_ring_len);
-	} else if (wrap_cnt == 1 && off_end > off_start) {
-		/* The end has overwritten our start. */
-		tzlog_cur.offset = (u16)((off_end + 1) % tzlog_ring_len);
+	/*
+	 * The ring position is "next byte to write", so the fresh bytes are
+	 * the half open interval [start, end).
+	 *
+	 * wrap_cnt == 0 is the normal case: the write pointer did not wrap
+	 * since our last read and [off_start, off_end) is exactly what TZ
+	 * added.
+	 *
+	 * wrap_cnt >= 1 means the pointer went around the end at least once
+	 * between two reads.  The bytes at the head [0, off_end) are then the
+	 * newest ones, while the tail [off_start, ring_len) may or may not
+	 * have been written after our last read.  The vendor reader
+	 * (alioth-4.19 tz_log.c:735) mixes these two cases up and can end up
+	 * copying a whole ring of stale bytes, so we do not follow it here:
+	 * we take the head only and say that something was skipped.
+	 */
+	if (wrap_cnt) {
+		if (tzlog_truncations++ == 0)
+			pr_warn("alioth: tzlog: ring wrapped (%u) between polls, some bytes skipped\n",
+				wrap_cnt);
+		tzlog_cur.wrap = (u16)wrap_end;
+		tzlog_cur.offset = (u16)off_end;
+		off = off_end;
+	} else {
+		off = off_start;
 	}
 
-	off = tzlog_cur.offset;
 	while (off != off_end && len + 1 < max) {
 		out[len++] = pos[off];
 		off = (off + 1) % tzlog_ring_len;
-		if (off == 0)
-			tzlog_cur.wrap++;
 	}
 	out[len] = '\0';
 

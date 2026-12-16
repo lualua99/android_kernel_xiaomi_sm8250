@@ -274,6 +274,42 @@ def main():
     else:
         print("  missing: opt 0080 off, or this dump predates f99ac60e3")
 
+    section("3b TZ diagnostic area (the secure side's own log)")
+    hits = grep(lines, r"alioth: tzlog: diag magic")
+    if not hits:
+        print("  missing: this build has no CONFIG_ALIOTH_TZ_LOG "
+              "(or the node did not probe)")
+    else:
+        print(f"  {hits[0].strip()}")
+        for h in grep(lines, r"alioth: tzlog: offsets")[:1]:
+            print(f"  {h.strip()}")
+        # TZ's own reset table: reset type + counter per CPU.
+        rst = grep(lines, r"alioth: tzlog: reset cpu=")
+        for h in rst:
+            print(f"  {h.strip()}")
+        if rst:
+            types = sorted(set(re.findall(r"type=0x([0-9a-f]+)", "\n".join(rst))))
+            verdicts.append(("TZ reset types", ",".join(types),
+                             "from TZ's own reset table"))
+        else:
+            verdicts.append(("TZ reset types", "NONE",
+                             "TZ did not report a reset table"))
+        # The log text itself: this is the answer to "what did the secure
+        # side say before it pulled PS_HOLD".
+        text = [ln for ln in lines if "alioth: tzlog: " in ln
+                and "diag magic" not in ln and "offsets" not in ln
+                and "reset cpu=" not in ln and "ring head" not in ln]
+        if text:
+            print(f"  TZ log lines: {len(text)}")
+            for ln in text[-12:]:
+                print("    " + ln.strip()[:160])
+            verdicts.append(("TZ log", "PRESENT", f"{len(text)} lines"))
+        else:
+            print("  TZ log lines: none (TZ wrote nothing new)")
+            verdicts.append(("TZ log", "EMPTY", "TZ wrote nothing new"))
+        for h in grep(lines, r"alioth: tzlog: ring wrapped")[:1]:
+            print(f"  {h.strip()}")
+
     section("4  bbl -- which step of the previous dump died")
     hits = grep(lines, r"alioth: bbl recap|alioth: bbl +\d+ tag=", 80)
     if not hits:
