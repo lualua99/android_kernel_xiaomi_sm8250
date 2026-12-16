@@ -28,6 +28,7 @@ GREP = b"alioth.grep="
 GREP_LEN = 48
 OPT = b"alioth.opt="
 OPT_LEN = 5
+HEXBYTES = b"0123456789abcdef"
 
 
 def align(x, p=PAGE):
@@ -49,19 +50,19 @@ def find_all(buf, token):
 
 
 def parse_opt(text):
-    """Normalise the 7th argument to five lowercase hex digits."""
+    """Parse the 7th argument into a number; the width is the Image's."""
     s = text.strip()
     if s[:2].lower() == '0x':
         s = s[2:]
-    if len(s) > OPT_LEN:
-        return None, f"opt '{text}' is longer than {OPT_LEN} hex digits"
     if not s:
-        s = '0'
+        return 0, None
     try:
         value = int(s, 16)
     except ValueError:
         return None, f"opt '{text}' is not hexadecimal"
-    return b'%05x' % value, None
+    if value > 0xfffff:
+        return None, f"opt '{text}' does not fit in 20 bits"
+    return value, None
 
 
 def main():
@@ -78,7 +79,7 @@ def main():
     # A hand written call that forgets the empty grep placeholder passes the
     # opt mask as grep: it lands in alioth.grep and the opt field silently
     # stays 0000.  Warn instead of guessing which field was meant.
-    if opt_arg is None and re.fullmatch(r'[0-9a-fA-F]{1,4}', grep):
+    if opt_arg is None and re.fullmatch(r'[0-9a-fA-F]{1,5}', grep):
         print(f"warning: 6th argument '{grep}' looks like an opt mask, not a "
               f"grep list; for an opt mask pass an empty grep first: "
               f"... {site} {out} '' {grep}", file=sys.stderr)
@@ -122,8 +123,25 @@ def main():
             print(f"expected exactly one opt field, found {len(hits)}")
             return 1
         opos = hits[0] + len(OPT)
-        old_opt = bytes(img[opos:opos + OPT_LEN]).decode(errors='replace')
-        img[opos:opos + OPT_LEN] = new_opt
+        # The field is fixed width, but its width grew with the kernel: the
+        # images before 18fbd92e8 carry four hex digits, the ones after it
+        # five (bit16 NO_PARTITION_IO, bit17 NO_SDAM).  Read the width from
+        # the image instead of assuming one, so an old image can still be
+        # packaged (and says so when the opt does not fit).
+        width = 0
+        while opos + width < len(img) and \
+                img[opos + width:opos + width + 1].lower() in HEXBYTES:
+            width += 1
+        if width == 0:
+            print(f"the opt field in this Image holds no hex digits")
+            return 1
+        if new_opt >= (1 << (4 * width)):
+            print(f"this Image's opt field holds {width} hex digits, the opt "
+                  f"needs more: it needs the 5-digit build "
+                  f"(kernel 18fbd92e8 or later)")
+            return 1
+        old_opt = bytes(img[opos:opos + width]).decode(errors='replace')
+        img[opos:opos + width] = (b'%0*x' % (width, new_opt))
 
     _, ksize, _ = struct.unpack_from('<QQQ', img, 8)
     hdr = bytearray(img[:64])
@@ -156,7 +174,7 @@ def main():
               f"total {len(body)} -> {out}")
     else:
         print(f"gate {old} -> {site}, grep '{old_grep}' -> '{grep}', "
-              f"opt {old_opt} -> {new_opt.decode()}, "
+              f"opt {old_opt} -> {new_opt:0{width}x}, "
               f"kernel {len(kernel)}, ramdisk {len(ramdisk)}, "
               f"total {len(body)} -> {out}")
         k_off = align(hsize)
