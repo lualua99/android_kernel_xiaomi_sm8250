@@ -27,7 +27,7 @@ TOKEN = b"alioth.probe="
 GREP = b"alioth.grep="
 GREP_LEN = 48
 OPT = b"alioth.opt="
-OPT_LEN = 4
+OPT_LEN = 5
 
 
 def align(x, p=PAGE):
@@ -49,7 +49,7 @@ def find_all(buf, token):
 
 
 def parse_opt(text):
-    """Normalise the 7th argument to four lowercase hex digits."""
+    """Normalise the 7th argument to five lowercase hex digits."""
     s = text.strip()
     if s[:2].lower() == '0x':
         s = s[2:]
@@ -61,7 +61,7 @@ def parse_opt(text):
         value = int(s, 16)
     except ValueError:
         return None, f"opt '{text}' is not hexadecimal"
-    return b'%04x' % value, None
+    return b'%05x' % value, None
 
 
 def main():

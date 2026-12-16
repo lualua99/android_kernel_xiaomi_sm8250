@@ -62,10 +62,10 @@ esac
 OPT=${OPT#0x}
 OPT=${OPT#0X}
 case $OPT in
-''|*[!0-9a-fA-F]*) echo "opt must be 1-4 hex digits, got '$OPT'" >&2; exit 2 ;;
+''|*[!0-9a-fA-F]*) echo "opt must be 1-5 hex digits, got '$OPT'" >&2; exit 2 ;;
 esac
-[ ${#OPT} -le 4 ] || { echo "opt must fit in 4 hex digits, got '$OPT'" >&2; exit 2; }
-OPTN=$(printf '%04x' "$((16#$OPT))")
+[ ${#OPT} -le 5 ] || { echo "opt must fit in 5 hex digits, got '$OPT'" >&2; exit 2; }
+OPTN=$(printf '%05x' "$((16#$OPT))")
 
 [ -f "$IMG" ] || { echo "no such Image: $IMG" >&2; exit 2; }
 [ -f "$TPL" ] || { echo "no such template boot image: $TPL (set ALIOTH_TPL)" >&2; exit 2; }
@@ -107,7 +107,10 @@ cat <<EOF
 
 # ============================================================================
 # round plan: gate=$GATE opt=$OPTN (bit0 NO_KGSL, bit1 NO_SPLASH,
-#             bit2 KGSL_VERBOSE, bit3 NO_TASKS)  variant g$SHA
+#             bit2 KGSL_VERBOSE, bit3 NO_TASKS, bit8 HANG_SAMPLE,
+#             bit10 HB, bit11 QUIET_CONSOLE, bit12 NO_PAYLOAD,
+#             bit15 CM3_STUB, bit16 NO_PARTITION_IO, bit17 NO_SDAM)
+#             variant g$SHA
 #   host image : $OUT
 #   fastboot   : $WIN
 # ============================================================================

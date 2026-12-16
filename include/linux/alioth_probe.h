@@ -13,7 +13,7 @@ struct task_struct;
  * so one build can be asked about any single point without rebuilding.  See
  * drivers/soc/qcom/alioth_bootlog.c for the gate itself.
  *
- * "alioth.opt=XXXX" is the second patchable field: four hex digits of runtime
+ * "alioth.opt=XXXXX" is the second patchable field: five hex digits of runtime
  * option bits.  One image can therefore also be asked several different
  * questions (bind the GPU or not, seed the splash or not, ...) instead of
  * costing a CI round each.  tools/alioth/pack2.py writes both fields.
@@ -87,6 +87,32 @@ struct task_struct;
  * only the firmware is broken". */
 #define ALIOTH_OPT_CM3_STUB		(1U << 15)
 #define ALIOTH_OPT_ALL		0xffffU
+
+/*
+ * Bit 16: never touch the minidump partition.  The write ladder, the text
+ * tail, the hang samples and the snapshot all go through the block layer,
+ * and the block layer is where the boot stops: the first write that did not
+ * come back within ALIOTH_WRITE_TIMEOUT_MS used to abort the whole round,
+ * so one slow block froze the entire instrument while the kernel kept
+ * running (measured: the write ladder's "inflight" count grows
+ * monotonically from 0 to 45 between 14.8 s and 18.4 s, and the last
+ * ROUND_WRITE_IN is never followed by a ROUND_WRITE_OUT).
+ *
+ * With this bit the probe does no block I/O at all, which is the one
+ * experiment that separates "the machine resets because of something the
+ * probe does to the storage" from "the machine resets on its own".
+ */
+#define ALIOTH_OPT_NO_PARTITION_IO	(1U << 16)
+
+/*
+ * Bit 17: never write the PMIC scratch memory.  The heartbeat writes 16
+ * bytes to the SDAM four times a second, and one of the five candidate
+ * offsets is rejected by the driver every single time ("Invalid write
+ * offset 0x40 len=16"), so the PMIC sees SPMI traffic that nobody asked
+ * for.  The SDAM is also where the vendor's crash reason lives, so it is
+ * worth knowing whether it is our traffic that upsets the PMIC.
+ */
+#define ALIOTH_OPT_NO_SDAM		(1U << 17)
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through

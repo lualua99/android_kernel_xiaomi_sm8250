@@ -312,6 +312,14 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 	sector_t nblocks, i;
 	size_t total;
 	int ret = 0;
+	unsigned int failed = 0;
+	unsigned long deadline;
+
+	/* Skipping a failed block instead of giving the round up only works
+	 * with a budget: every timeout costs ALIOTH_WRITE_TIMEOUT_MS, and the
+	 * first round walks 1 MiB (256 blocks), so a storage that never
+	 * answers would otherwise keep this thread busy for minutes. */
+	deadline = jiffies + msecs_to_jiffies(ALIOTH_WRITE_TIMEOUT_MS * 2);
 
 	/* The block size is set once, when the handle is acquired: calling
 	 * set_blocksize() from every write (there are three writers) takes
@@ -355,17 +363,40 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 		ret = alioth_sync_buffer_bounded(bh);
 		brelse(bh);
 		if (ret) {
-			/* Once the block layer stops answering, walking the whole
-			 * payload at 3 s per block would keep this thread busy for
-			 * minutes and hide the very round that failed.  Give the
-			 * round up and say so on the ladder. */
-			alioth_ladder(0, ALIOTH_LADDER_PAYLOAD_FAIL,
-				      (u64)i << 32 | (u32)(-ret));
-			break;
+			/*
+			 * Do NOT give the round up here.  One block that does
+			 * not come back within the timeout used to abort the
+			 * whole snapshot, and that is what froze the
+			 * instrument for the rest of the boot: the live slot
+			 * kept the last good round (round=25 with a body
+			 * that ended at "dump 24"), the text tail stopped
+			 * growing and the write ladder's inflight count
+			 * grew monotonically, while the kernel itself kept
+			 * running (the heartbeat printed until 16.8 s).
+			 *
+			 * The block that timed out stays locked until its
+			 * write completes, so the next attempt on it fails
+			 * with -EAGAIN; every other block of the window is
+			 * still worth writing.  Report the first failure
+			 * and count the rest.
+			 */
+			if (!failed)
+				alioth_ladder(0, ALIOTH_LADDER_PAYLOAD_FAIL,
+					      (u64)i << 32 | (u32)(-ret));
+			failed++;
+			ret = 0;
+			/* Budget spent: stop here, but still leave the rest of
+			 * the window to the next round. */
+			if (time_after(jiffies, deadline))
+				break;
+			continue;
 		}
 	}
 	if (!start)
 		alioth_payload_cleared = true;
+
+	if (failed)
+		ret = -ETIMEDOUT;
 
 	return ret;
 }
@@ -433,6 +464,15 @@ static int alioth_write_oops(const char *buf, size_t len)
 	dev_t by_size = 0, by_oops = 0;
 	char by_oops_name[32] = "";
 	int ma, minor;
+
+	/* ALIOTH_OPT_NO_PARTITION_IO: do not even open the partition.  The
+	 * scan below walks every minor of every block device, and opening
+	 * the target takes the block layer's locks; the point of the option
+	 * is that this probe does no block I/O at all, so the question
+	 * "does the machine still reset without us touching the storage"
+	 * gets a clean answer. */
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return 0;
 
 
 	/* Every round used to walk the partition table again.  Once vold and
@@ -1194,6 +1234,8 @@ static bool alioth_submit_block(loff_t off, const char *buf)
 {
 	struct buffer_head *bh;
 
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return false;
 	if (!alioth_dump_bdev)
 		return false;
 	bh = __getblk(alioth_dump_bdev, off / ALIOTH_BLOCK_SIZE,
@@ -1228,6 +1270,8 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 	u32 seq, sum;
 	unsigned int try;
 
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return;
 	if (!alioth_dump_bdev)
 		return;
 	if (READ_ONCE(alioth_dump_bytes) <
@@ -1441,15 +1485,43 @@ static struct alioth_hang_area *alioth_hang_area(void)
 		((unsigned long)__va(ALIOTH_BB_PHYS) + ALIOTH_HANG_OFF);
 }
 
-/* CNTVCT as ns.  Deliberately not ktime_get_*(): see the note above. */
+/*
+ * CNTVCT as ns, anchored to ktime.
+ *
+ * The first version converted the absolute counter value:
+ *
+ *	div_u64(cyc * 1000ULL, (u32)div_u64(freq, 1000))
+ *
+ * which is only as good as the assumption that the counter starts at zero.
+ * It does not: CNTVCT_EL0 keeps counting across the bootloader's run, so
+ * the absolute value carries an unknown epoch, and the dumps came out with
+ * every sample stamped "t=27ms" - a number that never moved, because it
+ * was the epoch and not the time.  Anchoring once against ktime_get_ns()
+ * and adding the delta afterwards cannot be wrong about the epoch.
+ *
+ * ktime_get_ns() is only used for the anchor, which is taken in thread
+ * context: the ack path must not call it (see the rules above).
+ */
+static u64 alioth_hang_t0_cyc;
+static u64 alioth_hang_t0_ns;
+static u64 alioth_hang_freq;
+
+static void alioth_hang_time_init(void)
+{
+	alioth_hang_freq = read_sysreg(cntfrq_el0);
+	alioth_hang_t0_cyc = read_sysreg(cntvct_el0);
+	alioth_hang_t0_ns = ktime_get_ns();
+}
+
 static u64 alioth_hang_now(void)
 {
-	u64 freq = read_sysreg(cntfrq_el0);
 	u64 cyc = read_sysreg(cntvct_el0);
 
-	if (!freq)
-		return cyc;
-	return div_u64(cyc * 1000ULL, (u32)div_u64(freq, 1000));
+	if (!alioth_hang_freq)
+		return alioth_hang_t0_ns;
+	return alioth_hang_t0_ns +
+	       div_u64((cyc - alioth_hang_t0_cyc) * 1000ULL,
+		       (u32)div_u64(alioth_hang_freq, 1000));
 }
 
 /*
@@ -1664,7 +1736,14 @@ static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
 	}
 
 	slot = seq % ALIOTH_HANGP_SLOTS;
-	alioth_hang_publish_marks(a, rec + len, sizeof(rec) - len, &len);
+	/*
+	 * The marks go after the per-CPU lines, so the helper has to see the
+	 * start of the record and the length it has written so far.  Passing
+	 * the already offset pointer used to write the marks at twice the
+	 * offset, which is visible in the dumps as garbage between the last
+	 * cpu line and the first mark ("...b310 mark cpu=3 tag=2 amamamark...").
+	 */
+	alioth_hang_publish_marks(a, rec, sizeof(rec), &len);
 	alioth_submit_block(ALIOTH_HANGP_OFF +
 			    (loff_t)slot * ALIOTH_BLOCK_SIZE, rec);
 }
@@ -1675,6 +1754,10 @@ static int alioth_hang_thread(void *unused)
 	u32 prev[ALIOTH_HANG_CPUS];
 	unsigned int cpu;
 	u32 seq = 0;
+
+	/* Anchor the counter here, in thread context: the ack path may not
+	 * call ktime_get_ns(). */
+	alioth_hang_time_init();
 
 	/* alioth_hang_enable() claimed the area; only the work list is
 	 * this thread's business. */
@@ -1728,7 +1811,10 @@ static int alioth_hang_thread(void *unused)
 		a->hdr.seq = seq;
 		a->hdr.miss_mask = miss_mask;
 		a->hdr.ncpu = num_online_cpus();
-		a->hdr.t_ns = alioth_hang_now();
+		/* Wall clock, not the counter: this thread may call
+		 * ktime_get_ns(), and the value has to line up with the
+		 * timestamps in the log and on the write ladder. */
+		a->hdr.t_ns = ktime_get_ns();
 		if (miss_mask && a->hdr.miss_total != U32_MAX)
 			a->hdr.miss_total++;
 		dsb(sy);
@@ -3639,7 +3725,7 @@ static int __init alioth_gate_level(void)
  * Runtime option bits.
  *
  * Second patchable field, same carrier and same reason as the gate above:
- * four hex digits in .rodata that the packaging step rewrites, so one image
+ * five hex digits in .rodata that the packaging step rewrites, so one image
  * can answer several questions (bind the GPU or not, seed the splash or
  * not, ...) instead of costing a CI round each.  The bit assignments live in
  * include/linux/alioth_probe.h.
@@ -3653,7 +3739,7 @@ static int __init alioth_gate_level(void)
  * device_initcall, which runs before alioth_bootlog_init().  Hence no lock,
  * no buffer allocation, no printk and no cached copy - just the field.
  */
-static const char alioth_opt_field[] = "alioth.opt=0000";
+static const char alioth_opt_field[] = "alioth.opt=00000";
 
 unsigned int alioth_opt_bits(void)
 {
@@ -3666,10 +3752,10 @@ unsigned int alioth_opt_bits(void)
 	if (*p == '=')
 		p++;
 
-	/* Four digits, high nibble first.  A digit that is not hex ends the
+	/* Five digits, high nibble first.  A digit that is not hex ends the
 	 * parse, so an unpatched or truncated field reads back as the digits
 	 * it does contain (0 for a field with no digits at all). */
-	for (digits = 0; digits < 4; digits++, p++) {
+	for (digits = 0; digits < 5; digits++, p++) {
 		unsigned int nibble;
 
 		if (*p >= '0' && *p <= '9')
@@ -4896,6 +4982,8 @@ static struct regmap *alioth_sdam_regmap;
 static u32 alioth_sdam_base;
 static bool alioth_sdam_reported;
 static unsigned int alioth_sdam_tries;
+/* The offset the driver accepted, learned on the first beat. */
+static u32 alioth_sdam_off;
 
 static bool alioth_sdam_resolve(void)
 {
@@ -4952,13 +5040,35 @@ static void alioth_sdam_put(u32 magic, u32 jiffies32, u32 beat, u32 misc)
 	u8 buf[16];
 	unsigned int i;
 
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM))
+		return;
+
 	put_unaligned_le32(magic, buf);
 	put_unaligned_le32(jiffies32, buf + 4);
 	put_unaligned_le32(beat, buf + 8);
 	put_unaligned_le32(misc, buf + 12);
 
-	for (i = 0; i < ARRAY_SIZE(alioth_sdam_cands); i++)
-		alioth_sdam_write_at(alioth_sdam_cands[i], buf, sizeof(buf));
+	/*
+	 * Once one offset has been accepted, use only that one.  The driver
+	 * rejects the others with an error print on every single beat
+	 * ("Invalid write offset 0x40 len=16"), so the PMIC was getting
+	 * 80 bytes of SPMI traffic four times a second that nobody asked
+	 * for, half of it rejected.
+	 */
+	if (alioth_sdam_off) {
+		alioth_sdam_write_at(alioth_sdam_off, buf, sizeof(buf));
+		return;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(alioth_sdam_cands); i++) {
+		if (alioth_sdam_write_at(alioth_sdam_cands[i], buf,
+					 sizeof(buf)) >= 0) {
+			alioth_sdam_off = alioth_sdam_cands[i];
+			pr_info("alioth: pmic sdam offset %#x accepted\n",
+				alioth_sdam_off);
+			break;
+		}
+	}
 }
 
 /* What the previous boot left behind; called once, before the first beat
@@ -5093,6 +5203,8 @@ static void alioth_tail_flush(const char *why)
 	loff_t off;
 	int hlen;
 
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return;
 	if (!alioth_dump_bdev)
 		return;
 	if (READ_ONCE(alioth_dump_bytes) <
@@ -5159,7 +5271,20 @@ static int alioth_hb_thread(void *unused)
 		 * record says which one died. */
 		alioth_ladder(3, ALIOTH_LADDER_HB_IN,
 			      ((u64)jiffies << 8) | (mask & 0xff));
-		pr_info("alioth: hb %u j=%lu mask=%02x\n", n, jiffies, mask);
+		/*
+		 * The two extra fields are the only evidence about the block
+		 * layer that does not need the block layer: "inflight" is the
+		 * number of partition writes that were submitted and never
+		 * completed (it grows monotonically once the storage stops
+		 * answering), and "wret" is what the last snapshot write
+		 * returned.  With ALIOTH_OPT_NO_PARTITION_IO both stay zero,
+		 * which is how a round without any partition I/O is
+		 * recognised in the log.
+		 */
+		pr_info("alioth: hb %u j=%lu mask=%02x inflight=%u wret=%d\n",
+			n, jiffies, mask,
+			(u32)atomic_read(&alioth_ladder_inflight),
+			alioth_write_ret);
 		/* The PMIC may still be probing on the first few beats; keep
 		 * trying for a while, then say so once and stop. */
 		if (!alioth_sdam_reported && alioth_sdam_tries < 40) {
@@ -5190,14 +5315,28 @@ static int __init alioth_bootlog_init(void)
 	/* Record which option mask this boot was packaged with: the line lands
 	 * in kmsg, i.e. in the body of the minidump as well, so a dump can
 	 * never be mistaken for one from a different gate/opt combination. */
-	pr_info("alioth: opt=0x%04x gate=%d\n", ALIOTH_OPT_BITS(),
+	pr_info("alioth: opt=0x%05x gate=%d\n", ALIOTH_OPT_BITS(),
 		alioth_probe_level);
+
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		pr_info("alioth: partition I/O disabled (no dump in this boot)\n");
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM))
+		pr_info("alioth: PMIC SDAM writes disabled\n");
 
 	/* Keep the ring, drop the serial console: the GENI console write is a
 	 * busy-wait in the tty driver, so a UART that stops draining takes
-	 * printk -- and every thread that was printing -- with it.  With
-	 * console_loglevel at 0 only KERN_EMERG would still reach it, and
-	 * nothing here uses KERN_EMERG on a path that matters. */
+	 * printk -- and every thread that was printing -- with it.
+	 *
+	 * Measured, though: in this tree the UART console never registers at
+	 * all ("geni_se_qup ...: probe of 9c0000.qcom,qupv3_0_geni_se failed
+	 * with error -2", "platform 998000.qcom,qup_uart: deferred probe
+	 * pending: ... wait for supplier qupv3_se6_tx"), so the only consoles
+	 * are "alioth-tail" and "ramoops".  Muting the loglevel therefore
+	 * silences our own tail console as well, and userspace puts the
+	 * level back (the only writers of console_printk[0] besides this
+	 * line are the /dev/kmsg syslog actions and console_verbose()), which
+	 * is why the opt=0c00 round still had tail content at 15.97 s.
+	 */
 	if (alioth_opt(ALIOTH_OPT_QUIET_CONSOLE)) {
 		console_loglevel = 0;
 		pr_info("alioth: serial console muted (console_loglevel=0)\n");
@@ -5257,7 +5396,7 @@ static int __init alioth_bootlog_init(void)
 		if (alioth_opt(ALIOTH_OPT_NO_TASKS)) {
 			/* The task dumper busy-waits on a CPU for ~200 s; skip it
 			 * when the boot is about something else. */
-			pr_info("alioth: task dumper off (opt=0x%04x)\n",
+			pr_info("alioth: task dumper off (opt=0x%05x)\n",
 				ALIOTH_OPT_BITS());
 		} else {
 			task = kthread_run(alioth_taskdump_thread, NULL,
