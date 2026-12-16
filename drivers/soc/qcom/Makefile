@@ -33,3 +33,4 @@ obj-$(CONFIG_QCOM_SCM_LEGACY)	+= scm.o qtee_shmbridge.o
 obj-$(CONFIG_ALIOTH_CRYPTO_QTI)	+= alioth_crypto_qti.o
 obj-$(CONFIG_ALIOTH_BOOTLOG)	+= alioth_bootlog.o
 obj-$(CONFIG_ALIOTH_PON_REASON)	+= alioth_pon_reason.o
+obj-$(CONFIG_ALIOTH_TZ_LOG)	+= alioth_tz_log.o

@@ -286,4 +286,15 @@ config ALIOTH_PON_REASON
 	  no interrupts, no input device, no power-off handler.  Used by the
 	  "why did it reboot" investigation.
 
+config ALIOTH_TZ_LOG
+	bool "alioth: read the TZ diagnostic area (TZ log ring)"
+	depends on ARCH_QCOM || COMPILE_TEST
+	help
+	  Read the Trusted Zone diagnostic area that the vendor tz_log driver
+	  uses ("qcom,tz-log"), and print TZ's own log ring into the kernel
+	  log so it lands in the minidump.  This is how the "who pulled
+	  PS_HOLD" question gets an answer from the secure side.  Read-only:
+	  no register writes, no shared memory, no encrypted log (this chip's
+	  TZ does not implement 0x3200010B, so the plain area is used).
+
 endmenu

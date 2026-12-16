@@ -197,6 +197,21 @@ extern void alioth_drm_event(const char *what, const char *detail);
  * current->comm: the composer renames its threads (uevent, binder). */
 extern bool alioth_is_display_tgid(int tgid);
 
+/*
+ * TZ diagnostic area reader (drivers/soc/qcom/alioth_tz_log.c).  Copies the
+ * bytes TZ appended to its log ring since the last call into out[], and
+ * returns how many bytes that was (0 when TZ wrote nothing new).  Defined
+ * only when CONFIG_ALIOTH_TZ_LOG is set.
+ */
+#ifdef CONFIG_ALIOTH_TZ_LOG
+extern int alioth_tz_log_poll(char *out, size_t max);
+#else
+static inline int alioth_tz_log_poll(char *out, size_t max)
+{
+	return 0;
+}
+#endif
+
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
 /* Paint the whole panel in a stage colour; the last colour reached is where

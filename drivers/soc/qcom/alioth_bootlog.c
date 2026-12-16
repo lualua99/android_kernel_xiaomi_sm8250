@@ -4877,6 +4877,47 @@ static void alioth_sdam_report(void)
 }
 
 /*
+ * TZ log capture.
+ *
+ * The reboot investigation ended up with "the secure side pulled PS_HOLD" as
+ * the only explanation left (notes/reboot-investigation.md): no panic, no
+ * APSS watchdog bite, no "Restarting system", and the kernel's own PS_HOLD
+ * writer was never observed.  What the secure side had to say about it is in
+ * TZ's log ring, which lives in DRAM and therefore dies with the machine.
+ *
+ * So the heartbeat (which already runs four times a second and is the one
+ * thread that is still alive when the log stops) copies out whatever TZ
+ * appended since the last beat and prints it, so the text ends up in the
+ * kmsg window and in the 8 KiB tail -- the last thing in the dump.
+ */
+#define ALIOTH_TZLOG_CHUNK	2048
+#define ALIOTH_TZLOG_MAX_PRINTED	(256 * 1024)
+
+static void alioth_tz_log_capture(void)
+{
+	static char buf[ALIOTH_TZLOG_CHUNK];
+	static u32 printed;
+	int n;
+
+	if (printed >= ALIOTH_TZLOG_MAX_PRINTED)
+		return;
+
+	n = alioth_tz_log_poll(buf, sizeof(buf) - 1);
+	if (n <= 0)
+		return;
+
+	if ((u32)n > ALIOTH_TZLOG_MAX_PRINTED - printed) {
+		n = ALIOTH_TZLOG_MAX_PRINTED - printed;
+		if (n <= 0)
+			return;
+	}
+	printed += n;
+
+	/* One pr_info per chunk: the text is already line terminated. */
+	pr_info("alioth: tzlog: %s", buf);
+}
+
+/*
  * Text black box.
  *
  * The kmsg ring cannot say what the machine was printing at the wall: its
@@ -5022,6 +5063,7 @@ static int alioth_hb_thread(void *unused)
 			}
 		}
 		alioth_tail_flush("hb");
+		alioth_tz_log_capture();
 		if (alioth_sdam_reported)
 			alioth_sdam_put(ALIOTH_SDAM_MAGIC, (u32)jiffies, n,
 					(mask & 0xff) |
