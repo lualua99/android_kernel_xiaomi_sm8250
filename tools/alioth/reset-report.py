@@ -250,11 +250,11 @@ def main():
             # qpnp-power-on.c:2229 does ffs(poff_sts) - 1.  0x1=SOFT,
             # 0x2=PS_HOLD, 0x4=PMIC_WD.  Parsing the raw value as a decimal
             # index (and in base 10!) made 0x2 read as PMIC_WD.
-            raw = int(m.group(1), 16)
-            idx = raw.bit_length() - 1 if raw else 0
+            poff_raw = int(m.group(1), 16)
+            idx = poff_raw.bit_length() - 1 if poff_raw else 0
             print(f"  {h.strip()}")
-            print(f"     -> POFF_REASON1 bit{idx} (raw 0x{raw:x}): {POFF.get(idx, 'unknown')}")
-            if raw:
+            print(f"     -> POFF_REASON1 bit{idx} (raw 0x{poff_raw:x}): {POFF.get(idx, 'unknown')}")
+            if poff_raw:
                 verdicts.append(("last power-off", "INFO", POFF.get(idx, f"index {idx}")))
     else:
         print("  missing: no qpnp-power-on / alioth_pon_reason in this build")
