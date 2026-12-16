@@ -117,8 +117,14 @@ def decode_pureason(hexval):
 
 
 # The write ladder lives on the block device, right after the 20 MiB window
-# (drivers/soc/qcom/alioth_bootlog.c, ALIOTH_LADDER_*): 16 self-contained 4 KiB
-# records, {magic, seq, tag, sum, t_ms, arg, pad}.
+# (drivers/soc/qcom/alioth_bootlog.c, ALIOTH_LADDER_*): 64 self-contained 4 KiB
+# records, {magic, seq, tag, sum, t_ms, arg, inflight, spare, pad}.
+#
+# "inflight" is the number of partition writes that were submitted and had
+# not completed when the record was made.  It is the only direct evidence
+# about the storage: when it grows monotonically, the block layer stopped
+# answering, and the log that looks frozen is only a snapshot that cannot be
+# written any more.
 LADDER_OFF = 20 * 1024 * 1024
 LADDER_SLOTS = 64
 TAIL_OFF = LADDER_OFF + LADDER_SLOTS * 4096
@@ -143,13 +149,14 @@ def read_ladder(path):
         magic, seq, tag, chk, t_ms, arg =             int.from_bytes(blk[0:4], "little"), int.from_bytes(blk[4:8], "little"), \
             int.from_bytes(blk[8:12], "little"), int.from_bytes(blk[12:16], "little"), \
             int.from_bytes(blk[16:24], "little"), int.from_bytes(blk[24:32], "little")
+        inflight = int.from_bytes(blk[32:36], "little")
         if magic != LADDER_MAGIC:
             continue
         want = ~((seq ^ tag ^ (arg & 0xFFFFFFFF) ^ ((arg >> 32) & 0xFFFFFFFF)) & 0xFFFFFFFF) & 0xFFFFFFFF
         if chk != want:
-            recs.append((seq, tag, t_ms, arg, False))
+            recs.append((seq, tag, t_ms, arg, False, inflight))
         else:
-            recs.append((seq, tag, t_ms, arg, True))
+            recs.append((seq, tag, t_ms, arg, True, inflight))
     recs.sort()
     return recs
 
@@ -375,11 +382,24 @@ def main():
         print("  empty: either the build predates the partition ladder, or the")
         print("         pull stopped at 20 MiB (use dd count=5136)")
     else:
-        for seq, tag, t_ms, arg, ok in ladder[-12:]:
+        for seq, tag, t_ms, arg, ok, infl in ladder[-12:]:
             # HB-IN packs (jiffies << 8) | live-CPU mask: print the useful half
             shown = f"j={arg >> 8} mask=0x{arg & 0xff:02x}" if tag == 20 else arg
             print(f"  seq={seq:<5} t={t_ms:>7}ms {BBL_TAGS.get(tag, '?'):<14} "
-                  f"arg={shown:<24} {'ok' if ok else 'TORN/checksum mismatch'}")
+                  f"arg={shown:<24} inflight={infl:<3} "
+                  f"{'ok' if ok else 'TORN/checksum mismatch'}")
+        # The storage verdict: a growing "inflight" means the block layer
+        # stopped completing writes.  A frozen log is then a snapshot that
+        # cannot be written any more, not a printk that stopped.
+        infl = [r[5] for r in ladder]
+        if infl and max(infl) > 2:
+            verdicts.append(("storage", "STALLED",
+                             "inflight grew to %d (first %d, last %d) between "
+                             "%dms and %dms" % (max(infl), infl[0], infl[-1],
+                                               ladder[0][2], ladder[-1][2])))
+        elif infl:
+            verdicts.append(("storage", "ANSWERED",
+                             "inflight stayed at %d" % infl[-1]))
         pshold = [r for r in ladder if r[1] == 24 and r[4]]
         if pshold:
             verdicts.append(("PS_HOLD writer", "KERNEL",
@@ -388,7 +408,7 @@ def main():
         else:
             verdicts.append(("PS_HOLD writer", "NOT OBSERVED",
                              "no tag-24 record (secure side, or build predates probe)"))
-        seq, tag, t_ms, arg, ok = ladder[-1]
+        seq, tag, t_ms, arg, ok, infl = ladder[-1]
         name = BBL_TAGS.get(tag, "?")
         if not ok:
             verdicts.append(("previous dump died", "TORN",
