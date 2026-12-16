@@ -169,6 +169,11 @@ extern void alioth_tick(void);
  * because the block layer stopped answering. */
 #define ALIOTH_LADDER_PAYLOAD_FAIL	23
 
+/* Kernel took the PS_HOLD path (kernel_restart or emergency_restart).
+ * arg = caller's return address; the record is written BEFORE the MMIO write
+ * so it has a chance to land during deassert_pshold()'s 10 ms delay. */
+#define ALIOTH_LADDER_PSHOLD		24
+
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */
 extern void alioth_futex_wait(unsigned long uaddr, unsigned int op);

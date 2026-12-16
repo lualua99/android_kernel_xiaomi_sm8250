@@ -12,11 +12,21 @@
 #include <linux/module.h>
 #include <linux/reboot.h>
 #include <linux/pm.h>
+#include <linux/alioth_probe.h>
 
 static void __iomem *msm_ps_hold;
 static int deassert_pshold(struct notifier_block *nb, unsigned long action,
 			   void *data)
 {
+	/* Which side pulled PS_HOLD?  This handler is reached both from
+	 * kernel_restart() (which prints "Restarting system") and from
+	 * emergency_restart() (which does not).  A record here means the
+	 * kernel did it; its absence, together with no panic, points at the
+	 * secure side.  Write before the MMIO so the async block submission
+	 * has the 10 ms below to land. */
+	ALIOTH_LADDER(ALIOTH_LADDER_PSHOLD, (u64)__builtin_return_address(0));
+	pr_emerg("alioth: PS_HOLD deasserted by kernel, caller %pS\n",
+		 __builtin_return_address(0));
 	writel(0, msm_ps_hold);
 	mdelay(10000);
 

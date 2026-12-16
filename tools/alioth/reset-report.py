@@ -47,6 +47,7 @@ BBL_TAGS = {
     21: "HB-OUT",     # ... and printk returned; arg = beat number
     22: "NO-PAYLOAD", # opt NO_PAYLOAD: snapshot write skipped; arg = its length
     23: "PAYLOAD-FAIL", # gave up at block (arg >> 32), errno (low 32 bits)
+    24: "PS_HOLD",     # msm-poweroff: kernel took the PS_HOLD path; arg = caller
 }
 
 # enum alioth_mark_tag, include/linux/alioth_probe.h
@@ -310,6 +311,14 @@ def main():
             shown = f"j={arg >> 8} mask=0x{arg & 0xff:02x}" if tag == 20 else arg
             print(f"  seq={seq:<5} t={t_ms:>7}ms {BBL_TAGS.get(tag, '?'):<14} "
                   f"arg={shown:<24} {'ok' if ok else 'TORN/checksum mismatch'}")
+        pshold = [r for r in ladder if r[1] == 24 and r[4]]
+        if pshold:
+            verdicts.append(("PS_HOLD writer", "KERNEL",
+                             f"ladder seq={pshold[-1][0]} t={pshold[-1][2]}ms "
+                             f"caller=0x{pshold[-1][3]:x}"))
+        else:
+            verdicts.append(("PS_HOLD writer", "NOT OBSERVED",
+                             "no tag-24 record (secure side, or build predates probe)"))
         seq, tag, t_ms, arg, ok = ladder[-1]
         name = BBL_TAGS.get(tag, "?")
         if not ok:
