@@ -968,7 +968,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	ufshcd_set_variant(hba, host);
 
 	/* Setup the optional reset control of HCI */
-	host->core_reset = devm_reset_control_get_optional(hba->dev, "rst");
+	host->core_reset = devm_reset_control_get_optional(hba->dev, "core_reset");
 	if (IS_ERR(host->core_reset)) {
 		err = dev_err_probe(dev, PTR_ERR(host->core_reset),
 				    "Failed to get reset control\n");
