@@ -566,14 +566,28 @@ def main():
     # v1 (current) records: "sdam v1 seq=... t=...ms ... (slot A/B)".
     # The old "pmic sdam last beat=..." format is still accepted so dumps
     # from earlier builds remain readable.
-    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1) (.*)")
+    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang) (.*)")
     if not hits:
         print("  missing: this dump predates 720c0d22f (SDAM black box)")
     else:
-        for h in hits[-3:]:
-            m = re.search(r"alioth: (?:pmic sdam|sdam v1) (.*)", h)
+        for h in hits[-4:]:
+            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang) (.*)", h)
             rest = m.group(1)
             print("  " + rest)
+            hang = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
+                             r"miss=([0-9a-fx]+) ncpu=(\d+) "
+                             r"miss_total=(\d+)", rest)
+            if hang:
+                seq, t_ms, hseq = (int(hang.group(1)), int(hang.group(2)),
+                                   int(hang.group(3)))
+                print("  -> hang thread's last SDAM tick: hseq=%d t=%dms "
+                      "miss=%s cpus=%d miss_total=%d" %
+                      (hseq, t_ms, hang.group(4), int(hang.group(5)),
+                       int(hang.group(6))))
+                verdicts.append(("SDAM hang tick", "MEASURED",
+                                 "hseq=%d t=%dms miss=%s" %
+                                 (hseq, t_ms, hang.group(4))))
+                continue
             v1 = re.search(r"seq=(\d+) t=(\d+)ms.*\(slot ([AB])\)", rest)
             if v1:
                 seq, t_ms, slot = (int(v1.group(1)), int(v1.group(2)),

@@ -154,6 +154,10 @@
 void alioth_probe_reset(void);
 void alioth_probe_paint_reset(void);
 void alioth_probe_paint_band(u32 color, unsigned int bytes);
+/* Defined beside the SDAM code: the hang thread mirrors its own progress
+ * there, so the post-heartbeat window survives PS_HOLD too. */
+static void alioth_sdam_put_hang(u32 hang_seq, u32 miss_mask, u32 ncpu,
+				 u32 miss_total);
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -2276,6 +2280,13 @@ static int alioth_hang_thread(void *unused)
 			a->hdr.miss_total++;
 		dsb(sy);
 		dcache_clean_poc((unsigned long)a, (unsigned long)a + sizeof(a->hdr));
+		/* Cross-reset breadcrumb from this thread, independent of the
+		 * heartbeat and of partition writes: if both of those stop at
+		 * ~31 s, this still shows whether the sampler kept ticking
+		 * and whether CPUs kept taking IPIs until PS_HOLD. */
+		if ((seq % 10) == 0)
+			alioth_sdam_put_hang(seq, miss_mask,
+					     a->hdr.ncpu, a->hdr.miss_total);
 
 		/*
 		 * Publish the round to the minidump partition.  The samples in
@@ -5494,6 +5505,7 @@ static void __init alioth_report_wdt(void)
 /* 0x40 is read-only on this PMIC; the writable slots start at 0x50. */
 #define ALIOTH_SDAM_SLOT_A	0x50
 #define ALIOTH_SDAM_SLOT_B	0x60
+#define ALIOTH_SDAM_SLOT_C	0x70
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
@@ -5505,6 +5517,11 @@ static u8 alioth_sdam_slots[2] = { ALIOTH_SDAM_SLOT_A, ALIOTH_SDAM_SLOT_B };
 static bool alioth_sdam_slots_ok;
 static unsigned int alioth_sdam_next;
 static u16 alioth_sdam_seq;
+/* Slot C carries the hang sampler's own progress (ver=3), written from a
+ * different thread than the heartbeat's 16 B UFS record. */
+static bool alioth_sdam_slot_c_ok;
+static u16 alioth_sdam_slot_c_seq;
+static unsigned int alioth_sdam_slot_c_tries;
 
 /* CRC-8 (poly 0x07, init 0): enough to catch a torn 16-byte SPMI write. */
 static u8 alioth_sdam_crc8(const u8 *p, size_t len)
@@ -5685,6 +5702,45 @@ static void alioth_sdam_put_v1(void)
 	}
 }
 
+/* Hang-thread breadcrumb: 16 B, ver=3.  [0]=0xA5 [1]=3 [2..3]=seq
+ * [4..7]=t_ms [8..11]=hang tick seq [12]=miss_mask [13]=ncpu
+ * [14]=miss_total [15]=crc8.  Written once a second from alioth-hang, so it
+ * keeps advancing after the heartbeat/log writer/hang publisher stop. */
+static void alioth_sdam_put_hang(u32 hang_seq, u32 miss_mask, u32 ncpu,
+				 u32 miss_total)
+{
+	u8 buf[16];
+
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
+		return;
+
+	alioth_sdam_slot_c_seq++;
+	buf[0] = ALIOTH_SDAM_V1_MAGIC;
+	buf[1] = 3;
+	put_unaligned_le16(alioth_sdam_slot_c_seq, buf + 2);
+	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
+	put_unaligned_le32(hang_seq, buf + 8);
+	buf[12] = (u8)miss_mask;
+	buf[13] = (u8)ncpu;
+	buf[14] = miss_total > 0xff ? 0xff : (u8)miss_total;
+	buf[15] = alioth_sdam_crc8(buf, 15);
+
+	if (!alioth_sdam_slot_c_ok) {
+		if (alioth_sdam_slot_c_tries++ >= 20)
+			return;
+		if (alioth_sdam_write_at(ALIOTH_SDAM_SLOT_C, buf,
+					 sizeof(buf)) < 0) {
+			if (alioth_sdam_slot_c_tries == 20)
+				pr_info("alioth: sdam hang slot %#x unavailable\n",
+					ALIOTH_SDAM_SLOT_C);
+			return;
+		}
+		alioth_sdam_slot_c_ok = true;
+		return;
+	}
+	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_C, buf, sizeof(buf));
+}
+
 /* What the previous boot left behind; called once, before the first beat
  * overwrites it. */
 static void alioth_sdam_report(void)
@@ -5693,6 +5749,18 @@ static void alioth_sdam_report(void)
 	u16 seq, best_seq = 0;
 	int best_slot = -1;
 	unsigned int i;
+
+	/* The hang thread's own record, if the previous boot got far enough.
+	 * Print it even when no v1 record survived, so a late stop is still
+	 * distinguishable from "nothing was written at all". */
+	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_C, buf, sizeof(buf)) >= 0 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 3 &&
+	    alioth_sdam_crc8(buf, 15) == buf[15])
+		pr_info("alioth: sdam hang seq=%u t=%ums hseq=%u miss=%#x ncpu=%u miss_total=%u\n",
+			get_unaligned_le16(buf + 2),
+			get_unaligned_le32(buf + 4),
+			get_unaligned_le32(buf + 8),
+			buf[12], buf[13], buf[14]);
 
 	for (i = 0; i < 2; i++) {
 		if (alioth_sdam_read_at(alioth_sdam_slots[i], buf,

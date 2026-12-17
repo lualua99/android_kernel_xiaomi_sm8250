@@ -523,6 +523,16 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("last beat=7", out)
         self.assertIn("heartbeat stopped after 7 beats", out)
 
+    def test_sdam_hang_tick_parsed(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: sdam hang seq=12 t=32000ms "
+                b"hseq=310 miss=0x0 ncpu=8 miss_total=0\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("hseq=310 t=32000ms", out)
+        self.assertIn("SDAM hang tick", out)
+
     def test_truncated_dump_still_parses_ladder(self):
         rc, out = self.run_main(self.build_dump(full=False))
         self.assertEqual(rc, 0)
