@@ -12,20 +12,41 @@ It only reads what the kernel printed, so on an old dump (before the
 instrumentation existed) every section simply reports "missing" -- that is
 information too: it says which build produced the dump.
 
+Layout of a complete dump (4 KiB blocks, 5200 blocks = 20.3125 MiB):
+
+  [0, 512)      live kmsg snapshot            2 MiB
+  [512, 5120)   9 late kmsg slots, 2 MiB each 18 MiB
+  [5120, 5184)  64 write-ladder records       256 KiB (64 x 4 KiB records)
+  [5184, 5192)  8 text-tail slots             32 KiB
+  [5192, 5200)  8 hang-sample slots           32 KiB
+
+A dump shorter than 5200 blocks is explicitly reported as TRUNCATED; the
+regions that are present are still parsed.  Use `dd count=5200` to pull the
+whole layout (the old `count=5136` / `count=5192` instructions stopped before
+the tail and hang areas).
+
 Sections, in the order the notes say to read them:
 
-  1  bb boot=N          does DDR survive the reset at all?  (N > 1 = yes)
-  2  pureason / pon     what the *previous* power-off looked like
-  3  wdt regs           is the APSS watchdog armed, and did it bite (sts & 1)
-  4  bbl                which step of the previous dump died
-  5  hang cpu=N         where each CPU stopped (EL3 / spinlock / sleeping)
-  6  mark               which SMC was in flight ("mark open" = EL3 never returned)
-  7  pstore hint        whether /sys/fs/pstore should hold the last printk
-  *  tail               last real timestamp and the last few lines
+   layout        region presence + per-snapshot CRC seal
+   0b            pmic sdam -- the only black box that survives the reset
+   0c            text tail -- the last 8 KiB of printk, four times a second
+   1             bb boot=N -- does DDR survive the reset?
+   2             previous power-off (pureason / PMIC POFF_REASON1)
+   3             APSS watchdog (needs alioth.opt=0080)
+   3b            TZ diagnostic area
+   3c            hang samples (v2 CRC-checked, v1 legacy best-effort)
+   4             bbl -- which step of the previous dump died
+   4b            write ladder (v2 CRC-checked; v1 never drives the verdict)
+   5             hang cpu=N -- per-CPU lines from a valid hang record
+   6             mark -- which SMC was in flight
+   7             pstore -- last printk without any thread
+   version / tail / summary
 """
 
 import re
+import struct
 import sys
+import zlib
 
 TS = re.compile(r"^<[0-9]>\[\s*([0-9]+\.[0-9]{6})\]")
 
@@ -41,21 +62,23 @@ BBL_TAGS = {
     8: "late-write-out",
     9: "bb-store",
     10: "bb-tick",
-    16: "TA-ENTER",   # qseecom: arg = (img_len << 32) | fnv1a(name)
-    17: "TA-EXIT",    # qseecom: arg = return code
-    20: "HB-IN",      # heartbeat reached the beat; arg = live CPU mask
-    21: "HB-OUT",     # ... and printk returned; arg = beat number
-    22: "NO-PAYLOAD", # opt NO_PAYLOAD: snapshot write skipped; arg = its length
-    23: "PAYLOAD-FAIL", # gave up at block (arg >> 32), errno (low 32 bits)
-    24: "PS_HOLD",     # msm-poweroff: kernel took the PS_HOLD path; arg = caller
+    16: "TA-ENTER",    # qseecom: arg = (img_len << 32) | fnv1a(name)
+    17: "TA-EXIT",     # qseecom: arg = return code
+    20: "HB-IN",       # reached the beat; arg = (jiffies << 8) | tick mask
+    21: "HB-OUT",      # whole beat completed (print/SDAM/tail/TZ); arg = beat
+    22: "NO-PAYLOAD",  # opt NO_PAYLOAD: snapshot write skipped; arg = its length
+    23: "PAYLOAD-FAIL",  # gave up at block (arg >> 32), errno (low 32 bits)
+    24: "PS_HOLD (legacy)",  # old builds only; no longer emitted by msm-poweroff
+    25: "HB-PRINTK",   # pr_info() returned; arg = beat
+    26: "HB-SDAM",     # SDAM resolve/report done; arg = beat
+    27: "HB-TAIL",     # text-tail flush submitted; arg = beat
+    28: "HB-TZ",       # TZ log capture done; arg = beat
 }
 
 # enum alioth_mark_tag, include/linux/alioth_probe.h
 MARK_TAGS = {1: "SMC_ENTER", 2: "SMC_EXIT", 3: "TA_ENTER", 4: "TA_EXIT"}
 
 # qpnp_poff_reason[], vendor drivers/input/misc/qpnp-power-on.c
-# qpnp_poff_reason[], as the in-tree driver prints it
-# (drivers/soc/qcom/alioth_pon_reason.c, copied from vendor qpnp-power-on.c).
 POFF = {
     0: "SOFT (software)", 1: "PS_HOLD (MSM controlled shutdown)",
     2: "PMIC_WD (PMIC watchdog)", 3: "GP1 (keypad reset 1)",
@@ -70,9 +93,333 @@ RESTART = {0x10000: "WDOG", 0x20000: "KPANIC", 0x40000: "NORMAL", 0x80000: "OTHE
 POWERUP = {0: "HWRST", 1: "SMPL", 2: "RTC", 3: "DC_CHG", 4: "USB_CHG",
            5: "PON1", 6: "CABLE", 7: "KPD", 8: "WARMRST", 9: "LPK"}
 
+# ---------------------------------------------------------------------------
+# Layout constants.  Derived from the kernel's ALIOTH_* definitions; keep the
+# numbers here in sync with drivers/soc/qcom/alioth_bootlog.c.
+# ---------------------------------------------------------------------------
+BLOCK = 4096
+LIVE_BYTES = 2 * 1024 * 1024
+LATE_SLOTS = 9
+LATE_STRIDE = 2 * 1024 * 1024
+DUMP_WINDOW = LIVE_BYTES + LATE_SLOTS * LATE_STRIDE       # 20 MiB / 5120 blocks
+LADDER_OFF = DUMP_WINDOW
+LADDER_SLOTS = 64
+LADDER_BYTES = LADDER_SLOTS * BLOCK                       # 256 KiB / 64 blocks
+TAIL_OFF = LADDER_OFF + LADDER_BYTES
+TAIL_SLOTS = 8
+TAIL_BYTES = TAIL_SLOTS * BLOCK                           # 32 KiB / 8 blocks
+HANG_OFF = TAIL_OFF + TAIL_BYTES
+HANG_SLOTS = 8
+HANG_BYTES = HANG_SLOTS * BLOCK                           # 32 KiB / 8 blocks
+DATA_BYTES = DUMP_WINDOW + LADDER_BYTES                   # 5184 blocks (20.25 MiB)
+LAYOUT_BYTES = DUMP_WINDOW + LADDER_BYTES + TAIL_BYTES + HANG_BYTES  # 5200 blocks
+SNAP_SEAL_BYTES = 64
 
-LIVE_SLOT = 2 * 1024 * 1024
+# Ladder v2 ("ALD2") and the legacy v1 ("DADL") magic.
+V2_MAGIC = 0x32444C41
+V1_MAGIC = 0x4C444144
+V2_HDR_LEN = 44         # magic/ver/hdr_len/gen/seq/tag/t_ms/arg/inflight/crc
+V2_CRC_END = 40         # CRC covers bytes [0, 40); crc itself sits at 40.
 
+SNAP_RE = re.compile(
+    rb"==== snap len=(\d{10}) crc=([0-9a-f]{8}) "
+    rb"(?:gen=([0-9a-f]{8}) )?====\n")
+TAIL_HDR_RE = re.compile(rb"^==== tail t=(\d+)ms ([^\n]*?) ====\r?\n")
+HANG_V2_RE = re.compile(
+    rb"^==== hang v2 t=(\d+)ms seq=(\d+) (?:boot=([0-9a-f]{8}) )?"
+    rb"miss=0x([0-9a-f]+) cpus=(\d+) len=(\d+) crc=([0-9a-f]{8}) ====\r?\n")
+HANG_V1_RE = re.compile(
+    rb"^==== hang t=(\d+)ms seq=(\d+) miss=0x([0-9a-f]+) cpus=(\d+) ====\r?\n")
+
+
+def _u16(blob, off):
+    return int.from_bytes(blob[off:off + 2], "little")
+
+
+def _u32(blob, off):
+    return int.from_bytes(blob[off:off + 4], "little")
+
+
+def _u64(blob, off):
+    return int.from_bytes(blob[off:off + 8], "little")
+
+
+# ---------------------------------------------------------------------------
+# Pure parsers.  All take raw bytes and return plain data, so the host tests
+# can exercise them without a dump file or command-line arguments.
+# ---------------------------------------------------------------------------
+
+def region_map(data_len):
+    """State of every region in a dump of data_len bytes."""
+    def span(off, size):
+        if data_len >= off + size:
+            return "present"
+        if data_len > off:
+            return "partial"
+        return "missing"
+
+    late = [span(LIVE_BYTES + (i - 1) * LATE_STRIDE, LATE_STRIDE)
+            for i in range(1, LATE_SLOTS + 1)]
+    return {
+        "data_len": data_len,
+        "blocks": data_len // BLOCK,
+        "live": span(0, LIVE_BYTES),
+        "late": late,
+        "ladder": span(LADDER_OFF, LADDER_BYTES),
+        "tail": span(TAIL_OFF, TAIL_BYTES),
+        "hang": span(HANG_OFF, HANG_BYTES),
+        "truncated": data_len < LAYOUT_BYTES,
+    }
+
+
+def parse_snap_seal(blob):
+    """Validate the ==== snap len=... crc=... ==== trailer of one slot.
+
+    The trailer is appended right after the collected text, so a well-formed
+    seal has len == trailer offset and crc == zlib.crc32(blob[:len]).
+    A slot without a trailer is reported as legacy (pre-seal build).
+
+    A slot can hold several trailers from successive writes.  A longer older
+    snapshot leaves its trailer behind when a shorter new snapshot overwrites
+    the beginning of the slot: that old trailer is still self-consistent in
+    length but its CRC no longer covers the new bytes.  Therefore every
+    candidate must pass BOTH checks before it may be selected.
+    """
+    matches = list(SNAP_RE.finditer(blob))
+    if not matches:
+        return dict(present=False, ok=False, declared_len=None, crc=None,
+                    computed=None, reason="legacy/no seal")
+
+    def check(m):
+        declared = int(m.group(1))
+        crc = int(m.group(2), 16)
+        gen = int(m.group(3), 16) if m.group(3) else None
+        computed = zlib.crc32(blob[:declared])
+        if gen is not None:
+            computed = zlib.crc32(struct.pack("<I", gen), computed)
+        reasons = []
+        if declared != m.start():
+            reasons.append("len=%d != trailer offset %d" %
+                           (declared, m.start()))
+        if computed != crc:
+            reasons.append("crc=%08x != computed %08x" % (crc, computed))
+        return dict(present=True, ok=not reasons, declared_len=declared,
+                    crc=crc, computed=computed,
+                    boot_gen=gen, reason="; ".join(reasons) or "ok",
+                    offset=m.start())
+
+    checked = [check(m) for m in matches]
+    valid = [c for c in checked if c["ok"]]
+    if valid:
+        # Only fully valid trailers may represent the snapshot.  Among them
+        # the largest offset covers the newest complete write.
+        chosen = max(valid, key=lambda c: c["offset"])
+    else:
+        # Still report the newest broken candidate so MISMATCH is visible.
+        chosen = max(checked, key=lambda c: c["offset"])
+    chosen.pop("offset")
+    return chosen
+
+
+def parse_ladder_blob(blob):
+    """Parse the 64 ladder slots.
+
+    v2 ("ALD2", ver=2) records are fully CRC-checked over the 40-byte header
+    (bytes 0..39, including boot generation).  Only CRC-correct current-layout
+    v2 records are valid evidence.  v1
+    ("DADL") records are returned as legacy best-effort and must never drive
+    the storage verdict.  Records are de-duplicated by seq (valid beats torn,
+    then the higher slot wins) and sorted by seq.
+    """
+    out = []
+    for i in range(LADDER_SLOTS):
+        rec = blob[i * BLOCK:(i + 1) * BLOCK]
+        if len(rec) < V2_HDR_LEN:
+            continue
+        magic = _u32(rec, 0)
+        if magic == V2_MAGIC:
+            ver, hdr = _u16(rec, 4), _u16(rec, 6)
+            if hdr >= V2_HDR_LEN and hdr <= BLOCK:
+                # Current layout: generation lives at offset 8, inside CRC.
+                gen = _u32(rec, 8)
+                seq, tag = _u32(rec, 12), _u32(rec, 16)
+                t_ms, arg = _u64(rec, 20), _u64(rec, 28)
+                infl, crc = _u32(rec, 36), _u32(rec, 40)
+                crc_end = V2_CRC_END
+                legacy = False
+            elif hdr == 40:
+                # Old v2 layout (generation at 40, CRC over 0..35): keep it
+                # displayable but never let it drive a storage verdict.
+                gen = None
+                seq, tag = _u32(rec, 8), _u32(rec, 12)
+                t_ms, arg = _u64(rec, 16), _u64(rec, 24)
+                infl, crc = _u32(rec, 32), _u32(rec, 36)
+                crc_end = 36
+                legacy = True
+            else:
+                continue
+            ok = (ver == 2 and zlib.crc32(rec[:crc_end]) == crc)
+            out.append(dict(slot=i, ver=ver, hdr=hdr, seq=seq, tag=tag,
+                            t_ms=t_ms, arg=arg, inflight=infl, crc=crc,
+                            boot_gen=gen, valid=ok and not legacy,
+                            torn=not ok, legacy=legacy))
+        elif magic == V1_MAGIC and len(rec) >= 40:
+            seq, tag, chk = _u32(rec, 4), _u32(rec, 8), _u32(rec, 12)
+            t_ms, arg = _u64(rec, 16), _u64(rec, 24)
+            infl = _u32(rec, 32)
+            want = (~((seq ^ tag ^ (arg & 0xFFFFFFFF) ^
+                       ((arg >> 32) & 0xFFFFFFFF)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            out.append(dict(slot=i, ver=1, hdr=40, seq=seq, tag=tag,
+                            t_ms=t_ms, arg=arg, inflight=infl, crc=chk,
+                            boot_gen=None,
+                            valid=False, torn=(chk != want), legacy=True))
+
+    by_seq = {}
+    for r in out:
+        prev = by_seq.get(r["seq"])
+        if prev is None or (r["valid"], r["slot"]) > (prev["valid"], prev["slot"]):
+            by_seq[r["seq"]] = r
+    return sorted(by_seq.values(), key=lambda r: (r["seq"], r["slot"]))
+
+
+def storage_verdict(records):
+    """Storage judgement from CRC-correct v2 ladder records only.
+
+    Need >= 3 valid points spanning >= 1000 ms.  STALLED requires a
+    monotonic non-decreasing `inflight`, at least two separate increases,
+    and a net growth >= 2.  A single late spike or a series that falls back
+    to zero is only UNKNOWN (outstanding seen, stall unproven).  No growth
+    is NO STALL SEEN (never "normal").  Too few points is UNKNOWN.
+
+    Ordering is by `t_ms`, not by `seq`: several producers allocate seq
+    concurrently, so seq order is not event order.  Records sharing a
+    timestamp are collapsed (lowest seq wins) instead of inventing an order.
+    """
+    valid = sorted([r for r in records if r["valid"] and not r["legacy"]],
+                   key=lambda r: r["seq"])
+    by_t = {}
+    for r in valid:
+        by_t.setdefault(r["t_ms"], []).append(r)
+    if len(by_t) < 3:
+        return ("UNKNOWN",
+                "only %d distinct timestamps among %d CRC-valid v2 records "
+                "(need >= 3)" % (len(by_t), len(valid)))
+    ordered = [sorted(v, key=lambda r: r["seq"])[0]
+               for _, v in sorted(by_t.items())]
+    span = ordered[-1]["t_ms"] - ordered[0]["t_ms"]
+    if span < 1000:
+        return ("UNKNOWN",
+                "time span %d ms < 1000 ms across %d points" %
+                (span, len(ordered)))
+    infl = [r["inflight"] for r in ordered]
+    # A spike in the last sample can be requests that were just submitted.
+    # Require growth across at least two intervals before claiming STALLED.
+    diff = infl[-1] - infl[0]
+    increases = sum(1 for a, b in zip(infl, infl[1:]) if b > a)
+    detail = ("inflight %d->%d (max %d) over %d points / %d ms" %
+              (infl[0], infl[-1], max(infl), len(ordered), span))
+    nondecreasing = all(a <= b for a, b in zip(infl, infl[1:]))
+    if diff >= 2 and increases >= 2 and nondecreasing:
+        return ("STALLED", detail)
+    if not nondecreasing and (diff > 0 or increases):
+        return ("UNKNOWN", detail + "; trend is not monotonic")
+    if diff > 0 or increases:
+        return ("UNKNOWN",
+                detail + "; outstanding observed but growth not sustained")
+    return ("NO STALL SEEN", detail + "; no growth evidence")
+
+
+def current_session(records, expected_gen=None):
+    """Split records into (current generation, stale generations).
+
+    Ladder/hang seq numbers restart on every boot.  A partition can therefore
+    hold CRC-correct records from an older boot.  The kernel generation is a
+    32-bit hash, NOT monotonic, so max(gen) is wrong when an old value is
+    numerically larger.  The only reliable source is the generation in this
+    boot's live snapshot seal; without it we refuse to guess and return no
+    current records (the caller reports UNKNOWN).  A 32-bit generation can
+    collide across boots; if that happens the records are indistinguishable
+    by generation alone, which is an accepted residual of this format.
+    """
+    if expected_gen is None:
+        return [], list(records)
+    current = [r for r in records
+               if not r["legacy"] and r["boot_gen"] == expected_gen]
+    stale = [r for r in records if r not in current]
+    return current, stale
+
+
+def parse_hang_blob(blob):
+    """Parse the 8 hang slots.
+
+    v2 records carry a body length and CRC; a bad/torn CRC suppresses the body.
+    v1 records are legacy best-effort (no CRC).  Duplicate seq values keep the
+    newest, so a stale slot is never printed.
+    """
+    out = []
+    for i in range(HANG_SLOTS):
+        rec = blob[i * BLOCK:(i + 1) * BLOCK]
+        if not rec or rec[:1] == b"\x00":
+            continue
+        m = HANG_V2_RE.match(rec)
+        if m:
+            t_ms, seq = int(m.group(1)), int(m.group(2))
+            gen = int(m.group(3), 16) if m.group(3) else None
+            miss, cpus = int(m.group(4), 16), int(m.group(5))
+            declared, crc = int(m.group(6)), int(m.group(7), 16)
+            body = rec[m.end():m.end() + declared]
+            if gen is not None:
+                crc_input = struct.pack("<IIQIII", gen, seq, t_ms, miss,
+                                        cpus, declared) + body
+            else:
+                crc_input = body
+            ok = (len(body) == declared and
+                  zlib.crc32(crc_input) == crc)
+            out.append(dict(slot=i, ver=2, t_ms=t_ms, seq=seq, miss=miss,
+                            cpus=cpus, declared=declared, crc=crc,
+                            boot_gen=gen, valid=ok,
+                            torn=not ok, legacy=False,
+                            body=body if ok else b""))
+            continue
+        m = HANG_V1_RE.match(rec)
+        if m:
+            t_ms, seq = int(m.group(1)), int(m.group(2))
+            miss, cpus = int(m.group(3), 16), int(m.group(4))
+            body = rec[m.end():].split(b"\x00", 1)[0]
+            out.append(dict(slot=i, ver=1, t_ms=t_ms, seq=seq, miss=miss,
+                            cpus=cpus, declared=None, crc=None,
+                            boot_gen=None, valid=False,
+                            torn=False, legacy=True, body=body))
+    by_seq = {}
+    for r in out:
+        prev = by_seq.get(r["seq"])
+        rank = (r["ver"], r["valid"], r["slot"])
+        if prev is None or rank > (prev["ver"], prev["valid"], prev["slot"]):
+            by_seq[r["seq"]] = r
+    return sorted(by_seq.values(), key=lambda r: (r["seq"], r["slot"]))
+
+
+def parse_tail_blob(blob):
+    """Newest valid ==== tail t=... ==== slot; body stops at the first NUL."""
+    best = None
+    for i in range(TAIL_SLOTS):
+        rec = blob[i * BLOCK:(i + 1) * BLOCK]
+        if not rec or rec[:1] == b"\x00":
+            continue
+        m = TAIL_HDR_RE.match(rec)
+        if not m:
+            continue
+        t_ms = int(m.group(1))
+        why = m.group(2).decode("utf-8", "replace").strip()
+        if best is None or t_ms > best["t_ms"]:
+            body = rec[m.end():].split(b"\x00", 1)[0].decode("utf-8", "replace")
+            best = dict(slot=i, t_ms=t_ms, why=why, body=body)
+    return best
+
+
+# ---------------------------------------------------------------------------
+# Text helpers (unchanged behaviour).
+# ---------------------------------------------------------------------------
 
 def lines_of(path, limit=None):
     with open(path, "rb") as f:
@@ -116,53 +463,8 @@ def decode_pureason(hexval):
     return restart, bits
 
 
-# The write ladder lives on the block device, right after the 20 MiB window
-# (drivers/soc/qcom/alioth_bootlog.c, ALIOTH_LADDER_*): 64 self-contained 4 KiB
-# records, {magic, seq, tag, sum, t_ms, arg, inflight, spare, pad}.
-#
-# "inflight" is the number of partition writes that were submitted and had
-# not completed when the record was made.  It is the only direct evidence
-# about the storage: when it grows monotonically, the block layer stopped
-# answering, and the log that looks frozen is only a snapshot that cannot be
-# written any more.
-LADDER_OFF = 20 * 1024 * 1024
-LADDER_SLOTS = 64
-TAIL_OFF = LADDER_OFF + LADDER_SLOTS * 4096
-TAIL_SLOTS = 8
-HANGP_OFF = TAIL_OFF + TAIL_SLOTS * 4096
-HANGP_SLOTS = 8
-LADDER_MAGIC = 0x4C444144
-
-
-def read_ladder(path):
-    recs = []
-    try:
-        with open(path, "rb") as f:
-            f.seek(LADDER_OFF)
-            blob = f.read(LADDER_SLOTS * 4096)
-    except OSError:
-        return recs
-    for i in range(LADDER_SLOTS):
-        blk = blob[i * 4096:(i + 1) * 4096]
-        if len(blk) < 32:
-            continue
-        magic, seq, tag, chk, t_ms, arg =             int.from_bytes(blk[0:4], "little"), int.from_bytes(blk[4:8], "little"), \
-            int.from_bytes(blk[8:12], "little"), int.from_bytes(blk[12:16], "little"), \
-            int.from_bytes(blk[16:24], "little"), int.from_bytes(blk[24:32], "little")
-        inflight = int.from_bytes(blk[32:36], "little")
-        if magic != LADDER_MAGIC:
-            continue
-        want = ~((seq ^ tag ^ (arg & 0xFFFFFFFF) ^ ((arg >> 32) & 0xFFFFFFFF)) & 0xFFFFFFFF) & 0xFFFFFFFF
-        if chk != want:
-            recs.append((seq, tag, t_ms, arg, False, inflight))
-        else:
-            recs.append((seq, tag, t_ms, arg, True, inflight))
-    recs.sort()
-    return recs
-
-
 def section(title):
-    print(f"\n== {title} ==")
+    print("\n== %s ==" % title)
 
 
 def main():
@@ -174,12 +476,77 @@ def main():
     if "--lines" in sys.argv:
         nlines = int(sys.argv[sys.argv.index("--lines") + 1])
 
-    raw = lines_of(path)
+    with open(path, "rb") as f:
+        blob = f.read()
+    data_len = len(blob)
+    raw = [ln for ln in blob.decode("utf-8", "replace").split("\n") if ln.strip()]
     lines = dedupe(raw)
-    print(f"file {path}: {len(raw)} non-empty lines, {len(lines)} after dedupe")
-    print(f"last kernel timestamp: {last_ts(raw):.6f}s")
+    print("file %s: %d bytes (%d blocks), %d non-empty lines, %d after dedupe" %
+          (path, data_len, data_len // BLOCK, len(raw), len(lines)))
+    print("last kernel timestamp: %.6fs" % last_ts(raw))
 
     verdicts = []
+    rmap = region_map(data_len)
+    live_gen = None
+    current_text = ""
+
+    section("layout -- region presence and snapshot seals")
+    print("  full layout: %d blocks (%g MiB); data window: %d blocks (%g MiB)" %
+          (LAYOUT_BYTES // BLOCK, LAYOUT_BYTES / (1024 * 1024),
+           DATA_BYTES // BLOCK, DATA_BYTES / (1024 * 1024)))
+    if rmap["truncated"]:
+        print("  TRUNCATED dump: %d bytes, need %d bytes (dd if=... of=... "
+              "count=%d bs=4096)" % (data_len, LAYOUT_BYTES,
+                                    LAYOUT_BYTES // BLOCK))
+    else:
+        print("  complete layout: all regions pulled")
+    print("  live   : %s" % rmap["live"])
+    print("  late   : %s" % ", ".join(rmap["late"]))
+    print("  ladder : %s" % rmap["ladder"])
+    print("  tail   : %s" % rmap["tail"])
+    print("  hang   : %s" % rmap["hang"])
+    if rmap["live"] == "present":
+        seal = parse_snap_seal(blob[:LIVE_BYTES])
+        # A legacy seal without gen= is valid for its own text, but it cannot
+        # identify the current boot: do not use it for PS_HOLD evidence.
+        if seal["ok"] and seal.get("boot_gen") is not None:
+            live_gen = seal.get("boot_gen")
+            current_text = blob[:LIVE_BYTES].split(b"\x00", 1)[0].decode(
+                "utf-8", "replace")
+        else:
+            # A broken seal must not supply either the generation used to
+            # filter records or the text used for PS_HOLD evidence.
+            live_gen, current_text = None, ""
+        print("  live seal   : %s" % seal_text(seal))
+        print("  live boot_gen: %s" %
+              ("%08x" % live_gen if live_gen is not None else "absent"))
+        if live_gen is None:
+            if not seal["present"]:
+                reason = ("no seal in live slot; stale records cannot "
+                          "be excluded")
+            elif seal["ok"]:
+                reason = ("live seal is valid but has no generation; "
+                          "stale records cannot be excluded")
+            else:
+                reason = ("live seal invalid (length/CRC mismatch); "
+                          "stale records cannot be excluded")
+            verdicts.append(("boot generation", "UNKNOWN",
+                             reason))
+        else:
+            verdicts.append(("boot generation", "OK",
+                             "generation %08x from live snapshot" % live_gen))
+    for i in range(1, LATE_SLOTS + 1):
+        off = LIVE_BYTES + (i - 1) * LATE_STRIDE
+        if data_len <= off:
+            break
+        seal = parse_snap_seal(blob[off:off + LATE_STRIDE])
+        print("  late[%d] seal: %s" % (i, seal_text(seal)))
+        # Only snapshots from this boot's generation may supply printk
+        # evidence; an older late slot can still contain a PS_HOLD line.
+        if (seal["ok"] and live_gen is not None and
+                seal.get("boot_gen") == live_gen):
+            current_text += "\n" + blob[off:off + LATE_STRIDE].split(
+                b"\x00", 1)[0].decode("utf-8", "replace")
 
     section("0b pmic sdam -- the only black box that survives the reset")
     hits = grep(lines, r"alioth: pmic sdam (.*)")
@@ -188,47 +555,35 @@ def main():
     else:
         for h in hits[-3:]:
             m = re.search(r"alioth: pmic sdam (.*)", h)
-            print(f"  {m.group(1)}")
-            beat = re.search(r"last beat=(\d+) jiffies=(\d+) mask=([0-9a-f]+)", m.group(1))
+            print("  " + m.group(1))
+            beat = re.search(r"last beat=(\d+) jiffies=(\d+) mask=([0-9a-f]+)",
+                             m.group(1))
             if beat:
-                b, j, mask = int(beat.group(1)), int(beat.group(2)), beat.group(3)
-                print(f"  -> the previous boot's heartbeat stopped after {b} beats"
-                      f" ({b * 250} ms), jiffies={j}, live CPUs=0x{mask}")
+                b, j, mask = (int(beat.group(1)), int(beat.group(2)),
+                              beat.group(3))
+                print("  -> the previous boot's heartbeat stopped after %d beats"
+                      " (%d ms), jiffies=%d, live CPUs=0x%s" %
+                      (b, b * 250, j, mask))
                 if int(mask, 16) != 0xff:
                     print("     (a CPU was already missing from the tick mask)")
                 verdicts.append(("last heartbeat", "MEASURED",
-                                 f"{b} beats ~ {b * 250} ms, mask=0x{mask}"))
+                                 "%d beats ~ %d ms, mask=0x%s" % (b, b * 250, mask)))
 
     section("0c text tail -- the last 8 KiB of printk, four times a second")
-    best = None
-    try:
-        with open(path, "rb") as f:
-            f.seek(TAIL_OFF)
-            blob = f.read(8 * 4096)
-        for i in range(8):
-            rec = blob[i * 4096:(i + 1) * 4096]
-            if not rec.startswith(b"==== tail"):
-                continue
-            head = rec.split(b"\n", 1)[0].decode("utf-8", "replace")
-            m = re.search(r"t=(\d+)ms", head)
-            if not m:
-                continue
-            if best is None or int(m.group(1)) > best[0]:
-                best = (int(m.group(1)), head, rec)
-    except OSError:
-        pass
-    if best is None:
+    tail = parse_tail_blob(blob[TAIL_OFF:TAIL_OFF + TAIL_BYTES])
+    if tail is None:
         print("  missing: this dump predates the text black box")
     else:
-        print(f"  newest record: {best[1]}")
-        body = best[2].split(b"\n", 1)[1].decode("utf-8", "replace")
+        print("  newest record: ==== tail t=%dms %s ====" %
+              (tail["t_ms"], tail["why"]))
         # Do not clobber `lines`: every section from 1 onward greps the whole
-        # deduped dump (pureason / poff / wdt regs / ladder / hang samples),
-        # while the tail body is only the last 8 KiB of printk.
-        tail_lines = [l for l in body.splitlines() if l.strip()]
+        # deduped dump (pureason / poff / wdt regs / bbl / mark), while the tail
+        # body is only the last 8 KiB of printk.
+        tail_lines = [l for l in tail["body"].splitlines() if l.strip()]
         for line in tail_lines[-18:]:
-            print(f"    {line}")
-        verdicts.append(("last printk", "MEASURED", f"tail recorded at {best[0]} ms"))
+            print("    " + line)
+        verdicts.append(("last printk", "MEASURED",
+                         "tail recorded at %d ms" % tail["t_ms"]))
 
     section("1  bb boot=N -- does DDR survive the reset?")
     hits = grep(lines, r"alioth: bb boot=(\d+)")
@@ -237,9 +592,10 @@ def main():
         verdicts.append(("DDR survives", "UNKNOWN", "no boot counter in this build"))
     else:
         boots = max(int(re.search(r"boot=(\d+)", h).group(1)) for h in hits)
-        print(f"  {hits[0].strip()}")
+        print("  " + hits[0].strip())
         if boots > 1:
-            verdicts.append(("DDR survives", "YES", f"boot counter reached {boots}"))
+            verdicts.append(("DDR survives", "YES",
+                             "boot counter reached %d" % boots))
         else:
             verdicts.append(("DDR survives", "NO", "counter is 1 on every boot"))
 
@@ -248,7 +604,8 @@ def main():
     if hits:
         val = re.search(r"pureason=([0-9a-fx]+)", hits[0]).group(1)
         restart, bits = decode_pureason(val)
-        print(f"  pureason={val} -> restart={restart}, powerup bits={bits or 'none'}")
+        print("  pureason=%s -> restart=%s, powerup bits=%s" %
+              (val, restart, bits or "none"))
         print("  (sticky history: not evidence of who reset *this* time)")
     else:
         print("  missing")
@@ -257,30 +614,31 @@ def main():
         for h in hits[:4]:
             m = re.search(r"poff1=0x([0-9a-f]+)", h)
             # POFF_REASON1 is a bitmap, not an index: vendor
-            # qpnp-power-on.c:2229 does ffs(poff_sts) - 1.  0x1=SOFT,
-            # 0x2=PS_HOLD, 0x4=PMIC_WD.  Parsing the raw value as a decimal
-            # index (and in base 10!) made 0x2 read as PMIC_WD.
+            # qpnp-power-on.c:2229 does ffs(poff_sts) - 1.
             poff_raw = int(m.group(1), 16)
             idx = poff_raw.bit_length() - 1 if poff_raw else 0
-            print(f"  {h.strip()}")
-            print(f"     -> POFF_REASON1 bit{idx} (raw 0x{poff_raw:x}): {POFF.get(idx, 'unknown')}")
+            print("  " + h.strip())
+            print("     -> POFF_REASON1 bit%d (raw 0x%x): %s" %
+                  (idx, poff_raw, POFF.get(idx, "unknown")))
             if poff_raw:
-                verdicts.append(("last power-off", "INFO", POFF.get(idx, f"index {idx}")))
+                verdicts.append(("last power-off", "INFO",
+                                 POFF.get(idx, "index %d" % idx)))
     else:
         print("  missing: no qpnp-power-on / alioth_pon_reason in this build")
 
     section("3  APSS watchdog (needs alioth.opt=0080)")
     hits = grep(lines, r"alioth: wdt regs")
     if hits:
-        print(f"  {hits[-1].strip()}")
+        print("  " + hits[-1].strip())
         m = re.search(r"en=([0-9a-f]+).*sts=([0-9a-f]+)", hits[-1])
         if m:
             en, sts = int(m.group(1), 16), int(m.group(2), 16)
             if sts & 1:
-                verdicts.append(("APSS watchdog bite", "YES", "WDT0_STS.bit0 latched"))
+                verdicts.append(("APSS watchdog bite", "YES",
+                                 "WDT0_STS.bit0 latched"))
             else:
-                verdicts.append(("APSS watchdog bite", "NO", f"STS={sts:#x}"))
-            print(f"  armed={en & 1} bite_latched={sts & 1}")
+                verdicts.append(("APSS watchdog bite", "NO", "STS=%#x" % sts))
+            print("  armed=%d bite_latched=%d" % (en & 1, sts & 1))
     else:
         print("  missing: opt 0080 off, or this dump predates f99ac60e3")
 
@@ -290,65 +648,74 @@ def main():
         print("  missing: this build has no CONFIG_ALIOTH_TZ_LOG "
               "(or the node did not probe)")
     else:
-        print(f"  {hits[0].strip()}")
+        print("  " + hits[0].strip())
         for h in grep(lines, r"alioth: tzlog: offsets")[:1]:
-            print(f"  {h.strip()}")
-        # TZ's own reset table: reset type + counter per CPU.
+            print("  " + h.strip())
         rst = grep(lines, r"alioth: tzlog: reset cpu=")
         for h in rst:
-            print(f"  {h.strip()}")
+            print("  " + h.strip())
         if rst:
-            types = sorted(set(re.findall(r"type=0x([0-9a-f]+)", "\n".join(rst))))
+            types = sorted(set(re.findall(r"type=0x([0-9a-f]+)",
+                                          "\n".join(rst))))
             verdicts.append(("TZ reset types", ",".join(types),
                              "from TZ's own reset table"))
         else:
             verdicts.append(("TZ reset types", "NONE",
                              "TZ did not report a reset table"))
-        # The log text itself: this is the answer to "what did the secure
-        # side say before it pulled PS_HOLD".
         text = [ln for ln in lines if "alioth: tzlog: " in ln
                 and "diag magic" not in ln and "offsets" not in ln
                 and "reset cpu=" not in ln and "ring head" not in ln]
         if text:
-            print(f"  TZ log lines: {len(text)}")
+            print("  TZ log lines: %d" % len(text))
             for ln in text[-12:]:
                 print("    " + ln.strip()[:160])
-            verdicts.append(("TZ log", "PRESENT", f"{len(text)} lines"))
+            verdicts.append(("TZ log", "PRESENT", "%d lines" % len(text)))
         else:
             print("  TZ log lines: none (TZ wrote nothing new)")
             verdicts.append(("TZ log", "EMPTY", "TZ wrote nothing new"))
         for h in grep(lines, r"alioth: tzlog: ring wrapped")[:1]:
-            print(f"  {h.strip()}")
+            print("  " + h.strip())
 
-    section("3c hang samples (per-CPU state, survives the reset)")
-    try:
-        with open(path, "rb") as f:
-            f.seek(HANGP_OFF)
-            blob = f.read(HANGP_SLOTS * 4096)
-    except OSError:
-        blob = b""
-    rounds = []
-    for i in range(HANGP_SLOTS):
-        rec = blob[i * 4096:(i + 1) * 4096]
-        if not rec.startswith(b"==== hang"):
-            continue
-        head = rec.split(b"\n", 1)[0].decode("utf-8", "replace")
-        m = re.search(r"t=(\d+)ms seq=(\d+)", head)
-        if m:
-            rounds.append((int(m.group(2)), int(m.group(1)), rec))
-    if not rounds:
-        print("  missing: opt 0100 off, or no sampling round was published")
+    section("3c hang samples (v2 CRC-checked; v1 legacy best-effort)")
+    hang = parse_hang_blob(blob[HANG_OFF:HANG_OFF + HANG_BYTES])
+    hang, stale_hang = current_session(hang, live_gen)
+    valid_hang = [r for r in hang if r["valid"]]
+    if not hang:
+        if stale_hang:
+            if live_gen is None:
+                print("  generation unavailable; %d record(s) fail-closed "
+                      "(not proven stale)" % len(stale_hang))
+            else:
+                print("  %d record(s) from an older boot generation" %
+                      len(stale_hang))
+        else:
+            print("  missing: opt 0100 off, or no sampling round was published")
     else:
-        rounds.sort()
-        print(f"  {len(rounds)} round(s) published; newest:")
-        for seq, t_ms, rec in rounds[-2:]:
-            body = rec.decode("utf-8", "replace")
-            for line in body.splitlines():
+        print("  %d unique round(s); %d CRC-valid v2, %d torn, %d legacy" %
+              (len(hang), len(valid_hang),
+               len([r for r in hang if r["torn"] and not r["legacy"]]),
+               len([r for r in hang if r["legacy"]])))
+        # Only the newest round is printed: an older slot is stale evidence,
+        # even when its CRC happens to be valid.
+        shown = valid_hang[-1:] if valid_hang else [r for r in hang[-1:]
+                                                     if r["legacy"]]
+        if valid_hang:
+            newest = valid_hang[-1]
+            print("  newest valid v2: seq=%d t=%dms miss=0x%x cpus=%d "
+                  "len=%d crc=%08x" %
+                  (newest["seq"], newest["t_ms"], newest["miss"],
+                   newest["cpus"], newest["declared"], newest["crc"]))
+            verdicts.append(("hang samples", "PRESENT",
+                             "%d valid rounds, newest seq=%d t=%dms" %
+                             (len(valid_hang), newest["seq"], newest["t_ms"])))
+        else:
+            print("  no CRC-valid v2 round; bodies suppressed (legacy/bad CRC)")
+            verdicts.append(("hang samples", "UNKNOWN",
+                             "no CRC-valid v2 round"))
+        for r in shown:
+            for line in r["body"].decode("utf-8", "replace").splitlines():
                 if line.strip():
                     print("    " + line[:150])
-        verdicts.append(("hang samples", "PRESENT",
-                         f"{len(rounds)} rounds, newest seq={rounds[-1][0]} "
-                         f"t={rounds[-1][1]}ms"))
 
     section("4  bbl -- which step of the previous dump died")
     hits = grep(lines, r"alioth: bbl recap|alioth: bbl +\d+ tag=", 80)
@@ -357,87 +724,138 @@ def main():
     else:
         recap = [h for h in hits if "recap" in h]
         if recap:
-            print(f"  {recap[0].strip()}")
+            print("  " + recap[0].strip())
         marks = []
         for h in hits:
             m = re.search(r"bbl +\d+ tag=(\d+) arg=(\d+) t=(\d+)ms", h)
             if m:
                 marks.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
         for tag, arg, t in marks[-12:]:
-            print(f"  t={t:>6}ms tag={tag:<2} {BBL_TAGS.get(tag, '?'):<14} arg={arg}")
+            print("  t=%6dms tag=%-2d %-14s arg=%d" %
+                  (t, tag, BBL_TAGS.get(tag, "?"), arg))
         if marks:
             last_tag = marks[-1][0]
             if last_tag in (3, 7):
-                verdicts.append(("previous dump died", "FOUND", "block write never returned"))
+                verdicts.append(("previous dump died", "FOUND",
+                                 "block write never returned"))
             elif last_tag in (1, 5):
-                verdicts.append(("previous dump died", "FOUND", "died before collecting kmsg"))
+                verdicts.append(("previous dump died", "FOUND",
+                                 "died before collecting kmsg"))
             elif last_tag in (4, 8):
-                verdicts.append(("previous dump died", "FOUND", "after a successful write"))
+                verdicts.append(("previous dump died", "FOUND",
+                                 "after a successful write"))
             else:
-                verdicts.append(("previous dump died", "FOUND", f"last tag {BBL_TAGS.get(last_tag)}"))
+                verdicts.append(("previous dump died", "FOUND",
+                                 "last tag %s" % BBL_TAGS.get(last_tag)))
 
-    section("4b write ladder on the minidump partition (20 MiB + 64 KiB)")
-    ladder = read_ladder(path)
+    section("4b write ladder on the minidump partition (20 MiB + 256 KiB)")
+    # A truncated dump still parses whatever ladder blocks were pulled.
+    ladder_blob = blob[LADDER_OFF:min(data_len, LADDER_OFF + LADDER_BYTES)]
+    ladder = parse_ladder_blob(ladder_blob) if ladder_blob else []
+    ladder, stale_ladder = current_session(ladder, live_gen)
+    if stale_ladder:
+        if live_gen is None:
+            print("  generation unavailable; %d record(s) fail-closed "
+                  "(not proven stale)" % len(stale_ladder))
+        else:
+            print("  %d record(s) from an older boot generation ignored" %
+                  len(stale_ladder))
     if not ladder:
         print("  empty: either the build predates the partition ladder, or the")
-        print("         pull stopped at 20 MiB (use dd count=5136)")
+        print("         pull stopped before 20 MiB (use dd count=5200)")
     else:
-        for seq, tag, t_ms, arg, ok, infl in ladder[-12:]:
-            # HB-IN packs (jiffies << 8) | live-CPU mask: print the useful half
-            shown = f"j={arg >> 8} mask=0x{arg & 0xff:02x}" if tag == 20 else arg
-            print(f"  seq={seq:<5} t={t_ms:>7}ms {BBL_TAGS.get(tag, '?'):<14} "
-                  f"arg={shown:<24} inflight={infl:<3} "
-                  f"{'ok' if ok else 'TORN/checksum mismatch'}")
-        # The storage verdict: a growing "inflight" means the block layer
-        # stopped completing writes.  A frozen log is then a snapshot that
-        # cannot be written any more, not a printk that stopped.
-        infl = [r[5] for r in ladder]
-        if infl and max(infl) > 2:
-            verdicts.append(("storage", "STALLED",
-                             "inflight grew to %d (first %d, last %d) between "
-                             "%dms and %dms" % (max(infl), infl[0], infl[-1],
-                                               ladder[0][2], ladder[-1][2])))
-        elif infl:
-            verdicts.append(("storage", "ANSWERED",
-                             "inflight stayed at %d" % infl[-1]))
-        pshold = [r for r in ladder if r[1] == 24 and r[4]]
-        if pshold:
-            verdicts.append(("PS_HOLD writer", "KERNEL",
-                             f"ladder seq={pshold[-1][0]} t={pshold[-1][2]}ms "
-                             f"caller=0x{pshold[-1][3]:x}"))
-        else:
-            verdicts.append(("PS_HOLD writer", "NOT OBSERVED",
-                             "no tag-24 record (secure side, or build predates probe)"))
-        seq, tag, t_ms, arg, ok, infl = ladder[-1]
-        name = BBL_TAGS.get(tag, "?")
-        if not ok:
+        n_torn = len([r for r in ladder if r["torn"] and not r["legacy"]])
+        n_legacy = len([r for r in ladder if r["legacy"]])
+        print("  %d records: %d valid v2, %d torn v2, %d legacy v1" %
+              (len(ladder),
+               len([r for r in ladder if r["valid"]]), n_torn, n_legacy))
+        for r in ladder[-12:]:
+            shown = (("j=%d mask=0x%02x" % (r["arg"] >> 8, r["arg"] & 0xff))
+                     if r["tag"] == 20 else r["arg"])
+            print("  seq=%-5d t=%7dms %-14s arg=%-24s inflight=%-3d %s" %
+                  (r["seq"], r["t_ms"], BBL_TAGS.get(r["tag"], "?"),
+                   shown, r["inflight"],
+                   "LEGACY" if r["legacy"] else
+                   ("ok" if r["valid"] else "TORN/checksum mismatch")))
+        verdict, why = storage_verdict(ladder)
+        verdicts.append(("storage", verdict, why))
+        # PS_HOLD no longer produces a ladder record; see the dedicated
+        # printk-based check after this section.
+        valid = [r for r in ladder if r["valid"] and not r["legacy"]]
+        if valid:
+            last = valid[-1]
+            name = BBL_TAGS.get(last["tag"], "?")
+            if name.endswith("WRITE-IN"):
+                verdicts.append(("previous dump died", "BLOCK WRITE",
+                                 "stuck in %s of seq %d" % (name, last["seq"])))
+            elif name.endswith("COLLECT"):
+                verdicts.append(("previous dump died", "COLLECT",
+                                 "died after %s" % name))
+            elif name.endswith("write-out"):
+                verdicts.append(("previous dump died", "AFTER WRITE",
+                                 "last step %s, thread gone before the next" % name))
+        elif n_torn:
             verdicts.append(("previous dump died", "TORN",
-                             f"newest ladder record {name} is half written"))
-        elif name.endswith("WRITE-IN"):
-            verdicts.append(("previous dump died", "BLOCK WRITE",
-                             f"stuck in {name} of seq {seq}"))
-        elif name.endswith("COLLECT"):
-            verdicts.append(("previous dump died", "COLLECT",
-                             f"died after {name}"))
-        elif name.endswith("write-out"):
-            verdicts.append(("previous dump died", "AFTER WRITE",
-                             f"last step {name}, thread gone before the next"))
+                             "newest v2 ladder record is half written"))
 
-    section("5  hang cpu=N -- where each CPU stopped (needs alioth.opt=0100)")
-    hits = grep(lines, r"alioth: hang cpu=", 20)
-    if not hits:
-        print("  missing: opt 0100 off, or this dump predates bc7370766")
+    # The restart notifier no longer submits a ladder record (atomic-context
+    # bio allocation is unsafe).  The kernel-side marker is a pr_emerg line,
+    # and is only durable if a later snapshot captured it.
+    pshold_lines = grep(
+        [ln for ln in current_text.split("\n") if ln.strip()],
+        r"alioth: PS_HOLD deasserted by kernel", 2)
+    if pshold_lines:
+        verdicts.append(("PS_HOLD writer", "KERNEL",
+                         "printk marker only; durable only if a later "
+                         "snapshot captured it"))
     else:
-        for h in hits:
-            print(f"  {h.strip()}")
-        for pc in grep(lines, r"alioth: hang cpu=.*pc=[^ ]+"):
-            sym = re.search(r"pc=(\S+)", pc).group(1)
-            if "scm" in sym or "smc" in sym or "psci" in sym or "el3" in sym:
-                verdicts.append(("hang class", "EL3", f"pc={sym}"))
-            elif "spin" in sym or "lock" in sym:
-                verdicts.append(("hang class", "SPINLOCK", f"pc={sym}"))
-            elif "schedule" in sym or "switch_to" in sym:
-                verdicts.append(("hang class", "SLEEPING", f"pc={sym}"))
+        verdicts.append(("PS_HOLD writer", "UNKNOWN",
+                         "no tag-24 record (removed) and no printk in this "
+                         "snapshot; secure side or uncaptured marker"))
+
+    section("5  hang cpu=N -- per-CPU lines from a valid hang record")
+    cpu_lines = []
+    if valid_hang:
+        newest = valid_hang[-1]
+        cpu_lines = [ln for ln in
+                     newest["body"].decode("utf-8", "replace").splitlines()
+                     if re.match(r"^cpu\d+ ", ln)]
+    if cpu_lines:
+        # Symbolised PCs come from the DDR replay text (%pS); the partition
+        # record uses %px (a raw address), so cross-reference by CPU number.
+        syms = {}
+        for h in grep(lines, r"alioth: hang cpu=", 20):
+            m = re.search(r"hang cpu=(\d+).*pc=(\S+)", h)
+            if m:
+                syms[int(m.group(1))] = m.group(2)
+        for ln in cpu_lines:
+            print("  " + ln.strip()[:150])
+            m = re.match(r"^cpu(\d+) ", ln)
+            sym = syms.get(int(m.group(1)), "")
+            if any(k in sym for k in ("scm", "smc", "psci", "el3")):
+                verdicts.append(("hang class", "EL3", "pc=%s" % sym))
+            elif any(k in sym for k in ("spin", "lock")):
+                verdicts.append(("hang class", "SPINLOCK", "pc=%s" % sym))
+            elif any(k in sym for k in ("schedule", "switch_to")):
+                verdicts.append(("hang class", "SLEEPING", "pc=%s" % sym))
+    else:
+        # Old dumps have no CRC-checked partition record: fall back to the
+        # kernel's own DDR replay lines, but do not claim validation.
+        hits = grep(lines, r"alioth: hang cpu=", 20)
+        if not hits:
+            print("  missing: opt 0100 off, or this dump predates bc7370766")
+        else:
+            print("  legacy text lines only (no CRC-valid hang record):")
+            for h in hits:
+                print("  " + h.strip())
+            for pc in grep(lines, r"alioth: hang cpu=.*pc=[^ ]+"):
+                sym = re.search(r"pc=(\S+)", pc).group(1)
+                if any(k in sym for k in ("scm", "smc", "psci", "el3")):
+                    verdicts.append(("hang class", "EL3", "pc=%s" % sym))
+                elif any(k in sym for k in ("spin", "lock")):
+                    verdicts.append(("hang class", "SPINLOCK", "pc=%s" % sym))
+                elif any(k in sym for k in ("schedule", "switch_to")):
+                    verdicts.append(("hang class", "SLEEPING", "pc=%s" % sym))
 
     section("6  mark -- which SMC was in flight")
     hits = grep(lines, r"alioth: mark", 40)
@@ -447,17 +865,19 @@ def main():
         for h in hits[:12]:
             m = re.search(r"mark (open )?cpu=(\d+) tag=(\d+) arg=([0-9a-f]+)", h)
             if m:
-                name = MARK_TAGS.get(int(m.group(3)), f"tag {m.group(3)}")
+                name = MARK_TAGS.get(int(m.group(3)), "tag %s" % m.group(3))
                 where = "OPEN " if m.group(1) else ""
-                print(f"  {where}cpu={m.group(2)} {name:<9} arg=0x{int(m.group(4), 16):x}")
+                print("  %scpu=%s %-9s arg=0x%x" %
+                      (where, m.group(2), name, int(m.group(4), 16)))
             else:
-                print(f"  {h.strip()}")
+                print("  " + h.strip())
         if any("mark open" in h for h in hits):
-            verdicts.append(("EL3 never returned", "YES", "newest breadcrumb is an ENTER"))
+            verdicts.append(("EL3 never returned", "YES",
+                             "newest breadcrumb is an ENTER"))
 
     recap = grep(lines, r"alioth: hang recap")
     if recap:
-        print(f"  {recap[0].strip()}")
+        print("  " + recap[0].strip())
 
     section("7  pstore -- last printk that survives without any thread")
     if grep(lines, r"alioth: ramoops console"):
@@ -469,22 +889,34 @@ def main():
     versions = sorted({m.group(0) for m in
                        (re.search(r"6\.1\.193-g[0-9a-f]+", ln) for ln in raw) if m})
     for v in versions:
-        print(f"  {v}")
+        print("  " + v)
     if len(versions) > 1:
-        print("  MORE THAN ONE KERNEL IN THE WINDOW: stale slots, read section 1-6 with care")
+        print("  MORE THAN ONE KERNEL IN THE WINDOW: stale slots, "
+              "read sections 1-6 with care")
 
     section("tail (live slot only, byte order)")
-    live = lines_of(path, LIVE_SLOT)
-    tail = [ln for ln in live if ln.strip()][-nlines:]
-    for ln in tail:
+    live_text = blob[:LIVE_BYTES].split(b"\x00", 1)[0].decode("utf-8", "replace")
+    live_lines = [ln for ln in live_text.split("\n") if ln.strip()]
+    tail_lines = [ln for ln in live_lines if ln.strip()][-nlines:]
+    for ln in tail_lines:
         print("  " + ln.strip()[:150])
 
     section("summary")
     for what, verdict, why in verdicts:
-        print(f"  {what:<22} {verdict:<8} {why}")
+        print("  %-22s %-14s %s" % (what, verdict, why))
     if not verdicts:
         print("  nothing decidable -- this dump predates the instrumentation")
     return 0
+
+
+def seal_text(seal):
+    if not seal["present"]:
+        return "legacy absent (no seal in this slot)"
+    return ("%s len=%s crc=%s (%s)" %
+            ("SEAL OK" if seal["ok"] else "MISMATCH",
+             seal["declared_len"],
+             "%08x" % seal["crc"] if seal["crc"] is not None else "?",
+             seal["reason"]))
 
 
 if __name__ == "__main__":
