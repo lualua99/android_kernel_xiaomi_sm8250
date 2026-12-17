@@ -51,6 +51,7 @@
 #include <linux/of_fdt.h>
 #include <linux/of_platform.h>
 #include <linux/console.h>
+#include <linux/crc32.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/regmap.h>
 #include <asm/unaligned.h>
@@ -96,6 +97,15 @@
  */
 #define ALIOTH_DUMP_WINDOW	(20 * 1024 * 1024)
 #define ALIOTH_BLOCK_SIZE	4096
+/*
+ * Complete forensic layout: the 20 MiB snapshot window plus 64 ladder, 8 text
+ * tail and 8 hang blocks.  A target shorter than this still gets the live
+ * snapshot (and as many late slots as fit), but the record areas at the end
+ * are not advertised as available.
+ */
+#define ALIOTH_DUMP_LAYOUT_BYTES \
+	(ALIOTH_DUMP_WINDOW + 80 * ALIOTH_BLOCK_SIZE)
+#define ALIOTH_SNAP_SEAL_BYTES	64
 #define ALIOTH_OOPS_BYTES	(16 * 1024 * 1024)
 /* by-name "minidump": mtdoops/block2mtd own sda15 and clobber our dump, but
  * nothing writes minidump, so a panic log survives there for offline read.
@@ -147,37 +157,89 @@ void alioth_probe_paint_band(u32 color, unsigned int bytes);
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
+/* Private panic snapshot: the panic callback must not share alioth_logbuf with
+ * a stopped normal writer, so it collects into this buffer and never takes
+ * alioth_log_lock. */
+static char *alioth_panicbuf;
 static struct completion alioth_write_done;
 static int alioth_write_ret;
+/* Unique per boot: a partition may still hold valid-looking records from the
+ * previous boot, so every record carries this generation and the parser can
+ * discard anything that is not from the current session.  It is a 32-bit
+ * hash, NOT a persistent monotonic counter: a collision across two boots is
+ * theoretically possible (~1/2^32) and cannot be excluded without a
+ * persistent boot counter, which this device does not provide. */
+static u32 alioth_boot_gen;
+/* 0 = written, negative = errno, this = deliberately skipped by
+ * ALIOTH_OPT_NO_PARTITION_IO.  It must never be reported as success. */
+#define ALIOTH_WRITE_SKIPPED 1
 
+static const char *alioth_wret_text(int ret)
+{
+	if (ret == ALIOTH_WRITE_SKIPPED)
+		return "SKIP";
+	if (!ret)
+		return "OK";
+	return "ERR";
+}
+
+static u32 alioth_crc32(const void *data, size_t len)
+{
+	return crc32_le(~0U, data, len) ^ ~0U;
+}
+
+/*
+ * kmsg_dump_get_buffer() returns the newest records that fit, and a following
+ * call walks further back in time.  Appending those calls put the newer text
+ * first and the older text after it, i.e. out of order.  One call is both the
+ * newest window that fits and a single consistent snapshot of the ring.
+ */
 static size_t alioth_collect_log_buf(char *buf, size_t cap, size_t off)
 {
 	struct kmsg_dump_iter iter;
-	size_t total = off;
 	size_t len = 0;
 
+	if (off >= cap)
+		return 0;
 	kmsg_dump_rewind(&iter);
-	while (total < cap) {
-		len = 0;
-		if (!kmsg_dump_get_buffer(&iter, true, buf + total,
-					  cap - total, &len))
-			break;
-		if (!len)
-			break;
-		total += len;
-	}
-
-	return total - off;
+	if (!kmsg_dump_get_buffer(&iter, true, buf + off, cap - off, &len))
+		return 0;
+	return len;
 }
 
 static size_t alioth_collect_log_at(size_t off)
 {
-	return alioth_collect_log_buf(alioth_logbuf, ALIOTH_LOG_MAX, off);
+	return alioth_collect_log_buf(alioth_logbuf,
+				      ALIOTH_LOG_MAX - ALIOTH_SNAP_SEAL_BYTES, off);
 }
 
 static size_t alioth_collect_log(void)
 {
-	return alioth_collect_log_at(0);
+	return alioth_collect_log_buf(alioth_logbuf,
+				      ALIOTH_LOG_MAX - ALIOTH_SNAP_SEAL_BYTES, 0);
+}
+
+/*
+ * Optional integrity trailer for on-disk snapshots.  It covers every byte
+ * before it and carries its own offset as the length, so a torn or mixed
+ * snapshot fails validation instead of being read as a newer log.  The fixed
+ * width keeps the trailer size constant.
+ */
+static size_t alioth_snapshot_seal(char *buf, size_t len, size_t cap)
+{
+	int n;
+	u32 crc, gen = READ_ONCE(alioth_boot_gen);
+
+	if (len + ALIOTH_SNAP_SEAL_BYTES > cap)
+		len = cap - ALIOTH_SNAP_SEAL_BYTES;
+	/* The generation is part of the seal: flipping gen alone must make
+	 * the trailer invalid instead of relabelling an older snapshot. */
+	crc = crc32_le(~0U, buf, len);
+	crc = crc32_le(crc, (const u8 *)&gen, sizeof(gen)) ^ ~0U;
+	n = scnprintf(buf + len, cap - len,
+		      "==== snap len=%010zu crc=%08x gen=%08x ====\n",
+		      len, crc, gen);
+	return len + n;
 }
 
 /* Where the log ended up, for the screen. */
@@ -192,6 +254,44 @@ static struct block_device *alioth_dump_bdev;
  * past its end.  Declared here because alioth_write_oops() is what learns the
  * size and it comes long before the late dump thread. */
 static u64 alioth_dump_bytes;
+/* Where live snapshots start: 0 for minidump / 96 MiB fallback, 2 MiB for the
+ * degraded 16 MiB oops fallback.  Published before alioth_dump_bdev. */
+static loff_t alioth_dump_live_off;
+/* True only when the target holds the complete ladder/tail/hang layout. */
+static bool alioth_dump_layout_ok;
+static DEFINE_MUTEX(alioth_target_lock);
+/* A probe scans thousands of minor numbers and the fallback reads 256 KiB;
+ * neither is covered by the payload write timeout.  Give the whole discovery
+ * phase one bounded budget and stop retrying once it is spent.  The deadline
+ * is only checked BETWEEN calls: it cannot interrupt a single already-blocked
+ * blkdev_get_by_dev()/set_blocksize()/__getblk(); that remains a kernel-level
+ * residual requiring fault-injection validation on the device. */
+#define ALIOTH_PROBE_BUDGET_MS	5000
+#define ALIOTH_PROBE_SCAN_MS	1000
+#define ALIOTH_PROBE_LOCK_MS	200
+#define ALIOTH_PROBE_READ_MS	100
+/* Bounded priority sampling, not a full partition enumeration: 64 opens
+ * across two majors cover the low minor range (including minidump 259:26
+ * and oops 8:15) while keeping discovery inside the deadline. */
+/* Keep three opens in reserve: one selected-target reopen plus the two
+ * post-scan fallbacks.  Hitting the scan budget must never make those
+ * already-discovered candidates unreachable. */
+#define ALIOTH_PROBE_RESERVE	3
+#define ALIOTH_PROBE_MAX_CALLS	64
+static unsigned long alioth_probe_stop;
+
+/* minidump is GPT partition 26 (dynamic minor on BLOCK_EXT_MAJOR), oops is
+ * sda15.  Visit the known minors first and interleave the two majors so a
+ * global open budget cannot starve major 259.  Minors >= 64 are out of scope
+ * for this probe; a real target outside that range needs a UUID/by-name
+ * lookup instead of scanning. */
+static const unsigned int alioth_probe_minors[] = {
+	26, 15,
+	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19,
+	20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+	37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
+	53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+};
 
 /*
  * Is this partition the log dump?
@@ -203,18 +303,65 @@ static u64 alioth_dump_bytes;
 #define ALIOTH_SCAN_BYTES	(256 * 1024)
 #define ALIOTH_SCAN_TEXT_MIN	8192
 
+/* __bread() waits on the buffer without a timeout.  Probe reads use an
+ * explicit submit + bounded wait instead, so a UFS that never answers can
+ * hold up discovery for at most ALIOTH_PROBE_READ_MS per block. */
+static struct buffer_head *alioth_probe_read(struct block_device *bdev,
+					     sector_t block,
+					     unsigned long deadline)
+{
+	struct buffer_head *bh;
+
+	if (time_after(jiffies, deadline))
+		return NULL;
+	bh = __getblk(bdev, block, ALIOTH_BLOCK_SIZE);
+	if (!bh)
+		return NULL;
+	if (buffer_uptodate(bh))
+		return bh;
+	if (!trylock_buffer(bh)) {
+		brelse(bh);
+		return NULL;
+	}
+	/* submit_bh_wbc() BUG_ONs on a NULL b_end_io, and submit_bh() does not
+	 * take a reference for the bio: hand it one, then keep our own until
+	 * the bounded wait ends.  A timed-out read still owns its reference
+	 * and will release it when the I/O eventually completes. */
+	get_bh(bh);
+	bh->b_end_io = end_buffer_read_sync;
+	submit_bh(REQ_OP_READ | REQ_SYNC, bh);
+	if (!wait_event_timeout(*bh_waitq_head(bh), !buffer_locked(bh),
+				msecs_to_jiffies(ALIOTH_PROBE_READ_MS))) {
+		brelse(bh);
+		return NULL;
+	}
+	if (!buffer_uptodate(bh)) {
+		brelse(bh);
+		return NULL;
+	}
+	return bh;
+}
+
 static bool alioth_looks_like_log(struct block_device *bdev)
 {
 	unsigned int text = 0;
 	sector_t i;
+	unsigned long deadline = jiffies + msecs_to_jiffies(ALIOTH_PROBE_SCAN_MS);
+	int err;
 
-	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+	/* Without the right block size __bread() would scan 512-byte blocks
+	 * instead of 4 KiB ones, so a failed set must not be ignored. */
+	err = set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+	if (err)
+		return false;
 
 	for (i = 0; i < ALIOTH_SCAN_BYTES / ALIOTH_BLOCK_SIZE; i++) {
 		struct buffer_head *bh;
 		int c;
 
-		bh = __bread(bdev, i, ALIOTH_BLOCK_SIZE);
+		if (time_after(jiffies, deadline))
+			break;
+		bh = alioth_probe_read(bdev, i, deadline);
 		if (!bh)
 			break;
 
@@ -265,14 +412,7 @@ static int alioth_sync_buffer_bounded(struct buffer_head *bh)
 	unsigned long end;
 	int ret = 0;
 
-	/*
-	 * trylock, not lock: lock_buffer() waits for whoever holds the buffer,
-	 * and that wait is what the 3 s timeout below cannot bound.  A ladder
-	 * record that cannot get its buffer is not worth blocking the machine
-	 * for -- skip it and count the skip.
-	 */
-	if (!trylock_buffer(bh))
-		return -EAGAIN;
+	/* The caller owns bh and holds its buffer lock. */
 	if (!test_clear_buffer_dirty(bh)) {
 		unlock_buffer(bh);
 		return 0;
@@ -302,7 +442,7 @@ static int alioth_sync_buffer_bounded(struct buffer_head *bh)
 }
 
 /* Defined next to the ladder ring further down; used by the payload writer. */
-static void alioth_ladder(int which, u32 tag, u64 arg);
+static void alioth_ladder(u32 tag, u64 arg);
 /* The payload window is zeroed once per boot, not once per round. */
 static bool alioth_payload_cleared;
 
@@ -314,6 +454,7 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 	int ret = 0;
 	unsigned int failed = 0;
 	unsigned long deadline;
+	loff_t bbytes = bdev_nr_bytes(bdev);
 
 	/* Skipping a failed block instead of giving the round up only works
 	 * with a budget: every timeout costs ALIOTH_WRITE_TIMEOUT_MS, and the
@@ -331,8 +472,18 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 	 * blocks past the log are zeroed and no stale vendor (4.19 Android)
 	 * content remains inside the readable window. */
 	if (alioth_opt(ALIOTH_OPT_NO_PAYLOAD)) {
-		alioth_ladder(0, ALIOTH_LADDER_NO_PAYLOAD, len);
+		alioth_ladder(ALIOTH_LADDER_NO_PAYLOAD, len);
 		return 0;
+	}
+
+	/* Every payload has to fit the device it was aimed at.  Normally the
+	 * caller has already clamped its offset, but the partition table can
+	 * describe a smaller target than expected. */
+	if (start < 0 || (u64)len > bbytes || (u64)start > bbytes - len) {
+		pr_warn_ratelimited("alioth: dump write outside target: start=%lld len=%zu bytes=%lld\n",
+				    (long long)start, len,
+				    (long long)bbytes);
+		return -EFBIG;
 	}
 
 	total = len;
@@ -341,8 +492,12 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 	 * per round is ~200 MiB of pointless I/O from the very thread whose
 	 * write is the prime suspect for the ~13 s wall
 	 * (notes/reboot-investigation.md 3.12). */
-	if (!start && !alioth_payload_cleared && total < ALIOTH_OOPS_CLEAR)
+	if (!start && !READ_ONCE(alioth_payload_cleared) &&
+	    total < ALIOTH_OOPS_CLEAR) {
 		total = ALIOTH_OOPS_CLEAR;
+		if ((loff_t)total > bbytes)
+			total = (size_t)bbytes;
+	}
 	nblocks = DIV_ROUND_UP(total, ALIOTH_BLOCK_SIZE);
 	for (i = 0; i < nblocks; i++) {
 		struct buffer_head *bh;
@@ -350,19 +505,40 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 		size_t n = (off < len) ? min_t(size_t, ALIOTH_BLOCK_SIZE,
 					       len - off) : 0;
 		sector_t block = (start + off) / ALIOTH_BLOCK_SIZE;
+		int err;
 
 		bh = __getblk(bdev, block, ALIOTH_BLOCK_SIZE);
 		if (!bh) {
 			ret = -ENOMEM;
 			break;
 		}
+		/*
+		 * trylock before touching b_data.  The old order filled the
+		 * buffer first and only then found it locked by the previous
+		 * timed-out write; a second writer could therefore overwrite a
+		 * page the block layer was still reading out.
+		 */
+		if (!trylock_buffer(bh)) {
+			brelse(bh);
+			if (!failed)
+				alioth_ladder(ALIOTH_LADDER_PAYLOAD_FAIL,
+					      (u64)i << 32 | (u32)EAGAIN);
+			failed++;
+			if (time_after(jiffies, deadline))
+				break;
+			continue;
+		}
 		memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
 		if (n)
 			memcpy(bh->b_data, buf + off, n);
+		/* This is a full-block overwrite, so the buffer is up to date
+		 * before it becomes dirty; otherwise mark_buffer_dirty() warns
+		 * on the stale flag the previous owner left behind. */
+		set_buffer_uptodate(bh);
 		mark_buffer_dirty(bh);
-		ret = alioth_sync_buffer_bounded(bh);
+		err = alioth_sync_buffer_bounded(bh);
 		brelse(bh);
-		if (ret) {
+		if (err) {
 			/*
 			 * Do NOT give the round up here.  One block that does
 			 * not come back within the timeout used to abort the
@@ -381,10 +557,10 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 			 * and count the rest.
 			 */
 			if (!failed)
-				alioth_ladder(0, ALIOTH_LADDER_PAYLOAD_FAIL,
-					      (u64)i << 32 | (u32)(-ret));
+				alioth_ladder(ALIOTH_LADDER_PAYLOAD_FAIL,
+					      (u64)i << 32 | (u32)(-err));
 			failed++;
-			ret = 0;
+			ret = err;
 			/* Budget spent: stop here, but still leave the rest of
 			 * the window to the next round. */
 			if (time_after(jiffies, deadline))
@@ -392,11 +568,11 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 			continue;
 		}
 	}
-	if (!start)
-		alioth_payload_cleared = true;
 
 	if (failed)
 		ret = -ETIMEDOUT;
+	else if (!start && !ret)
+		WRITE_ONCE(alioth_payload_cleared, true);
 
 	return ret;
 }
@@ -406,8 +582,8 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
  *
  * alioth_write_bdev() always wipes at least ALIOTH_OOPS_CLEAR (1 MiB) from the
  * start offset, which is right for a dump snapshot and catastrophic for a
- * record ring: every marker would erase the 15 markers before it.  The write
- * ladder needs exactly this.
+ * record ring.  The ladder, tail and hang writers therefore submit one block
+ * through alioth_submit_block() instead.
  */
 /* The ladder used to go through a blocking 4 KiB writer; it now submits the
  * record and returns (see alioth_ladder()), so the only synchronous write left
@@ -416,13 +592,17 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 static int alioth_write_at(dev_t dev, loff_t start, const char *buf, size_t len)
 {
 	struct block_device *bdev;
-	int ret;
+	int ret, err;
 
 	bdev = blkdev_get_by_dev(dev, FMODE_WRITE | FMODE_READ, NULL);
 	if (IS_ERR(bdev))
 		return PTR_ERR(bdev);
 
-	set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+	err = set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+	if (err) {
+		blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
+		return err;
+	}
 	ret = alioth_write_bdev(bdev, start, buf, len);
 	blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
 	return ret;
@@ -458,38 +638,78 @@ static const char *alioth_part_label(struct block_device *bdev)
  *   2. any 96 MiB partition (label missing but size still matches);
  *   3. a 16 MiB partition that already holds text (the old oops one).
  */
-static int alioth_write_oops(const char *buf, size_t len)
+/* Fast path used by readers that must not scan or sleep. */
+static struct block_device *alioth_dump_target(void)
+{
+	return smp_load_acquire(&alioth_dump_bdev);
+}
+
+/*
+ * Publish a fully opened and configured target.  The release store is the
+ * single hand-off point for every writer; bytes, live offset and layout
+ * capability are stored before it, so an acquire load sees them together.
+ */
+static void alioth_publish_target(struct block_device *bdev, u64 bytes,
+				  loff_t live_off, const char *name, bool layout)
+{
+	unsigned int i;
+
+	if (layout) {
+		/* Fault the record blocks in once, on a normal process, so the
+		 * asynchronous record writers usually avoid page allocation and
+		 * folio waits.  A miss still counts as a drop; see
+		 * alioth_submit_block(). */
+		for (i = 0; i < 80; i++) {
+			struct buffer_head *bh;
+
+			bh = __getblk(bdev, (ALIOTH_DUMP_WINDOW +
+				     i * ALIOTH_BLOCK_SIZE) / ALIOTH_BLOCK_SIZE,
+				     ALIOTH_BLOCK_SIZE);
+			if (bh)
+				brelse(bh);
+		}
+	}
+
+	snprintf(alioth_oops_name, sizeof(alioth_oops_name), "%s", name);
+	WRITE_ONCE(alioth_dump_bytes, bytes);
+	WRITE_ONCE(alioth_dump_live_off, live_off);
+	WRITE_ONCE(alioth_dump_layout_ok, layout);
+	smp_store_release(&alioth_dump_bdev, bdev);
+	pr_info("alioth: dump %s %llu MiB, live@%llu KiB, records %s\n",
+		alioth_oops_name, (unsigned long long)(bytes >> 20),
+		(unsigned long long)(live_off >> 10),
+		layout ? "on" : "off (target too small)");
+}
+
+/* Called with alioth_target_lock held by alioth_target_ensure(). */
+static void alioth_target_probe(void)
 {
 	static const int majors[] = { 8, ALIOTH_EXT_MAJOR };
 	dev_t by_size = 0, by_oops = 0;
 	char by_oops_name[32] = "";
+	char size_name[32] = "";
+	struct block_device *bdev;
+	unsigned long deadline = jiffies + msecs_to_jiffies(ALIOTH_PROBE_SCAN_MS);
+	unsigned int opens = 0;
+	unsigned int i;
 	int ma, minor;
 
-	/* ALIOTH_OPT_NO_PARTITION_IO: do not even open the partition.  The
-	 * scan below walks every minor of every block device, and opening
-	 * the target takes the block layer's locks; the point of the option
-	 * is that this probe does no block I/O at all, so the question
-	 * "does the machine still reset without us touching the storage"
-	 * gets a clean answer. */
-	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
-		return 0;
+	for (i = 0; i < ARRAY_SIZE(alioth_probe_minors); i++) {
+		minor = alioth_probe_minors[i];
+		for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
+		/* The dump target is an early GPT partition; scanning all 1024
+		 * dynamic minors only widened the unbounded-open window. */
+		int max_minors = majors[ma] == 8 ? 256 : 64;
 
-
-	/* Every round used to walk the partition table again.  Once vold and
-	 * `vdc checkpoint` start opening the other partitions (~3.8 s) that walk
-	 * blocked, so every dump after that was lost even though the kernel kept
-	 * running.  Keep the handle found on the first round instead. */
-	if (alioth_dump_bdev)
-		return alioth_write_bdev(alioth_dump_bdev, 0, buf, len);
-
-	for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
-		int max_minors = majors[ma] == 8 ? 256 : 1024;
-
-		for (minor = 0; minor < max_minors; minor++) {
-			struct block_device *bdev;
+		if (minor < max_minors) {
 			const char *label;
 			dev_t dev = MKDEV(majors[ma], minor);
 
+			if (time_after(jiffies, deadline) ||
+			    opens + ALIOTH_PROBE_RESERVE >=
+			    ALIOTH_PROBE_MAX_CALLS)
+				goto scan_done;
+			opens++;
 			bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
 			if (IS_ERR(bdev))
 				continue;
@@ -502,41 +722,44 @@ static int alioth_write_oops(const char *buf, size_t len)
 			label = alioth_part_label(bdev);
 
 			if (label && !strcmp(label, "minidump")) {
-				/* Read the size before dropping the read handle:
-				 * the write handle below can fail, and the late
-				 * dump thread must never guess how much room the
-				 * target has. */
 				u64 part = bdev_nr_bytes(bdev);
+				char name[32];
 
-				snprintf(alioth_oops_name,
-					 sizeof(alioth_oops_name), "%s",
+				snprintf(name, sizeof(name), "%s",
 					 dev_name(&bdev->bd_device));
 				blkdev_put(bdev, FMODE_READ);
-				alioth_dump_bdev = blkdev_get_by_dev(dev,
-						FMODE_WRITE | FMODE_READ, NULL);
-				if (!IS_ERR(alioth_dump_bdev))
-					set_blocksize(alioth_dump_bdev, ALIOTH_BLOCK_SIZE);
-				if (IS_ERR(alioth_dump_bdev)) {
-					alioth_dump_bdev = NULL;
-					WRITE_ONCE(alioth_dump_bytes, part);
-					return alioth_write_at(dev, 0, buf, len);
+				if (opens++ >= ALIOTH_PROBE_MAX_CALLS)
+					return;
+				bdev = blkdev_get_by_dev(dev,
+							 FMODE_WRITE | FMODE_READ,
+							 NULL);
+				if (IS_ERR(bdev)) {
+					pr_warn("alioth: cannot open %s for write: %ld\n",
+						name, PTR_ERR(bdev));
+					return;
 				}
-				/* The real size of the target decides how many
-				 * snapshot slots fit; a 20 MiB window does not
-				 * necessarily match a smaller fallback part. */
-				WRITE_ONCE(alioth_dump_bytes, part);
-				pr_info("alioth: dump %s %llu MiB, window %u MiB\n",
-					alioth_oops_name,
-					(unsigned long long)
-					(READ_ONCE(alioth_dump_bytes) >> 20),
-					(unsigned int)
-					(ALIOTH_DUMP_WINDOW >> 20));
-				return alioth_write_bdev(alioth_dump_bdev, 0,
-							 buf, len);
+				{
+					int err = set_blocksize(bdev,
+								ALIOTH_BLOCK_SIZE);
+
+					if (err) {
+						pr_warn("alioth: cannot set block size on %s: %d\n",
+							name, err);
+						blkdev_put(bdev,
+							   FMODE_WRITE | FMODE_READ);
+						return;
+					}
+				}
+				alioth_publish_target(bdev, part, 0, name,
+						      part >= ALIOTH_DUMP_LAYOUT_BYTES);
+				return;
 			}
 
-			if (!by_size && bdev_nr_bytes(bdev) == ALIOTH_DUMP_BYTES)
+			if (!by_size && bdev_nr_bytes(bdev) == ALIOTH_DUMP_BYTES) {
 				by_size = dev;
+				snprintf(size_name, sizeof(size_name), "%s",
+					 dev_name(&bdev->bd_device));
+			}
 
 			if (!by_oops && bdev_nr_bytes(bdev) == ALIOTH_OOPS_BYTES &&
 			    alioth_looks_like_log(bdev)) {
@@ -547,26 +770,137 @@ static int alioth_write_oops(const char *buf, size_t len)
 
 			blkdev_put(bdev, FMODE_READ);
 		}
+		}
 	}
 
+scan_done:
+	/* Fall through to the candidates found during the scan even when the
+	 * scan budget/deadline expired; a `return` here would discard them. */
+
 	if (by_size) {
-		snprintf(alioth_oops_name, sizeof(alioth_oops_name),
-			 "96MiB@%d:%d", MAJOR(by_size), MINOR(by_size));
-		/* Matched on size, so the size is known without reopening. */
-		WRITE_ONCE(alioth_dump_bytes, ALIOTH_DUMP_BYTES);
-		return alioth_write_at(by_size, 0, buf, len);
+		int err;
+
+		if (opens++ >= ALIOTH_PROBE_MAX_CALLS)
+			return;
+		bdev = blkdev_get_by_dev(by_size, FMODE_WRITE | FMODE_READ, NULL);
+		if (!IS_ERR(bdev)) {
+			err = set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+			if (!err) {
+				alioth_publish_target(bdev, ALIOTH_DUMP_BYTES, 0,
+						      size_name[0] ? size_name :
+						      "96MiB", true);
+				return;
+			}
+			blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
+		} else {
+			err = PTR_ERR(bdev);
+		}
+		pr_warn("alioth: cannot use 96 MiB fallback %s: %d\n",
+			size_name, err);
 	}
 
 	if (by_oops) {
-		snprintf(alioth_oops_name, sizeof(alioth_oops_name), "%s",
-			 by_oops_name);
-		/* Same for the 16 MiB fallback: the beats get clamped to the
-		 * slots that fit after ALIOTH_OOPS_OFFSET. */
-		WRITE_ONCE(alioth_dump_bytes, ALIOTH_OOPS_BYTES);
-		return alioth_write_at(by_oops, ALIOTH_OOPS_OFFSET, buf, len);
-	}
+		int err;
 
-	return -ENOENT;
+		if (opens++ >= ALIOTH_PROBE_MAX_CALLS)
+			return;
+		bdev = blkdev_get_by_dev(by_oops, FMODE_WRITE | FMODE_READ,
+					 NULL);
+		if (!IS_ERR(bdev)) {
+			err = set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
+			if (!err) {
+				/* Only the live snapshot at 2 MiB is supported here: the
+				 * 16 MiB oops partition is clobbered by mtdoops and has no
+				 * room for the full 20.3125 MiB forensic layout. */
+				alioth_publish_target(bdev, ALIOTH_OOPS_BYTES,
+						      ALIOTH_OOPS_OFFSET,
+						      by_oops_name, false);
+				return;
+			}
+			blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
+		} else {
+			err = PTR_ERR(bdev);
+		}
+		pr_warn("alioth: cannot use 16 MiB oops fallback %s: %d\n",
+			by_oops_name, err);
+	}
+}
+
+/* Find and publish the dump target once.  A failed probe is retried by the
+ * next writer: UFS and its partitions can appear after the first dump
+ * attempt.  Once published, every later call only pays for an acquire load. */
+static struct block_device *alioth_target_ensure(void)
+{
+	struct block_device *bdev = smp_load_acquire(&alioth_dump_bdev);
+	unsigned long lock_deadline;
+
+	if (bdev)
+		return bdev;
+	/* NO_PARTITION_IO must mean zero block-device access: no open, no
+	 * read, no write, not even a probe.  Do this before any scan or lock. */
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return NULL;
+	if (!READ_ONCE(alioth_probe_stop))
+		WRITE_ONCE(alioth_probe_stop,
+			   jiffies + msecs_to_jiffies(ALIOTH_PROBE_BUDGET_MS));
+	if (time_after(jiffies, READ_ONCE(alioth_probe_stop))) {
+		pr_warn_ratelimited("alioth: dump target probe budget spent\n");
+		return NULL;
+	}
+	/* Bounded acquisition: a stuck probe in another writer must not make
+	 * this writer wait forever for the target mutex. */
+	lock_deadline = jiffies + msecs_to_jiffies(ALIOTH_PROBE_LOCK_MS);
+	while (!mutex_trylock(&alioth_target_lock)) {
+		if (time_after(jiffies, lock_deadline)) {
+			pr_warn_ratelimited("alioth: dump target lock timed out\n");
+			return NULL;
+		}
+		cond_resched();
+	}
+	if (!smp_load_acquire(&alioth_dump_bdev))
+		alioth_target_probe();
+	bdev = smp_load_acquire(&alioth_dump_bdev);
+	mutex_unlock(&alioth_target_lock);
+	return bdev;
+}
+
+/*
+ * Write the live snapshot to an already resolved target.  Callers that hold
+ * alioth_log_lock must resolve the target BEFORE taking that lock: probing
+ * scans block devices and can block, and must not be done with the snapshot
+ * lock held.  bdev == NULL means no target was published.
+ */
+static int alioth_write_oops(struct block_device *bdev, const char *buf,
+			     size_t len)
+{
+	u64 bytes;
+	loff_t off;
+
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return ALIOTH_WRITE_SKIPPED;
+	if (!bdev)
+		return -ENOENT;
+	bytes = READ_ONCE(alioth_dump_bytes);
+	off = READ_ONCE(alioth_dump_live_off);
+	/* The published layout is the contract for the live slot too: a
+	 * mislabelled small partition must be rejected before any write. */
+	if (bytes && ((u64)len > bytes || (u64)off > bytes - len)) {
+		pr_warn_ratelimited("alioth: live snapshot outside target: off=%lld len=%zu bytes=%llu\n",
+				    (long long)off, len,
+				    (unsigned long long)bytes);
+		return -EFBIG;
+	}
+	return alioth_write_bdev(bdev, off, buf, len);
+}
+
+/* The name is published under alioth_target_lock; take a locked snapshot so
+ * a screen/report reader cannot see a half-written string during re-probe. */
+static void alioth_target_name(char *dst, size_t n)
+{
+	mutex_lock(&alioth_target_lock);
+	snprintf(dst, n, "%s",
+		 alioth_oops_name[0] ? alioth_oops_name : "(no oops)");
+	mutex_unlock(&alioth_target_lock);
 }
 
 /* Forward declaration: the paint helper is defined further down. */
@@ -597,8 +931,10 @@ static void alioth_fill(u32 color, unsigned long off, unsigned long bytes)
 	dcache_clean_inval_poc(start, end);
 }
 
-/* Length of the log currently in alioth_logbuf. */
-static size_t alioth_log_len;
+/* Serialises every normal-path collect/render/write that uses alioth_logbuf.
+ * The panic callback deliberately does not take this lock and uses its own
+ * buffer instead. */
+static DEFINE_MUTEX(alioth_log_lock);
 
 /*
  * Text on the splash buffer.
@@ -912,20 +1248,33 @@ static void alioth_block_map(void)
 	char line[ALIOTH_COLS + 1];
 	char name[16];
 	unsigned int row = 1;
+	unsigned int opens = 0;
+	unsigned int i;
+	unsigned long deadline = jiffies + msecs_to_jiffies(ALIOTH_PROBE_SCAN_MS);
 	int ma, minor;
+
+	/* This is a display-only diagnostic, but it opens block devices:
+	 * NO_PARTITION_IO means zero block access on every gate. */
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return;
 
 	alioth_screen_fill(ALIOTH_COLOR_BG);
 	alioth_text("block devices", 0, 0, ALIOTH_COLOR_DIM);
 
-	for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
+	for (i = 0; i < ARRAY_SIZE(alioth_probe_minors); i++) {
+		minor = alioth_probe_minors[i];
+		for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
 		int max_minors = majors[ma] == 8 ? 256 : 1024;
 
-		for (minor = 0; minor < max_minors && row < ALIOTH_ROWS; minor++) {
+		if (minor < max_minors && row < ALIOTH_ROWS) {
 			struct block_device *bdev;
 			const char *label;
 			dev_t dev = MKDEV(majors[ma], minor);
 			unsigned long long mb;
 
+			if (time_after(jiffies, deadline) ||
+			    opens++ >= ALIOTH_PROBE_MAX_CALLS)
+				return;
 			bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
 			if (IS_ERR(bdev))
 				continue;
@@ -940,6 +1289,7 @@ static void alioth_block_map(void)
 				 (label ? label : "-"));
 			alioth_text(line, 0, row++, ALIOTH_COLOR_FG);
 			blkdev_put(bdev, FMODE_READ);
+		}
 		}
 	}
 
@@ -957,8 +1307,11 @@ static void alioth_block_map(void)
  * physical memory on this device (recovery has no /dev/mem and no /proc/kcore,
  * the bootloader's fastboot oem is disabled, and the emergency download path
  * reinitialises DDR).  So the only medium left is DDR itself: the probe ladder
- * proved that memory survives a warm reset, and the vendor 4.19 kernel relied
- * on the same thing for ramoops at 0xB0000000.
+ * was historically assumed to survive a warm reset (the vendor 4.19 kernel
+ * relied on that for ramoops at 0xB0000000).  On THIS device the observed
+ * reset path is a PMIC power-cut: `bb boot=1` every boot, so the DDR channel
+ * is not a cross-reset evidence source.  Keep this writer only as a
+ * same-boot / warm-reboot aid on designs that actually retain DDR.
  *
  * The writer below keeps the tail of dmesg in that reserved page, once a
  * second, so whatever the kernel managed to log before hanging is still there
@@ -1178,7 +1531,7 @@ static void alioth_bb_take(void)
  * PMIC_WD), so DDR contents are gone afterwards -- bb boot=1 again on the next
  * boot, empty north of it.  The minidump partition is the only medium that
  * survives, so the ladder goes there: one self-contained 4 KiB record per step,
- * 16 slots, right after the 20 MiB read window.  A torn write leaves a record
+ * 64 slots, right after the 20 MiB read window.  A torn write leaves a record
  * whose checksum does not match, which is exactly how "the block write was cut
  * in half" becomes visible.
  */
@@ -1187,12 +1540,14 @@ static void alioth_bb_take(void)
  * flight at once and a slot may still be busy when its turn comes round
  * again.  More slots is the cheapest way to keep the instrument talking. */
 #define ALIOTH_LADDER_SLOTS	64
-#define ALIOTH_LADDER_MAGIC	0x4c444144U	/* "DADL" */
+#define ALIOTH_LADDER_MAGIC	0x32444c41U	/* "ALD2" */
+#define ALIOTH_LADDER_VER	2
 
 /*
  * Layout of the minidump partition, in 4 KiB blocks:
  *
- *	[0, 5120)	 the kmsg snapshot window (20 MiB)
+ *	[0, 512)	 the live kmsg snapshot (2 MiB)
+ *	[512, 5120)	 up to 9 late kmsg snapshots (18 MiB)
  *	[5120, 5184)	 the write ladder (64 slots)
  *	[5184, 5192)	 the text tail (8 slots, the last 8 KiB of printk)
  *	[5192, 5200)	 the hang samples (8 slots, one per sampling round)
@@ -1208,46 +1563,63 @@ static void alioth_bb_take(void)
 
 struct alioth_ladder_rec {
 	u32 magic;
+	u16 ver;
+	u16 hdr_len;
+	u32 boot_gen;		/* inside CRC, so residue cannot be relabelled */
 	u32 seq;
 	u32 tag;
-	u32 sum;
 	u64 t_ms;
 	u64 arg;
 	u32 inflight;		/* records still queued when this one was made */
-	u32 spare;
-	u8 pad[ALIOTH_BLOCK_SIZE - 40];
+	u32 crc;			/* crc32(header bytes 0..39) */
+	u8 pad[ALIOTH_BLOCK_SIZE - 44];
 };
 
-/* One buffer per writer thread, so no lock is needed around the fill-in. */
-/* One buffer per caller, so no lock is needed around the fill-in: [0] loop
- * writer, [1] late writer, [2] anybody else (the TA breadcrumbs in qseecom),
- * [3] the heartbeat (ALIOTH_OPT_HB). */
-static char alioth_ladder_buf[4][ALIOTH_BLOCK_SIZE];
-static u32 alioth_ladder_seq;
+#define ALIOTH_LADDER_BUFS	8
+static char alioth_ladder_buf[ALIOTH_LADDER_BUFS][ALIOTH_BLOCK_SIZE];
+static unsigned long alioth_ladder_bufs_busy;
+static DEFINE_SPINLOCK(alioth_ladder_bufs_lock);
+static atomic_t alioth_ladder_seq = ATOMIC_INIT(0);
 
 /* Ladder records are fire-and-forget; this counts the ones still queued. */
 static atomic_t alioth_ladder_inflight = ATOMIC_INIT(0);
+/* Record submissions dropped because the target/lock/buffer was unavailable. */
+static atomic_t alioth_submit_drops = ATOMIC_INIT(0);
 static void alioth_ladder_done(struct buffer_head *bh, int uptodate);
 
 /* Submit one 4 KiB block on the dump device without waiting for it. */
 static bool alioth_submit_block(loff_t off, const char *buf)
 {
+	struct block_device *bdev;
 	struct buffer_head *bh;
 
 	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
 		return false;
-	if (!alioth_dump_bdev)
+	bdev = alioth_dump_target();
+	if (!bdev) {
+		atomic_inc(&alioth_submit_drops);
 		return false;
-	bh = __getblk(alioth_dump_bdev, off / ALIOTH_BLOCK_SIZE,
-		      ALIOTH_BLOCK_SIZE);
-	if (!bh)
+	}
+	/* One capacity check for every record area, including the fallbacks. */
+	if (off < 0 || (u64)off + ALIOTH_BLOCK_SIZE >
+			       READ_ONCE(alioth_dump_bytes)) {
+		atomic_inc(&alioth_submit_drops);
 		return false;
+	}
+	bh = __getblk(bdev, off / ALIOTH_BLOCK_SIZE, ALIOTH_BLOCK_SIZE);
+	if (!bh) {
+		atomic_inc(&alioth_submit_drops);
+		return false;
+	}
 	if (!trylock_buffer(bh)) {
 		brelse(bh);
+		atomic_inc(&alioth_submit_drops);
 		return false;
 	}
 	memset(bh->b_data, 0, ALIOTH_BLOCK_SIZE);
 	memcpy(bh->b_data, buf, ALIOTH_BLOCK_SIZE);
+	set_buffer_uptodate(bh);
+	clear_buffer_dirty(bh);
 	get_bh(bh);
 	bh->b_end_io = alioth_ladder_done;
 	atomic_inc(&alioth_ladder_inflight);
@@ -1262,21 +1634,57 @@ static void alioth_ladder_done(struct buffer_head *bh, int uptodate)
 	end_buffer_write_sync(bh, uptodate);
 }
 
-static void alioth_ladder(int which, u32 tag, u64 arg)
+static int alioth_ladder_buf_claim(void)
 {
-	struct alioth_ladder_rec *r = (struct alioth_ladder_rec *)
-		alioth_ladder_buf[which % 4];
+	unsigned long flags;
+	int i, idx = -1;
+
+	spin_lock_irqsave(&alioth_ladder_bufs_lock, flags);
+	for (i = 0; i < ALIOTH_LADDER_BUFS; i++) {
+		if (!(alioth_ladder_bufs_busy & BIT(i))) {
+			alioth_ladder_bufs_busy |= BIT(i);
+			idx = i;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&alioth_ladder_bufs_lock, flags);
+	return idx;
+}
+
+static void alioth_ladder_buf_release(int idx)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&alioth_ladder_bufs_lock, flags);
+	alioth_ladder_bufs_busy &= ~BIT(idx);
+	spin_unlock_irqrestore(&alioth_ladder_bufs_lock, flags);
+}
+
+static void alioth_ladder(u32 tag, u64 arg)
+{
+	struct alioth_ladder_rec *r;
+	struct block_device *bdev;
 	loff_t off;
-	u32 seq, sum;
+	u32 seq;
 	unsigned int try;
+	int idx;
 
 	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
 		return;
-	if (!alioth_dump_bdev)
+	bdev = alioth_dump_target();
+	if (!bdev) {
+		atomic_inc(&alioth_submit_drops);
 		return;
-	if (READ_ONCE(alioth_dump_bytes) <
-	    ALIOTH_LADDER_OFF + ALIOTH_LADDER_SLOTS * ALIOTH_BLOCK_SIZE)
+	}
+	if (!READ_ONCE(alioth_dump_layout_ok))
 		return;
+
+	idx = alioth_ladder_buf_claim();
+	if (idx < 0) {
+		atomic_inc(&alioth_submit_drops);
+		return;
+	}
+	r = (struct alioth_ladder_rec *)alioth_ladder_buf[idx];
 
 	/*
 	 * Submit and return: waiting for a 4 KiB write is what turned a slow
@@ -1287,31 +1695,36 @@ static void alioth_ladder(int which, u32 tag, u64 arg)
 	 * the thing it describes happened.
 	 */
 	for (try = 0; try < 8; try++) {
-		seq = ++alioth_ladder_seq;
+		seq = (u32)atomic_inc_return(&alioth_ladder_seq);
 		memset(r, 0, ALIOTH_BLOCK_SIZE);
 		r->magic = ALIOTH_LADDER_MAGIC;
+		r->ver = ALIOTH_LADDER_VER;
+		r->hdr_len = offsetof(struct alioth_ladder_rec, pad);
+		r->boot_gen = READ_ONCE(alioth_boot_gen);
 		r->seq = seq;
 		r->tag = tag;
 		r->t_ms = div_u64(ktime_get_ns(), 1000000);
 		r->arg = arg;
 		r->inflight = (u32)atomic_read(&alioth_ladder_inflight);
-		sum = r->seq ^ r->tag ^ (u32)r->arg ^ (u32)(r->arg >> 32);
-		r->sum = ~sum;
+		r->crc = alioth_crc32(r, offsetof(struct alioth_ladder_rec, crc));
 
 		off = ALIOTH_LADDER_OFF +
 			(loff_t)(seq & (ALIOTH_LADDER_SLOTS - 1)) *
 			ALIOTH_BLOCK_SIZE;
 		/* Slot still in flight: take the next one instead of dropping the
 		 * record on the floor without a trace. */
-		if (alioth_submit_block(off, (const char *)r))
+		if (alioth_submit_block(off, (const char *)r)) {
+			alioth_ladder_buf_release(idx);
 			return;
+		}
 	}
+	alioth_ladder_buf_release(idx);
 }
 
 /* For callers outside this file (qseecom TA loads). */
 void alioth_ladder_mark(u32 tag, u64 arg)
 {
-	alioth_ladder(2, tag, arg);
+	alioth_ladder(tag, arg);
 }
 
 /*
@@ -1386,8 +1799,9 @@ static void __init alioth_bbl_replay(void)
  *	  loop that one stuck writer can spin every other CPU in, so timestamps
  *	  come from CNTVCT scaled by CNTFRQ.
  *
- * The area lives in the tail of the reserved DDR black box page (survives a
- * warm reset, and is not MMIO).  Every field has exactly one writing CPU and
+ * The area lives in the tail of the reserved DDR black box page (historically
+ * assumed to survive a warm reset; NOT retained on this device's PMIC power-cut
+ * reset).  Every field has exactly one writing CPU and
  * is cleaned by that CPU, and no struct alioth_hang_cpu entry shares a line
  * between its two writers, so a remote clean can never write back stale data.
  */
@@ -1540,6 +1954,11 @@ static void __init alioth_hang_enable(void)
 			(unsigned long)ALIOTH_BB_PHYS);
 		return;
 	}
+
+	/* Anchor the timebase BEFORE arming the breadcrumbs: alioth_mark() runs
+	 * from other CPUs as soon as mark_on is set, and a mark taken before
+	 * the thread used to anchor here was stamped t=0 forever. */
+	alioth_hang_time_init();
 
 	/*
 	 * Replay has already copied the previous boot out, so the area is
@@ -1711,15 +2130,25 @@ static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
 	/* Static: this runs from a kthread whose frame is already deep, and
 	 * 4 KiB there trips -Wframe-larger-than. */
 	static char rec[ALIOTH_BLOCK_SIZE];
-	unsigned int cpu, len = 0;
+	char hdr[192];
+	u8 crc_in[28];
+	unsigned int cpu, len = 0, hlen, body_cap;
+	u32 crc;
+	u32 gen = READ_ONCE(alioth_boot_gen);
+	u64 t_ms = div_u64(a->hdr.t_ns, 1000000);
 	u32 slot;
 
-	len += scnprintf(rec + len, sizeof(rec) - len,
-			 "==== hang t=%llums seq=%u miss=0x%x cpus=%u ====\n",
-			 (unsigned long long)div_u64(a->hdr.t_ns, 1000000),
-			 seq, miss_mask, a->hdr.ncpu);
+	/* The hang slots are part of the full layout: on the degraded 16 MiB
+	 * fallback they do not exist, so do not even build a record for them. */
+	if (!READ_ONCE(alioth_dump_layout_ok))
+		return;
 
-	for (cpu = 0; cpu < ALIOTH_HANG_CPUS && len + 256 < sizeof(rec); cpu++) {
+	/* Every round starts from zeroed bytes: a shorter record must not
+	 * inherit the previous round's tail. */
+	memset(rec, 0, sizeof(rec));
+	body_cap = sizeof(rec) - sizeof(hdr);
+
+	for (cpu = 0; cpu < ALIOTH_HANG_CPUS && len + 256 < body_cap; cpu++) {
 		const struct alioth_hang_cpu *c = &a->cpu[cpu];
 		char comm[TASK_COMM_LEN];
 
@@ -1727,7 +2156,7 @@ static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
 			continue;
 		memcpy(comm, c->comm, TASK_COMM_LEN);
 		comm[TASK_COMM_LEN - 1] = '\0';
-		len += scnprintf(rec + len, sizeof(rec) - len,
+		len += scnprintf(rec + len, body_cap - len,
 				 "cpu%u ack=%u pc=%px sp=%px comm=%s preempt=%u irqoff=%d miss=%u lr=%px\n",
 				 cpu, c->ack, (void *)(unsigned long)c->pc,
 				 (void *)(unsigned long)c->sp, comm,
@@ -1743,7 +2172,28 @@ static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
 	 * offset, which is visible in the dumps as garbage between the last
 	 * cpu line and the first mark ("...b310 mark cpu=3 tag=2 amamamark...").
 	 */
-	alioth_hang_publish_marks(a, rec, sizeof(rec), &len);
+	alioth_hang_publish_marks(a, rec, body_cap, &len);
+	/* Generation AND the whole header are part of the checksum: changing
+	 * seq/t/miss/cpus/len/gen alone must invalidate the record. */
+	put_unaligned_le32(gen, crc_in + 0);
+	put_unaligned_le32(seq, crc_in + 4);
+	put_unaligned_le64(t_ms, crc_in + 8);
+	put_unaligned_le32(miss_mask, crc_in + 16);
+	put_unaligned_le32(a->hdr.ncpu, crc_in + 20);
+	put_unaligned_le32(len, crc_in + 24);
+	crc = crc32_le(~0U, crc_in, sizeof(crc_in));
+	crc = crc32_le(crc, rec, len) ^ ~0U;
+	hlen = scnprintf(hdr, sizeof(hdr),
+			 "==== hang v2 t=%llums seq=%u boot=%08x miss=0x%x cpus=%u len=%u crc=%08x ====\n",
+			 (unsigned long long)t_ms,
+			 seq, gen, miss_mask,
+			 a->hdr.ncpu, len, crc);
+	if (hlen + len > sizeof(rec))
+		return;
+	memmove(rec + hlen, rec, len);
+	memcpy(rec, hdr, hlen);
+	len += hlen;
+	memset(rec + len, 0, sizeof(rec) - len);
 	alioth_submit_block(ALIOTH_HANGP_OFF +
 			    (loff_t)slot * ALIOTH_BLOCK_SIZE, rec);
 }
@@ -1754,10 +2204,6 @@ static int alioth_hang_thread(void *unused)
 	u32 prev[ALIOTH_HANG_CPUS];
 	unsigned int cpu;
 	u32 seq = 0;
-
-	/* Anchor the counter here, in thread context: the ack path may not
-	 * call ktime_get_ns(). */
-	alioth_hang_time_init();
 
 	/* alioth_hang_enable() claimed the area; only the work list is
 	 * this thread's business. */
@@ -2098,21 +2544,13 @@ static int alioth_bb_loop(void *unused)
 	return 0;
 }
 
-static void alioth_screen_show(int gate)
+/* Render an already collected buffer.  Used by the normal path (which owns
+ * alioth_logbuf under alioth_log_lock) and by the panic callback (which owns
+ * alioth_panicbuf and must not touch the normal buffer or its lock). */
+static void alioth_screen_draw(int gate, const char *buf, size_t len)
 {
 	char header[ALIOTH_COLS + 1];
-	size_t len;
 	unsigned int lines, first;
-
-	if (gate >= ALIOTH_BB_PAGE && gate <= ALIOTH_BB_LAST) {
-		alioth_bb_show(gate);
-		return;
-	}
-
-	/* Gates 53/54/55/56 paint on their own; leave the panel alone. */
-	if (gate == ALIOTH_STAGE_GATE || gate == ALIOTH_BLINK_GATE ||
-	    gate == ALIOTH_LATE_GATE || gate == ALIOTH_CLOCK_GATE)
-		return;
 
 	/* Gates 58/59 show the live tail, so the 40 s refresh thread passes their
 	 * number here; anything below the card gate means "tail page". */
@@ -2121,16 +2559,12 @@ static void alioth_screen_show(int gate)
 
 	alioth_grep_init();
 
-	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
-	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
-	alioth_log_len = len;
-
 	if (gate < ALIOTH_SCREEN_CARD + 1) {
 		alioth_screen_card();
 		return;
 	}
 
-	lines = alioth_wrapped_lines(alioth_logbuf, len);
+	lines = alioth_wrapped_lines(buf, len);
 	if (gate >= ALIOTH_SCREEN_LAST) {
 		first = lines > ALIOTH_ROWS ? lines - ALIOTH_ROWS : 0;
 	} else {
@@ -2152,8 +2586,29 @@ static void alioth_screen_show(int gate)
 
 	alioth_screen_fill(ALIOTH_COLOR_BG);
 	alioth_text(header, 0, 0, ALIOTH_COLOR_DIM);
-	alioth_render_lines(alioth_logbuf, len, first, ALIOTH_ROWS);
+	alioth_render_lines(buf, len, first, ALIOTH_ROWS);
 	alioth_screen_flush();
+}
+
+static void alioth_screen_show(int gate)
+{
+	size_t len;
+
+	if (gate >= ALIOTH_BB_PAGE && gate <= ALIOTH_BB_LAST) {
+		alioth_bb_show(gate);
+		return;
+	}
+
+	/* Gates 53/54/55/56 paint on their own; leave the panel alone. */
+	if (gate == ALIOTH_STAGE_GATE || gate == ALIOTH_BLINK_GATE ||
+	    gate == ALIOTH_LATE_GATE || gate == ALIOTH_CLOCK_GATE)
+		return;
+
+	mutex_lock(&alioth_log_lock);
+	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
+	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	alioth_screen_draw(gate, alioth_logbuf, len);
+	mutex_unlock(&alioth_log_lock);
 }
 
 /*
@@ -2749,17 +3204,17 @@ static void alioth_screen_retry(void)
 /* 0 unknown, 1 /init+busybox, 2 /init only, 3 no /init at all. */
 static int alioth_rootfs_state;
 
-static bool alioth_log_contains(const char *needle)
+static bool alioth_log_contains(const char *buf, size_t len,
+				const char *needle)
 {
 	size_t nlen = strlen(needle);
 	size_t i;
 
-	if (!alioth_log_len || nlen > alioth_log_len)
+	if (!len || nlen > len)
 		return false;
 
-	for (i = 0; i + nlen <= alioth_log_len; i++) {
-		if (alioth_logbuf[i] == needle[0] &&
-		    !memcmp(alioth_logbuf + i, needle, nlen))
+	for (i = 0; i + nlen <= len; i++) {
+		if (buf[i] == needle[0] && !memcmp(buf + i, needle, nlen))
 			return true;
 	}
 	return false;
@@ -2776,36 +3231,43 @@ static u32 alioth_rootfs_color(void)
 	}
 }
 
-static u32 alioth_panic_color(void)
+static u32 alioth_panic_color(const char *buf, size_t len)
 {
-	if (alioth_log_contains("No working init found"))
+	if (alioth_log_contains(buf, len, "No working init found"))
 		return 0xffffffff;	/* white  */
-	if (alioth_log_contains("Attempted to kill init"))
+	if (alioth_log_contains(buf, len, "Attempted to kill init"))
 		return 0xff00ffff;	/* cyan   */
-	if (alioth_log_contains("Unable to handle kernel"))
+	if (alioth_log_contains(buf, len, "Unable to handle kernel"))
 		return 0xffffff00;	/* yellow */
-	if (alioth_log_contains("Initramfs unpacking failed"))
+	if (alioth_log_contains(buf, len, "Initramfs unpacking failed"))
 		return 0xff808080;	/* grey   */
 
 	return 0xffff0000;		/* red: unrecognised panic */
 }
 
 /*
- * Panic path: the oops partition needs a block device, which does not appear
- * until UFS probes, so this may fail.  Paint two halves instead: the top says
- * which files the rootfs had, the bottom says which panic it was.
+ * Panic path.  It must not wait on a normal writer's lock or on block I/O:
+ * collect into the private panic buffer, preserve that in the DDR black box,
+ * and only repaint the panel or splash memory.  Persisting to the partition
+ * is deliberately left to the normal-path writers before the panic.
  */
 static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
 {
+	size_t hlen = sizeof(alioth_hdr) - 1;
 	size_t len;
 
-	/* Stash the panic in the DDR black box first: block storage is usually
-	 * not ready this early, but DDR survives a warm reboot and gate 69
-	 * replays it on the next (display-less) boot. */
-	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
-	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
-	alioth_bb_store(alioth_logbuf, len);
+	if (!alioth_panicbuf)
+		return;
+	memcpy(alioth_panicbuf, alioth_hdr, hlen);
+	len = hlen + alioth_collect_log_buf(alioth_panicbuf, ALIOTH_LOG_MAX,
+					    hlen);
+
+	/* Stash the panic in the DDR black box: storage may never have come up.
+	 * This is only a same-boot/warm-reboot aid on designs where DDR survives;
+	 * on this device the observed reset is a PMIC power-cut, so DDR is NOT
+	 * retained and this store gives no cross-reset panic-log guarantee. */
+	alioth_bb_store(alioth_panicbuf, len);
 
 	/* In screen mode the log is already on the panel; repaint the tail so
 	 * the panic message itself is the last thing shown. */
@@ -2814,19 +3276,15 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 		    alioth_probe_level != ALIOTH_SCREEN_DEVS &&
 		    alioth_probe_level != ALIOTH_SCREEN_RETRY &&
 		    alioth_probe_level != ALIOTH_SCREEN_DEPS)
-			alioth_screen_show(ALIOTH_SCREEN_LAST);
+			alioth_screen_draw(ALIOTH_SCREEN_LAST,
+					   alioth_panicbuf, len);
 		return;
 	}
 
-	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
-	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
-	alioth_log_len = len;
-
 	alioth_fill(alioth_rootfs_color(), 0, ALIOTH_SPLASH_BYTES / 2);
-	alioth_fill(alioth_panic_color(), ALIOTH_SPLASH_BYTES / 2,
+	alioth_fill(alioth_panic_color(alioth_panicbuf, len),
+		    ALIOTH_SPLASH_BYTES / 2,
 		    ALIOTH_SPLASH_BYTES / 2);
-
-	alioth_write_oops(alioth_logbuf, len);
 }
 
 /*
@@ -2940,9 +3398,10 @@ static int alioth_vfs_writer(void *unused)
 
 	msleep(1500);
 
+	mutex_lock(&alioth_log_lock);
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
-	alioth_log_len = len;
+	len = alioth_snapshot_seal(alioth_logbuf, len, ALIOTH_LOG_MAX);
 
 	for (i = 0; i < 20; i++) {
 		ret = alioth_write_vfs(alioth_logbuf, len);
@@ -2950,6 +3409,7 @@ static int alioth_vfs_writer(void *unused)
 			break;
 		msleep(250);
 	}
+	mutex_unlock(&alioth_log_lock);
 
 	if (!ret) {
 		alioth_paint(0xffffffff);	/* white: log on disk */
@@ -2989,7 +3449,9 @@ static int alioth_vfs_writer(void *unused)
  */
 static int __init alioth_dump_now(void)
 {
+	struct block_device *bdev;
 	size_t len;
+	int ret;
 
 	/* Gate 0 (or a missing gate) keeps the probe completely out of the way:
 	 * no splash painting and no oops write, so the display driver owns the
@@ -2997,6 +3459,14 @@ static int __init alioth_dump_now(void)
 	 * and the default for delivered images (the probe must opt in).
 	 */
 	if (alioth_probe_level <= 0)
+		return 0;
+
+	/* Gates 46/48/49 already have a loop dump thread that owns both the
+	 * kmsg collection and the partition writes.  Falling through here would
+	 * collect and write a second shared snapshot from late_initcall, racing
+	 * the loop and making it look as if it were a normal boot. */
+	if (alioth_probe_level == ALIOTH_LOOP_DUMP_GATE ||
+	    alioth_probe_level == 46 || alioth_probe_level == 48)
 		return 0;
 
 	/* Gate 50 prints every block device that exists. */
@@ -3147,25 +3617,31 @@ static int __init alioth_dump_now(void)
 		return 0;
 	}
 
+	/* Resolve outside the snapshot lock: probing scans devices and may
+	 * block, which must never happen while the log buffer is locked. */
+	bdev = alioth_target_ensure();
+	mutex_lock(&alioth_log_lock);
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
-	alioth_log_len = len;
+	len = alioth_snapshot_seal(alioth_logbuf, len, ALIOTH_LOG_MAX);
 
-	alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
-	if (alioth_write_ret) {
+	ret = alioth_write_oops(bdev, alioth_logbuf, len);
+	WRITE_ONCE(alioth_write_ret, ret);
+	mutex_unlock(&alioth_log_lock);
+	if (ret == ALIOTH_WRITE_SKIPPED) {
+		pr_emerg("alioth-bootlog: NO_PARTITION_IO, snapshot NOT written\n");
+		alioth_paint(0xffff8000);	/* orange: deliberately not on disk */
+	} else if (ret < 0) {
 		/* Try again through the VFS once devtmpfs is up. */
 		struct task_struct *t = kthread_run(alioth_vfs_writer, NULL,
 						   "alioth-vfsw");
 
 		if (IS_ERR(t))
 			pr_emerg("alioth-bootlog: no vfs thread\n");
-	}
-
-	if (!alioth_write_ret) {
-		alioth_paint(0xffffffff);	/* white: log is on disk */
-	} else {
 		/* Leave the reporting to alioth_vfs_writer, which retries through
 		 * the VFS and blinks the errno it ends up with. */
+	} else {
+		alioth_paint(0xffffffff);	/* white: log is on disk */
 	}
 
 	return 0;
@@ -3413,7 +3889,9 @@ static void alioth_probe_state(void)
 
 static void alioth_dump_after_wait(void)
 {
+	struct block_device *bdev;
 	char line[ALIOTH_COLS + 1];
+	char name[sizeof(alioth_oops_name)];
 	unsigned int i;
 	size_t len;
 	int ret;
@@ -3425,22 +3903,33 @@ static void alioth_dump_after_wait(void)
 
 	alioth_probe_state();
 
+	bdev = alioth_target_ensure();	/* outside alioth_log_lock */
+	mutex_lock(&alioth_log_lock);
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
-	alioth_log_len = len;
+	len = alioth_snapshot_seal(alioth_logbuf, len, ALIOTH_LOG_MAX);
 
-	ret = alioth_write_oops(alioth_logbuf, len);
+	ret = alioth_write_oops(bdev, alioth_logbuf, len);
+	mutex_unlock(&alioth_log_lock);
 
-	alioth_screen_fill(ret ? 0xffff0000 : 0xffffffff);
-	snprintf(line, sizeof(line), "%s %s len=%u ret=%d",
-		 ret ? "write FAILED" : "log on disk",
-		 alioth_oops_name[0] ? alioth_oops_name : "(no oops)",
-		 (unsigned int)len, ret);
-	alioth_text(line, 0, 1, ret ? 0xffffffff : 0xff000000);
-
-	if (ret) {
-		snprintf(line, sizeof(line), "16MiB parts=%u", alioth_parts_seen);
-		alioth_text(line, 0, 3, 0xffffffff);
+	if (ret == ALIOTH_WRITE_SKIPPED) {
+		alioth_screen_fill(0xffff8000);	/* orange: not on disk on purpose */
+		snprintf(line, sizeof(line),
+			 "partition I/O OFF - NOT written len=%u",
+			 (unsigned int)len);
+		alioth_text(line, 0, 1, 0xffffffff);
+	} else {
+		alioth_screen_fill(ret ? 0xffff0000 : 0xffffffff);
+		alioth_target_name(name, sizeof(name));
+		snprintf(line, sizeof(line), "%s %s len=%u ret=%d",
+			 ret ? "write FAILED" : "log on disk", name,
+			 (unsigned int)len, ret);
+		alioth_text(line, 0, 1, ret ? 0xffffffff : 0xff000000);
+		if (ret) {
+			snprintf(line, sizeof(line), "16MiB parts=%u",
+				 alioth_parts_seen);
+			alioth_text(line, 0, 3, 0xffffffff);
+		}
 	}
 
 	alioth_screen_flush();
@@ -3463,6 +3952,9 @@ static void alioth_arm_dump(void)
 	static const int majors[] = { 8, ALIOTH_EXT_MAJOR };
 	char msg[96];
 	int ma, minor;
+
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return;
 
 	for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
 		for (minor = 0; minor < 256; minor++) {
@@ -3962,12 +4454,19 @@ void alioth_probe_site(int level)
  */
 static int alioth_writer_thread(void *unused)
 {
+	struct block_device *bdev;
 	size_t len;
+	int ret;
 
+	bdev = alioth_target_ensure();	/* outside alioth_log_lock */
+	mutex_lock(&alioth_log_lock);
 	memcpy(alioth_logbuf, alioth_hdr, sizeof(alioth_hdr) - 1);
 	len = sizeof(alioth_hdr) - 1 + alioth_collect_log();
+	len = alioth_snapshot_seal(alioth_logbuf, len, ALIOTH_LOG_MAX);
 
-	alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
+	ret = alioth_write_oops(bdev, alioth_logbuf, len);
+	WRITE_ONCE(alioth_write_ret, ret);
+	mutex_unlock(&alioth_log_lock);
 	complete(&alioth_write_done);
 
 	return 0;
@@ -4001,7 +4500,10 @@ static int alioth_bootlog_thread(void *unused)
 		wait_for_completion_timeout(&alioth_write_done,
 					    ALIOTH_WRITE_BUDGET * HZ);
 
-	pr_emerg("alioth-bootlog: write ret=%d\n", alioth_write_ret);
+	if (READ_ONCE(alioth_write_ret) == ALIOTH_WRITE_SKIPPED)
+		pr_emerg("alioth-bootlog: NO_PARTITION_IO, snapshot NOT written\n");
+	pr_emerg("alioth-bootlog: write ret=%d (1=skipped, 0=written, <0=errno)\n",
+		 READ_ONCE(alioth_write_ret));
 
 	/*
 	 * Stay put instead of resetting: the device is then reachable from
@@ -4310,12 +4812,14 @@ static void alioth_phy_snapshot(void)
 static int alioth_loop_dump_thread(void *unused)
 {
 	int i;
+	int ret;
 
 	for (i = 0; i < ALIOTH_LOOP_DUMP_TIMES; i++) {
 		/* Worst case header (gate=-2147483648, opt=ffffffff) is ~92
 		 * chars, so 128 leaves room; scnprintf truncates otherwise. */
 		char live[128];
 		size_t len, hlen;
+		struct block_device *bdev;
 
 		/* Busy-wait on CNTVCT rather than msleep(): on this port a thread
 		 * that sleeps never comes back (that is also why every thread-based
@@ -4363,16 +4867,21 @@ static int alioth_loop_dump_thread(void *unused)
 				 alioth_dtb_stamp(), alioth_probe_level,
 				 ALIOTH_OPT_BITS());
 		alioth_bbl(ALIOTH_BBL_ROUND_HDR, i);
+		bdev = alioth_target_ensure();	/* outside alioth_log_lock */
+		mutex_lock(&alioth_log_lock);
 		memcpy(alioth_logbuf, live, hlen);
 		len = hlen + alioth_collect_log_at(hlen);
-		alioth_log_len = len;
-		alioth_bbl(ALIOTH_BBL_ROUND_COLLECT, len);
-		alioth_ladder(0, ALIOTH_BBL_ROUND_COLLECT, len);
+		len = alioth_snapshot_seal(alioth_logbuf, len,
+					   ALIOTH_LOG_MAX);
+			alioth_bbl(ALIOTH_BBL_ROUND_COLLECT, len);
+		alioth_ladder(ALIOTH_BBL_ROUND_COLLECT, len);
 		alioth_bbl(ALIOTH_BBL_ROUND_WRITE_IN, len);
-		alioth_ladder(0, ALIOTH_BBL_ROUND_WRITE_IN, len);
-		alioth_write_ret = alioth_write_oops(alioth_logbuf, len);
-		alioth_bbl(ALIOTH_BBL_ROUND_WRITE_OUT, alioth_write_ret);
-		alioth_ladder(0, ALIOTH_BBL_ROUND_WRITE_OUT, alioth_write_ret);
+		alioth_ladder(ALIOTH_BBL_ROUND_WRITE_IN, len);
+		ret = alioth_write_oops(bdev, alioth_logbuf, len);
+		WRITE_ONCE(alioth_write_ret, ret);
+		alioth_bbl(ALIOTH_BBL_ROUND_WRITE_OUT, ret);
+		alioth_ladder(ALIOTH_BBL_ROUND_WRITE_OUT, ret);
+		mutex_unlock(&alioth_log_lock);
 
 		/* Last in the round on purpose: fbcon redraws its text on every
 		 * printk above, so the bars have to be the final thing written to
@@ -4401,10 +4910,10 @@ static int alioth_loop_dump_thread(void *unused)
  *				writer, so it always holds the newest snapshot
  *	[2 MiB + n * 2 MiB)	beat n, one full snapshot per beat
  *
- * A snapshot is a whole kmsg ring (CONFIG_LOG_BUF_SHIFT=21 -> 2 MiB).  That
- * size is the point: kmsg_dump_get_buffer() copies the oldest records first,
- * so the 256 KiB beats used before only ever held the first eighth of the
- * ring - the least interesting part of a boot that died at 100 s.
+ * A snapshot is the newest 2 MiB kmsg window (CONFIG_LOG_BUF_SHIFT=21).  A
+ * single kmsg_dump_get_buffer() call returns the newest records that fit;
+ * the old loop appended further calls, which walk further back and therefore
+ * produced the newest text first and older text after it.
  */
 static char alioth_latebuf[ALIOTH_LOG_MAX];
 
@@ -4423,19 +4932,14 @@ static unsigned int alioth_late_slots(void)
 	u64 part = READ_ONCE(alioth_dump_bytes);
 	u64 slots;
 
+	/* The degraded 16 MiB oops fallback puts live snapshots at 2 MiB,
+	 * exactly where late slot 1 would go; it gets no late slots. */
+	if (READ_ONCE(alioth_dump_live_off))
+		return 0;
 	if (!part)
 		return ARRAY_SIZE(alioth_late_at);	/* unknown: assume it fits */
 	if (part <= ALIOTH_LOG_MAX)
 		return 0;
-
-	/*
-	 * The 16 MiB fallback is the vendor "oops" partition, which mtdoops
-	 * already fills with eight 2 MiB records.  Spreading the window over
-	 * it would clobber every one of them, so that target gets exactly one
-	 * snapshot after ALIOTH_OOPS_OFFSET and nothing else.
-	 */
-	if (part == ALIOTH_OOPS_BYTES)
-		return 1;
 
 	slots = (part - ALIOTH_LOG_MAX) / ALIOTH_LATE_STRIDE;
 	if (slots > ARRAY_SIZE(alioth_late_at))
@@ -4465,18 +4969,25 @@ static int alioth_late_dump_thread(void *unused)
 		char hdr[192];
 		size_t hlen, len;
 		loff_t off = ALIOTH_LATE_OFF(beat);
+		struct block_device *bdev;
 
-		/* Recomputed every beat: the loop writer is what opens the
-		 * partition, so the target size may still be unknown when this
-		 * thread starts, and a smaller fallback part must never be
-		 * written past its end. */
-		if (i >= alioth_late_slots())
+		if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
 			break;
 
 		want = start + alioth_late_at[i];
 		now = (unsigned int)ktime_get_seconds();
 		if (want > now)
 			alioth_spin_ms((want - now) * 1000);
+
+		bdev = alioth_dump_target();
+		if (!bdev)
+			bdev = alioth_target_ensure();
+		if (!bdev)
+			continue;
+		/* Recomputed every beat: a smaller target must never be
+		 * written past its end. */
+		if (i >= alioth_late_slots())
+			break;
 
 		/* Paint first: the colour proves the CPU still runs even if the
 		 * block write below never returns. */
@@ -4494,37 +5005,27 @@ static int alioth_late_dump_thread(void *unused)
 				 (unsigned int)ktime_get_seconds(),
 				 alioth_dtb_stamp(), alioth_probe_level,
 				 ALIOTH_OPT_BITS());
-		/*
-		 * Without a cached handle the fallback writer picks the offset
-		 * itself (the live slot, or ALIOTH_OOPS_OFFSET), so in that
-		 * degraded mode the beats overwrite each other and only the
-		 * newest survives.  The normal path keeps one slot per beat.
-		 */
 		alioth_bbl(ALIOTH_BBL_LATE_HDR, beat);
-		if (alioth_dump_bdev)
-			alioth_write_bdev(alioth_dump_bdev, off, hdr, hlen);
-		else
-			alioth_write_oops(hdr, hlen);
+		alioth_write_bdev(bdev, off, hdr, hlen);
 
 		memcpy(alioth_latebuf, hdr, hlen);
 		len = hlen + alioth_collect_log_buf(alioth_latebuf,
-						    sizeof(alioth_latebuf) - hlen - 96,
+						    sizeof(alioth_latebuf) - hlen - 96 -
+						    ALIOTH_SNAP_SEAL_BYTES,
 						    hlen);
 		len += scnprintf(alioth_latebuf + len,
 				 sizeof(alioth_latebuf) - len,
 				 "==== late %d done t=%us ====\n", beat,
 				 (unsigned int)ktime_get_seconds());
+		len = alioth_snapshot_seal(alioth_latebuf, len,
+					   sizeof(alioth_latebuf));
 		alioth_bbl(ALIOTH_BBL_LATE_COLLECT, len);
-		alioth_ladder(1, ALIOTH_BBL_LATE_COLLECT, len);
+		alioth_ladder(ALIOTH_BBL_LATE_COLLECT, len);
 		alioth_bbl(ALIOTH_BBL_LATE_WRITE_IN, len);
-		alioth_ladder(1, ALIOTH_BBL_LATE_WRITE_IN, len);
-		if (alioth_dump_bdev)
-			alioth_write_bdev(alioth_dump_bdev, off, alioth_latebuf,
-					  len);
-		else
-			alioth_write_oops(alioth_latebuf, len);
+		alioth_ladder(ALIOTH_BBL_LATE_WRITE_IN, len);
+		alioth_write_bdev(bdev, off, alioth_latebuf, len);
 		alioth_bbl(ALIOTH_BBL_LATE_WRITE_OUT, len);
-		alioth_ladder(1, ALIOTH_BBL_LATE_WRITE_OUT, len);
+		alioth_ladder(ALIOTH_BBL_LATE_WRITE_OUT, len);
 	}
 
 	return 0;
@@ -5145,14 +5646,15 @@ static void alioth_tz_log_capture(void)
  * Text black box.
  *
  * The kmsg ring cannot say what the machine was printing at the wall: its
- * newest snapshot is written by a thread that dies with the machine, and a full
- * 2 MiB ring gives kmsg_dump_get_buffer() the *oldest* records first.  So the
- * last few hundred milliseconds of printk have never reached a dump.
+ * snapshot is written by a thread that dies with the machine, and a full
+ * 2 MiB ring only gives kmsg_dump_get_buffer() the newest window that fits,
+ * not prints emitted between the last snapshot and the reset.
  *
  * This console keeps the last 8 KiB of printk in memory we own, and the
  * heartbeat writes that tail to the partition through the same non-blocking
  * submit as the ladder -- four times a second, 4 KiB of text each time, in
- * eight rotating slots after the ladder.  The panic hook flushes it too.
+ * eight rotating slots after the ladder.  Only the heartbeat flushes it; the
+ * panic callback never performs block I/O.
  */
 static char alioth_tail_buf[ALIOTH_TAIL_BYTES];
 static u32 alioth_tail_len;
@@ -5195,8 +5697,8 @@ static void alioth_tail_flush(const char *why)
 {
 	/* Static, not on the stack: this runs from a kthread whose frame is
 	 * already deep, and 4 KiB there trips -Wframe-larger-than.  The heartbeat
-	 * is the only steady caller; the panic flush may race it, which at worst
-	 * garbles one record. */
+	 * is the only caller, and it is the only writer of the sequence and of
+	 * these bytes. */
 	static char rec[ALIOTH_BLOCK_SIZE];
 	unsigned long flags;
 	u32 len, seq;
@@ -5205,12 +5707,12 @@ static void alioth_tail_flush(const char *why)
 
 	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
 		return;
-	if (!alioth_dump_bdev)
+	if (!alioth_dump_target())
 		return;
-	if (READ_ONCE(alioth_dump_bytes) <
-	    ALIOTH_TAIL_OFF + ALIOTH_TAIL_SLOTS * ALIOTH_BLOCK_SIZE)
+	if (!READ_ONCE(alioth_dump_layout_ok))
 		return;
 
+	memset(rec, 0, sizeof(rec));
 	hlen = scnprintf(rec, 64, "==== tail t=%ums %s ====\n",
 			 (unsigned int)div_u64(ktime_get_ns(), 1000000), why);
 
@@ -5235,14 +5737,19 @@ static void alioth_tail_flush(const char *why)
  * a known order, so one dump can answer "did the last timestamp mean the
  * machine died, or that printing did":
  *
- *	HB-IN  ladder  -- reached the beat
- *	       printk  -- one line into the ring and to the console
- *	HB-OUT ladder  -- the print returned
+ *	HB-IN     ladder  -- reached the beat (arg low byte = observed tick mask)
+ *	          printk  -- one line into the ring and to the console
+ *	HB-PRINTK ladder  -- pr_info() returned
+ *	          SDAM resolve/report -> HB-SDAM
+ *	          tail flush -> HB-TAIL, TZ capture -> HB-TZ
+ *	          SDAM put -> HB-OUT (the whole beat completed)
  *
- * A dump ending with HB-IN and no HB-OUT is a printk stall, not a dead
- * machine; the difference decides whether to hunt the console write or the
- * thing the boot was doing.  arg = mask of CPUs that took a timer tick since
- * the previous beat, so a single dead CPU is visible too.
+ * The stage tags name the step that did not return.  In particular a missing
+ * HB-OUT alone is not evidence of a printk stall: it can also mean SDAM,
+ * tail or TZ stalled after HB-PRINTK, and a dead machine stops all of them.
+ * The tick mask only records CPUs on which a scheduler tick was observed
+ * since the previous beat; an idle NO_HZ CPU may not tick, so it is not by
+ * itself a CPU-liveness measurement (use IPI/ack evidence for that).
  *
  * Busy-waits on CNTVCT for the same reason every other probe here does: on
  * this port a thread that sleeps is not reliably woken again.
@@ -5253,38 +5760,42 @@ static int alioth_hb_thread(void *unused)
 {
 	u32 last[NR_CPUS] = { 0 };
 	unsigned int n = 0, cpu;
-	unsigned int mask;
+	unsigned int tick_mask;
 
 	for (;;) {
 		alioth_spin_ms(ALIOTH_HB_PERIOD_MS);
-		mask = 0;
+		tick_mask = 0;
 		for_each_online_cpu(cpu) {
 			u32 now = per_cpu(alioth_ticks, cpu);
 
 			if (cpu < 32 && now != last[cpu])
-				mask |= 1u << cpu;
+				tick_mask |= 1u << cpu;
 			last[cpu] = now;
 		}
 		n++;
-		/* jiffies in the high bits: if the tick stops while this thread
-		 * keeps busy-waiting on CNTVCT, the two clocks disagree and the
-		 * record says which one died. */
-		alioth_ladder(3, ALIOTH_LADDER_HB_IN,
-			      ((u64)jiffies << 8) | (mask & 0xff));
+		/* jiffies in the high bits: if the scheduler tick stops while this
+		 * thread keeps busy-waiting on CNTVCT, the two clocks disagree and
+		 * the record says which one stalled.  The low byte is only the set
+		 * of CPUs where a tick was observed in this period. */
+		alioth_ladder(ALIOTH_LADDER_HB_IN,
+			      ((u64)jiffies << 8) | (tick_mask & 0xff));
 		/*
 		 * The two extra fields are the only evidence about the block
 		 * layer that does not need the block layer: "inflight" is the
 		 * number of partition writes that were submitted and never
 		 * completed (it grows monotonically once the storage stops
 		 * answering), and "wret" is what the last snapshot write
-		 * returned.  With ALIOTH_OPT_NO_PARTITION_IO both stay zero,
-		 * which is how a round without any partition I/O is
-		 * recognised in the log.
+		 * returned.  With ALIOTH_OPT_NO_PARTITION_IO, inflight stays 0
+		 * and wret is SKIP(1), not 0: a round with no partition I/O is
+		 * recognised by `wret=SKIP(1)` in the log.
 		 */
-		pr_info("alioth: hb %u j=%lu mask=%02x inflight=%u wret=%d\n",
-			n, jiffies, mask,
+		pr_info("alioth: hb %u j=%lu tick=%02x inflight=%u wret=%s(%d) drops=%u\n",
+			n, jiffies, tick_mask,
 			(u32)atomic_read(&alioth_ladder_inflight),
-			alioth_write_ret);
+			alioth_wret_text(READ_ONCE(alioth_write_ret)),
+			READ_ONCE(alioth_write_ret),
+			(u32)atomic_read(&alioth_submit_drops));
+		alioth_ladder(ALIOTH_LADDER_HB_PRINTK, n);
 		/* The PMIC may still be probing on the first few beats; keep
 		 * trying for a while, then say so once and stop. */
 		if (!alioth_sdam_reported && alioth_sdam_tries < 40) {
@@ -5296,13 +5807,16 @@ static int alioth_hb_thread(void *unused)
 				pr_info("alioth: pmic sdam never appeared\n");
 			}
 		}
+		alioth_ladder(ALIOTH_LADDER_HB_SDAM, n);
 		alioth_tail_flush("hb");
+		alioth_ladder(ALIOTH_LADDER_HB_TAIL, n);
 		alioth_tz_log_capture();
+		alioth_ladder(ALIOTH_LADDER_HB_TZ, n);
 		if (alioth_sdam_reported)
 			alioth_sdam_put(ALIOTH_SDAM_MAGIC, (u32)jiffies, n,
-					(mask & 0xff) |
+					(tick_mask & 0xff) |
 					(alioth_probe_level << 8));
-		alioth_ladder(3, ALIOTH_LADDER_HB_OUT, n);
+		alioth_ladder(ALIOTH_LADDER_HB_OUT, n);
 	}
 
 	return 0;
@@ -5311,6 +5825,13 @@ static int alioth_hb_thread(void *unused)
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
+	u64 gen_stamp = ktime_get_ns();
+
+	/* Per-boot generation for ladder/hang records, so a stale partition
+	 * residue cannot be mistaken for this boot's evidence. */
+	WRITE_ONCE(alioth_boot_gen, (u32)gen_stamp ^ (u32)(gen_stamp >> 32) ^
+		   0x5a5a5a5aU);
+	pr_info("alioth: boot_gen=%08x\n", READ_ONCE(alioth_boot_gen));
 
 	/* Record which option mask this boot was packaged with: the line lands
 	 * in kmsg, i.e. in the body of the minidump as well, so a dump can
@@ -5350,6 +5871,12 @@ static int __init alioth_bootlog_init(void)
 	alioth_logbuf = vmalloc(ALIOTH_LOG_MAX);
 	if (!alioth_logbuf)
 		return -ENOMEM;
+	alioth_panicbuf = vmalloc(ALIOTH_LOG_MAX);
+	if (!alioth_panicbuf) {
+		vfree(alioth_logbuf);
+		alioth_logbuf = NULL;
+		return -ENOMEM;
+	}
 
 	init_completion(&alioth_write_done);
 
@@ -5371,6 +5898,19 @@ static int __init alioth_bootlog_init(void)
 	if (IS_ERR(task))
 		pr_emerg("alioth-bootlog: no black box thread\n");
 
+	/* Arming the SMC breadcrumbs is only useful with a sampler to publish
+	 * them.  Create it for every gate, not just the loop-dump gates: the
+	 * hang option can be enabled on any gate.  If creation fails, disarm
+	 * the markers instead of leaving a permanently claimed, unsampled DDR
+	 * area behind. */
+	if (alioth_mark_on) {
+		task = kthread_run(alioth_hang_thread, NULL, "alioth-hang");
+		if (IS_ERR(task)) {
+			pr_emerg("alioth-bootlog: no hang thread\n");
+			WRITE_ONCE(alioth_mark_on, false);
+		}
+	}
+
 	if (alioth_probe_level == ALIOTH_LOOP_DUMP_GATE ||
 	    alioth_probe_level == 46 || alioth_probe_level == 48) {
 		task = kthread_run(alioth_loop_dump_thread, NULL, "alioth-logw");
@@ -5386,12 +5926,6 @@ static int __init alioth_bootlog_init(void)
 			task = kthread_run(alioth_hb_thread, NULL, "alioth-hb");
 			if (IS_ERR(task))
 				pr_emerg("alioth-bootlog: no hb thread\n");
-		}
-		if (alioth_mark_on) {
-			task = kthread_run(alioth_hang_thread, NULL,
-					    "alioth-hang");
-			if (IS_ERR(task))
-				pr_emerg("alioth-bootlog: no hang thread\n");
 		}
 		if (alioth_opt(ALIOTH_OPT_NO_TASKS)) {
 			/* The task dumper busy-waits on a CPU for ~200 s; skip it
@@ -5412,6 +5946,8 @@ static int __init alioth_bootlog_init(void)
 		kmsg_dump_unregister(&alioth_dumper);
 		vfree(alioth_logbuf);
 		alioth_logbuf = NULL;
+		vfree(alioth_panicbuf);
+		alioth_panicbuf = NULL;
 		return PTR_ERR(task);
 	}
 

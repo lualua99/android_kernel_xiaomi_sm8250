@@ -184,8 +184,11 @@ extern void alioth_tick(void);
 /* Tag values shared with drivers/soc/qcom/qseecom.c and reset-report.py. */
 #define ALIOTH_LADDER_TA_ENTER		16
 #define ALIOTH_LADDER_TA_EXIT		17
-/* Heartbeat pair (ALIOTH_OPT_HB): HB_IN is recorded before the print, HB_OUT
- * after it returns, arg = mask of CPUs that ticked since the last beat. */
+/* Heartbeat (ALIOTH_OPT_HB).  HB_IN is recorded before the print; HB_OUT is
+ * written only after the whole beat (print, SDAM, tail, TZ) completed, so its
+ * absence alone does not prove a printk stall.  HB_IN's low byte is the set
+ * of CPUs on which a scheduler tick was *observed* since the last beat; it is
+ * not a CPU-liveness test (an idle NO_HZ CPU does not tick). */
 #define ALIOTH_LADDER_HB_IN		20
 #define ALIOTH_LADDER_HB_OUT		21
 /* A payload write was skipped on purpose (ALIOTH_OPT_NO_PAYLOAD); arg = the
@@ -195,10 +198,21 @@ extern void alioth_tick(void);
  * because the block layer stopped answering. */
 #define ALIOTH_LADDER_PAYLOAD_FAIL	23
 
-/* Kernel took the PS_HOLD path (kernel_restart or emergency_restart).
- * arg = caller's return address; the record is written BEFORE the MMIO write
- * so it has a chance to land during deassert_pshold()'s 10 ms delay. */
+/* Legacy tag only: old builds wrote this before the PS_HOLD MMIO write.
+ * It is no longer emitted -- restart notifiers run in atomic context and the
+ * ladder path allocates a bio.  msm-poweroff.c now only prints pr_emerg();
+ * that line reaches a dump only if a later snapshot captures it.  The MMIO
+ * deassert is followed by mdelay(10000), i.e. 10 seconds, not 10 ms. */
 #define ALIOTH_LADDER_PSHOLD		24
+
+/* Stage markers of one heartbeat beat; arg = beat number.  HB_PRINTK is after
+ * pr_info(), HB_SDAM after the SDAM resolve/report, HB_TAIL after the tail
+ * flush, and HB_TZ after the TZ log capture.  HB_OUT is after the final SDAM
+ * put.  A missing marker names the step that did not return. */
+#define ALIOTH_LADDER_HB_PRINTK		25
+#define ALIOTH_LADDER_HB_SDAM		26
+#define ALIOTH_LADDER_HB_TAIL		27
+#define ALIOTH_LADDER_HB_TZ		28
 
 /* Futex tracing for the display composer (and anything holding kgsl), used to
  * tell a condvar wait from a mutex wait and to see who, if anyone, wakes it. */

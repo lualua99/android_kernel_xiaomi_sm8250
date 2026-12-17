@@ -22,13 +22,21 @@ static int deassert_pshold(struct notifier_block *nb, unsigned long action,
 	 * kernel_restart() (which prints "Restarting system") and from
 	 * emergency_restart() (which does not).  A record here means the
 	 * kernel did it; its absence, together with no panic, points at the
-	 * secure side.  Write before the MMIO so the async block submission
-	 * has the 10 ms below to land. */
-	ALIOTH_LADDER(ALIOTH_LADDER_PSHOLD, (u64)__builtin_return_address(0));
+	 * secure side.  This printk becomes dump evidence only if a later
+	 * normal-path snapshot captures it; there is no panic-safe durable
+	 * write in this notifier.
+	 *
+	 * No partition ladder record here: restart notifiers run in atomic
+	 * context and the ladder path allocates a bio (GFP_NOIO) through
+	 * __getblk()/submit_bh(), which is not a safe atomic-context write.
+	 * The pr_emerg line below is the kernel-side evidence.  It can only be
+	 * captured by a normal-path snapshot that runs AFTER this line; an
+	 * earlier snapshot cannot contain it, and there is no durable panic
+	 * record here. */
 	pr_emerg("alioth: PS_HOLD deasserted by kernel, caller %pS\n",
 		 __builtin_return_address(0));
 	writel(0, msm_ps_hold);
-	mdelay(10000);
+	mdelay(10000);		/* 10 seconds, not 10 ms */
 
 	return NOTIFY_DONE;
 }
