@@ -533,6 +533,22 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("hseq=310 t=32000ms", out)
         self.assertIn("SDAM hang tick", out)
 
+    def test_pon_bank_latches_parsed(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00001.200000] alioth: pon bank subtype=0x04 pbl=0x12 "
+                b"pon1=0x04(USB) warm1=0x00 soft1=0x02 "
+                b"wd_s1=0x00 wd_s2=0x00 parent=x\n"
+                b"<4>[00001.201000] alioth: pon bank gen2 fault1=0x01 "
+                b"fault2=0x00 s3=0x00 parent=x\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("PON reset register bank", out)
+        self.assertIn("soft1=0x02", out)
+        self.assertIn("fault1=0x01", out)
+        self.assertIn("PON SOFT1", out)
+        self.assertIn("PON FAULT1", out)
+
     def test_truncated_dump_still_parses_ladder(self):
         rc, out = self.run_main(self.build_dump(full=False))
         self.assertEqual(rc, 0)

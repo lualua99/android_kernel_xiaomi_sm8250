@@ -668,6 +668,23 @@ def main():
     else:
         print("  missing: no qpnp-power-on / alioth_pon_reason in this build")
 
+    section("2b PON reset register bank (soft/warm/fault/S3 latches)")
+    hits = grep(lines, r"alioth: pon bank (.*)")
+    if not hits:
+        print("  missing: this build predates the full PON bank read")
+    else:
+        for h in hits[:8]:
+            rest = re.search(r"alioth: pon bank (.*)", h).group(1)
+            print("  " + rest)
+            for label in ("pon1", "warm1", "soft1", "fault1", "fault2", "s3"):
+                m = re.search(label + r"=0x([0-9a-f]+)", rest)
+                if not m:
+                    continue
+                val = int(m.group(1), 16)
+                if val and val != 0xff:
+                    verdicts.append(("PON " + label.upper(), "MEASURED",
+                                     "raw 0x%x" % val))
+
     section("3  APSS watchdog (needs alioth.opt=0080)")
     hits = grep(lines, r"alioth: wdt regs")
     if hits:

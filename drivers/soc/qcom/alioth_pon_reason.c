@@ -62,6 +62,90 @@
  */
 #define ALIOTH_PON_POFF2_BIT_BASE	8
 
+/* Vendor qpnp-power-on.c:31-39 subtypes; gen2 reason registers. */
+#define ALIOTH_PON_GEN2_PRIMARY		0x04
+#define ALIOTH_PON_GEN2_SECONDARY	0x05
+
+/* Vendor qpnp-power-on.c:1109-1120: the rest of the reset register bank.
+ * The vendor prints all of these on a PMIC-watchdog bark; none of them is
+ * touched by this tree, so a late PS_HOLD leaves them unread.  All are
+ * read-only status/latch registers in the always-on PON peripheral. */
+#define ALIOTH_PON_PBL_STATUS		0x07
+#define ALIOTH_PON_PON_REASON1_G1	0x08
+#define ALIOTH_PON_PON_REASON1_G2	0xc0
+#define ALIOTH_PON_WARM_REASON1_G1	0x0a
+#define ALIOTH_PON_WARM_REASON1_G2	0xc2
+#define ALIOTH_PON_SOFT_REASON1_G1	0x0e
+#define ALIOTH_PON_SOFT_REASON1_G2	0xcb
+#define ALIOTH_PON_FAULT_REASON1	0xc8
+#define ALIOTH_PON_FAULT_REASON2	0xc9
+#define ALIOTH_PON_S3_RESET_REASON	0xca
+#define ALIOTH_PON_WD_S1_TIMER		0x54
+#define ALIOTH_PON_WD_S2_TIMER		0x55
+
+/* qpnp_pon_reason[], vendor qpnp-power-on.c:251-259 (PON_REASON1 bits). */
+static const char * const qpnp_pon_reason[] = {
+	[0] = "Hard Reset",
+	[1] = "SMPL (Sudden Momentary Power Loss)",
+	[2] = "RTC (RTC Alarm Expiry)",
+	[3] = "DC (DC Charger Insertion)",
+	[4] = "USB (USB Charger Insertion)",
+	[5] = "PON1 (Secondary PMIC)",
+	[6] = "CBL (External Power Supply)",
+	[7] = "KPD (Power Key Press)",
+};
+
+static unsigned int alioth_pon_rd(struct regmap *regmap, u32 off)
+{
+	unsigned int val = 0;
+
+	if (regmap_read(regmap, off, &val))
+		return 0xff;	/* clearly invalid, not a plausible latch value */
+	return val & 0xff;
+}
+
+/*
+ * Read the rest of the PON reset register bank once at probe and print raw
+ * values.  SOFT_RESET_REASON is the one to watch: three PMICs latch POFF bit0
+ * (SOFT) while the primary latches bit1 (PS_HOLD), and nothing so far says
+ * which software path asked for it.  gen1/gen2 offsets follow the vendor
+ * PON_OFFSET()/debug print; every read is best-effort.
+ */
+static void alioth_pon_bank(struct device *dev, struct regmap *regmap,
+			    u32 base, unsigned int subtype)
+{
+	unsigned int pbl, pon1, warm1, soft1, fault1, fault2, s3, wd1, wd2;
+	bool gen2 = (subtype == ALIOTH_PON_GEN2_PRIMARY ||
+		     subtype == ALIOTH_PON_GEN2_SECONDARY);
+	unsigned int pon_off = gen2 ? ALIOTH_PON_PON_REASON1_G2 :
+				      ALIOTH_PON_PON_REASON1_G1;
+	unsigned int warm_off = gen2 ? ALIOTH_PON_WARM_REASON1_G2 :
+				       ALIOTH_PON_WARM_REASON1_G1;
+	unsigned int soft_off = gen2 ? ALIOTH_PON_SOFT_REASON1_G2 :
+				       ALIOTH_PON_SOFT_REASON1_G1;
+
+	pbl = alioth_pon_rd(regmap, base + ALIOTH_PON_PBL_STATUS);
+	pon1 = alioth_pon_rd(regmap, base + pon_off);
+	warm1 = alioth_pon_rd(regmap, base + warm_off);
+	soft1 = alioth_pon_rd(regmap, base + soft_off);
+	wd1 = alioth_pon_rd(regmap, base + ALIOTH_PON_WD_S1_TIMER);
+	wd2 = alioth_pon_rd(regmap, base + ALIOTH_PON_WD_S2_TIMER);
+
+	dev_info(dev, "alioth: pon bank subtype=0x%02x pbl=0x%02x pon1=0x%02x(%s) warm1=0x%02x soft1=0x%02x wd_s1=0x%02x wd_s2=0x%02x parent=%s\n",
+		 subtype, pbl, pon1,
+		 pon1 < ARRAY_SIZE(qpnp_pon_reason) && qpnp_pon_reason[pon1] ?
+		 qpnp_pon_reason[pon1] : "?",
+		 warm1, soft1, wd1, wd2, dev_name(dev->parent));
+
+	if (gen2) {
+		fault1 = alioth_pon_rd(regmap, base + ALIOTH_PON_FAULT_REASON1);
+		fault2 = alioth_pon_rd(regmap, base + ALIOTH_PON_FAULT_REASON2);
+		s3 = alioth_pon_rd(regmap, base + ALIOTH_PON_S3_RESET_REASON);
+		dev_info(dev, "alioth: pon bank gen2 fault1=0x%02x fault2=0x%02x s3=0x%02x parent=%s\n",
+			 fault1, fault2, s3, dev_name(dev->parent));
+	}
+}
+
 /*
  * qpnp_poff_reason[], copied verbatim from vendor
  * alioth-4.19/drivers/input/misc/qpnp-power-on.c:264-305.
@@ -215,6 +299,7 @@ static int alioth_pon_reason_probe(struct platform_device *pdev)
 		alioth_pon_print(dev, regmap, base, 0x0c, 0);
 		alioth_pon_print(dev, regmap, base, 0xc5, 0);
 	}
+	alioth_pon_bank(dev, regmap, base, subtype);
 
 	return 0;
 }
