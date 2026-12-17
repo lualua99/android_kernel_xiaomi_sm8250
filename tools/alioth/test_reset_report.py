@@ -549,6 +549,27 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("PON SOFT1", out)
         self.assertIn("PON FAULT1", out)
 
+    def test_tz_boot_psci_inflight(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00000.600000] alioth: tzlog: diag magic=0x747a6461\n"
+                b"<4>[00000.601000] alioth: tzlog: boot cpu=0 wb=1/1 "
+                b"pc=0/0 psci=3/2 jmp=0 instr=0\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("TZ PSCI in-flight", out)
+        self.assertIn("cpu0 3/2", out)
+
+    def test_tz_boot_psci_balanced(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00000.600000] alioth: tzlog: diag magic=0x747a6461\n"
+                b"<4>[00000.601000] alioth: tzlog: boot cpu=0 wb=1/1 "
+                b"pc=0/0 psci=2/2 jmp=0 instr=0\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertTrue(re.search(r"TZ PSCI in-flight\s+NO", out))
+
     def test_truncated_dump_still_parses_ladder(self):
         rc, out = self.run_main(self.build_dump(full=False))
         self.assertEqual(rc, 0)

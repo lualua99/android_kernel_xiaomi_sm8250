@@ -752,9 +752,42 @@ def main():
         else:
             verdicts.append(("TZ reset types", "NONE",
                              "TZ did not report a reset table"))
+        boots = grep(lines, r"alioth: tzlog: boot cpu=")
+        psci_bad, wb_bad, pc_bad = [], [], []
+        for h in boots[:8]:
+            print("  " + h.strip())
+            m = re.search(r"boot cpu=(\d+) wb=(\d+)/(\d+) pc=(\d+)/(\d+) "
+                          r"psci=(\d+)/(\d+)", h)
+            if not m:
+                continue
+            cpu = int(m.group(1))
+            wb_in, wb_out = int(m.group(2)), int(m.group(3))
+            pc_in, pc_out = int(m.group(4)), int(m.group(5))
+            psci_in, psci_out = int(m.group(6)), int(m.group(7))
+            if psci_in != psci_out:
+                psci_bad.append("cpu%d %d/%d" % (cpu, psci_in, psci_out))
+            if wb_in != wb_out:
+                wb_bad.append("cpu%d %d/%d" % (cpu, wb_in, wb_out))
+            if pc_in != pc_out:
+                pc_bad.append("cpu%d %d/%d" % (cpu, pc_in, pc_out))
+        if boots:
+            verdicts.append(("TZ PSCI in-flight",
+                             ",".join(psci_bad) if psci_bad else "NO",
+                             "TZ boot table entry/exit counters"))
+            if wb_bad:
+                verdicts.append(("TZ warmboot in-flight", ",".join(wb_bad),
+                                 "TZ boot table entry/exit counters"))
+            if pc_bad:
+                verdicts.append(("TZ power-collapse in-flight",
+                                 ",".join(pc_bad),
+                                 "TZ boot table entry/exit counters"))
+        for h in grep(lines, r"alioth: tzlog: int (?:num|cpu)=")[:24]:
+            print("  " + h.strip())
         text = [ln for ln in lines if "alioth: tzlog: " in ln
                 and "diag magic" not in ln and "offsets" not in ln
-                and "reset cpu=" not in ln and "ring head" not in ln]
+                and "reset cpu=" not in ln and "boot cpu=" not in ln
+                and "int num=" not in ln and "int cpu=" not in ln
+                and "ring head" not in ln]
         if text:
             print("  TZ log lines: %d" % len(text))
             for ln in text[-12:]:

@@ -61,6 +61,11 @@
 #define TZBSP_DIAG_MINOR_VERSION_V2	2
 #define TZBSP_DIAG_MINOR_VERSION_V21	3
 
+#define QSEE_VERSION_TZ_3_X		0x800000
+#define QSEE_VERSION_TZ_4_X		0x1000000
+#define TZBSP_MAX_INT_DESC		16
+#define TZBSP_DIAG_INT_NUM		32
+
 #define TZBSP_MAX_CPU_COUNT		0x08
 
 /* The DT resource is 0x3000 on kona; allow a bit more, never less. */
@@ -91,6 +96,40 @@ struct tzdbg_reset_info_t {
 	uint32_t reset_cnt;	/* Number of resets occurred/CPU */
 };
 
+/* vendor tz_log.c:112 / :162.  The boot table's PSCI entry/exit counters
+ * are the one direct TZ-side witness of "an SMC arrived but never came
+ * back": reset_type/cnt are all zero on this device, so this is the only
+ * remaining TZ registration that can separate a stuck call from no call. */
+struct tzdbg_boot_info64_t {
+	uint32_t wb_entry_cnt;
+	uint32_t wb_exit_cnt;
+	uint32_t pc_entry_cnt;
+	uint32_t pc_exit_cnt;
+	uint32_t psci_entry_cnt;
+	uint32_t psci_exit_cnt;
+	uint64_t warm_jmp_addr;
+	uint32_t warm_jmp_instr;
+};
+
+/* vendor tz_log.c:101 (pre-3.x layout). */
+struct tzdbg_boot_info_t {
+	uint32_t wb_entry_cnt;
+	uint32_t wb_exit_cnt;
+	uint32_t pc_entry_cnt;
+	uint32_t pc_exit_cnt;
+	uint32_t warm_jmp_addr;
+	uint32_t spare;
+};
+
+struct tzdbg_int_t_tz40 {
+	uint16_t int_info;
+	uint8_t avail;
+	uint8_t spare;
+	uint32_t int_num;
+	uint8_t int_desc[TZBSP_MAX_INT_DESC];
+	uint32_t int_count[TZBSP_MAX_CPU_COUNT];
+};
+
 /* Ring buffer position, v1 (tz_log.c:182). */
 struct tzdbg_log_pos_t {
 	uint16_t wrap;
@@ -104,6 +143,7 @@ static bool tzlog_v2;			/* v2 uses u32 positions */
 static u32 tzlog_ring_len;
 static u32 tzlog_ring_off;
 static bool tzdiag_ready;
+static u32 tzdiag_version;
 
 /*
  * Absolute read position in the ring: abs = wrap * ring_len + offset.  The
@@ -191,6 +231,85 @@ static void tzdbg_report_reset_stats(const char *diag)
 		pr_info("alioth: tzlog: reset cpu=%u type=0x%x cnt=0x%x\n",
 			i, type, cnt);
 		ptr++;
+	}
+}
+
+/* Print TZ's boot bookkeeping once, at probe time.  Nothing is written. */
+static void tzdbg_report_boot_stats(const char *diag)
+{
+	const struct tzdbg_boot_info64_t *b64;
+	u32 i, count = tzdiag_hdr.cpu_count;
+
+	if (!tzdiag_hdr.boot_info_off)
+		return;
+	if (count > TZBSP_MAX_CPU_COUNT)
+		count = TZBSP_MAX_CPU_COUNT;
+
+	if (tzdiag_version >= QSEE_VERSION_TZ_3_X) {
+		if (tzdiag_hdr.boot_info_off +
+		    count * sizeof(*b64) > tzdiag_size)
+			return;
+		b64 = (const void *)(diag + tzdiag_hdr.boot_info_off);
+		for (i = 0; i < count; i++, b64++)
+			pr_info("alioth: tzlog: boot cpu=%u wb=%u/%u pc=%u/%u psci=%u/%u jmp=%llx instr=%x\n",
+				i, b64->wb_entry_cnt, b64->wb_exit_cnt,
+				b64->pc_entry_cnt, b64->pc_exit_cnt,
+				b64->psci_entry_cnt, b64->psci_exit_cnt,
+				(unsigned long long)le64_to_cpu(b64->warm_jmp_addr),
+				le32_to_cpu(b64->warm_jmp_instr));
+	} else {
+		const struct tzdbg_boot_info_t *b32 =
+			(const void *)(diag + tzdiag_hdr.boot_info_off);
+
+		if (tzdiag_hdr.boot_info_off +
+		    count * sizeof(*b32) > tzdiag_size)
+			return;
+		for (i = 0; i < count; i++, b32++)
+			pr_info("alioth: tzlog: boot cpu=%u wb=%u/%u pc=%u/%u psci=-/- jmp=%x\n",
+				i, le32_to_cpu(b32->wb_entry_cnt),
+				le32_to_cpu(b32->wb_exit_cnt),
+				le32_to_cpu(b32->pc_entry_cnt),
+				le32_to_cpu(b32->pc_exit_cnt),
+				le32_to_cpu(b32->warm_jmp_addr));
+	}
+}
+
+/* Print TZ's secure-interrupt/exception counts.  The vendor puts num_int
+ * in the u32 immediately before the table; keep the same layout. */
+static void tzdbg_report_int_stats(const char *diag)
+{
+	const struct tzdbg_int_t_tz40 *p;
+	const u32 *num_int;
+	u32 n, i, j;
+	char desc[sizeof(p->int_desc) + 1];
+
+	if (!tzdiag_hdr.int_info_off ||
+	    tzdiag_hdr.int_info_off < sizeof(u32) ||
+	    tzdiag_hdr.int_info_off >= tzdiag_size)
+		return;
+	num_int = (const void *)(diag + tzdiag_hdr.int_info_off - sizeof(u32));
+	n = le32_to_cpu(*num_int);
+	if (!n || n > TZBSP_DIAG_INT_NUM)
+		n = TZBSP_DIAG_INT_NUM;
+	if (tzdiag_hdr.int_info_off +
+	    n * sizeof(*p) > tzdiag_size)
+		return;
+
+	p = (const void *)(diag + tzdiag_hdr.int_info_off);
+	for (i = 0; i < n; i++, p++) {
+		if (!le16_to_cpu(p->int_info) && !le32_to_cpu(p->int_num))
+			continue;
+		memcpy(desc, p->int_desc, sizeof(p->int_desc));
+		desc[sizeof(p->int_desc)] = '\0';
+		pr_info("alioth: tzlog: int num=%#x info=%#x avail=%u desc=%s\n",
+			le32_to_cpu(p->int_num), le16_to_cpu(p->int_info),
+			p->avail, desc);
+		for (j = 0; j < TZBSP_MAX_CPU_COUNT; j++) {
+			u32 c = le32_to_cpu(p->int_count[j]);
+
+			if (c)
+				pr_info("alioth: tzlog: int cpu=%u count=%u\n", j, c);
+		}
 	}
 }
 
@@ -305,6 +424,8 @@ static void tzdbg_report_header(const char *diag)
 		tzdiag_hdr.ring_off, tzdiag_hdr.ring_len);
 
 	tzdbg_report_reset_stats(diag);
+	tzdbg_report_boot_stats(diag);
+	tzdbg_report_int_stats(diag);
 }
 
 static int tz_log_probe(struct platform_device *pdev)
@@ -319,6 +440,7 @@ static int tz_log_probe(struct platform_device *pdev)
 	ret = tzdbg_get_tz_version(&tz_version, &enlarged);
 	if (ret)
 		return ret;
+	tzdiag_version = tz_version;
 	pr_info("alioth: tzlog: tz_version=0x%x enlarged=%d\n",
 		tz_version, enlarged);
 
