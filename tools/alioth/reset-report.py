@@ -88,6 +88,27 @@ POFF = {
     14: "OTST3 (overtemp)", 15: "STAGE3",
 }
 
+# Vendor qpnp-power-on.c:251-311: PON_REASON1 bits, and the gen2 FAULT
+# table (POFF_REASON index 16 + FAULT_REASON1 bit, 24 + FAULT_REASON2 bit).
+PON_REASON = {0: "Hard Reset", 1: "SMPL", 2: "RTC", 3: "DC", 4: "USB",
+              5: "PON1", 6: "CBL", 7: "KPD"}
+POFF_EXT = {
+    16: "GP_FAULT0", 17: "GP_FAULT1", 18: "GP_FAULT2", 19: "GP_FAULT3",
+    20: "MBG_FAULT", 21: "OVLO", 22: "UVLO", 23: "AVDD_RB",
+    24: "N/A", 25: "N/A", 26: "N/A", 27: "FAULT_FAULT_N",
+    28: "FAULT_PBS_WATCHDOG_TO", 29: "FAULT_PBS_NACK",
+    30: "FAULT_RESTART_PON", 31: "OTST3",
+}
+
+
+def bits_text(val, base, table):
+    """Decode a latch bitmap by bit position, not by raw value."""
+    names = []
+    for b in range(8):
+        if val & (1 << b):
+            names.append(table.get(base + b, "bit%d" % b))
+    return "|".join(names) if names else "none"
+
 # RESTART_EVENT_*, vendor arch/arm64/include/asm/bootinfo.h
 RESTART = {0x10000: "WDOG", 0x20000: "KPANIC", 0x40000: "NORMAL", 0x80000: "OTHER"}
 POWERUP = {0: "HWRST", 1: "SMPL", 2: "RTC", 3: "DC_CHG", 4: "USB_CHG",
@@ -682,8 +703,18 @@ def main():
                     continue
                 val = int(m.group(1), 16)
                 if val and val != 0xff:
+                    if label == "pon1":
+                        decoded = bits_text(val, 0, PON_REASON)
+                    elif label == "fault1":
+                        decoded = bits_text(val, 16, POFF_EXT)
+                    elif label == "fault2":
+                        decoded = bits_text(val, 24, POFF_EXT)
+                    else:
+                        decoded = "bits=" + ",".join(
+                            str(b) for b in range(8) if val & (1 << b))
+                    print("     -> %s bits: %s" % (label, decoded))
                     verdicts.append(("PON " + label.upper(), "MEASURED",
-                                     "raw 0x%x" % val))
+                                     "raw 0x%x %s" % (val, decoded)))
 
     section("3  APSS watchdog (needs alioth.opt=0080)")
     hits = grep(lines, r"alioth: wdt regs")
