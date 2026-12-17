@@ -330,10 +330,21 @@ static struct buffer_head *alioth_probe_read(struct block_device *bdev,
 	get_bh(bh);
 	bh->b_end_io = end_buffer_read_sync;
 	submit_bh(REQ_OP_READ | REQ_SYNC, bh);
-	if (!wait_event_timeout(*bh_waitq_head(bh), !buffer_locked(bh),
-				msecs_to_jiffies(ALIOTH_PROBE_READ_MS))) {
-		brelse(bh);
-		return NULL;
+	/* bh_waitq_head() is only declared in this tree, never defined, so
+	 * poll the buffer lock with a deadline instead (same shape as
+	 * alioth_sync_buffer_bounded()). */
+	{
+		unsigned long end = jiffies +
+				    msecs_to_jiffies(ALIOTH_PROBE_READ_MS);
+
+		while (buffer_locked(bh)) {
+			if (time_after(jiffies, end)) {
+				brelse(bh);
+				return NULL;
+			}
+			cpu_relax();
+			cond_resched();
+		}
 	}
 	if (!buffer_uptodate(bh)) {
 		brelse(bh);
