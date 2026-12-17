@@ -501,6 +501,28 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("storage", out)
         self.assertIn("STALLED", out)
 
+    def test_sdam_v1_record_parsed(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: sdam v1 seq=42 t=32000ms "
+                b"issued=0 compl=0 out_high=0 eh=0 abort=0 hr=0 event=0 "
+                b"(slot B)\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("seq=42 t=32000ms", out)
+        self.assertIn("slot=B", out)
+        self.assertIn("SDAM v1 record", out)
+
+    def test_sdam_legacy_format_still_parsed(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: pmic sdam last beat=7 "
+                b"jiffies=1234 mask=ff gate=49 off=0x50\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("last beat=7", out)
+        self.assertIn("heartbeat stopped after 7 beats", out)
+
     def test_truncated_dump_still_parses_ladder(self):
         rc, out = self.run_main(self.build_dump(full=False))
         self.assertEqual(rc, 0)

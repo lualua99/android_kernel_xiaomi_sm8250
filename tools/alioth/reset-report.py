@@ -562,16 +562,30 @@ def main():
             current_text += "\n" + blob[off:off + LATE_STRIDE].split(
                 b"\x00", 1)[0].decode("utf-8", "replace")
 
-    section("0b pmic sdam -- the only black box that survives the reset")
-    hits = grep(lines, r"alioth: pmic sdam (.*)")
+    section("0b sdam -- the only black box that survives the reset")
+    # v1 (current) records: "sdam v1 seq=... t=...ms ... (slot A/B)".
+    # The old "pmic sdam last beat=..." format is still accepted so dumps
+    # from earlier builds remain readable.
+    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1) (.*)")
     if not hits:
         print("  missing: this dump predates 720c0d22f (SDAM black box)")
     else:
         for h in hits[-3:]:
-            m = re.search(r"alioth: pmic sdam (.*)", h)
-            print("  " + m.group(1))
+            m = re.search(r"alioth: (?:pmic sdam|sdam v1) (.*)", h)
+            rest = m.group(1)
+            print("  " + rest)
+            v1 = re.search(r"seq=(\d+) t=(\d+)ms.*\(slot ([AB])\)", rest)
+            if v1:
+                seq, t_ms, slot = (int(v1.group(1)), int(v1.group(2)),
+                                   v1.group(3))
+                print("  -> previous boot's SDAM v1: seq=%d t=%dms slot=%s"
+                      % (seq, t_ms, slot))
+                verdicts.append(("SDAM v1 record", "MEASURED",
+                                 "seq=%d t=%dms slot=%s" %
+                                 (seq, t_ms, slot)))
+                continue
             beat = re.search(r"last beat=(\d+) jiffies=(\d+) mask=([0-9a-f]+)",
-                             m.group(1))
+                             rest)
             if beat:
                 b, j, mask = (int(beat.group(1)), int(beat.group(2)),
                               beat.group(3))

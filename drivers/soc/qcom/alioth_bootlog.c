@@ -5467,35 +5467,59 @@ static void __init alioth_report_wdt(void)
  *
  * The PMIC keeps its SDAM (scratch memory) powered across a PMIC-watchdog
  * power-cycle, while everything in the AP's DDR is lost (measured: the boot
- * counter reads 1 on every boot, notes/reboot-investigation.md 3.9).  Four
- * words is enough for the one thing no dump could ever tell us: how far the
- * heartbeat got before the machine stopped.  Cheap enough to write on every
- * beat -- it is SPMI, not storage, so a stalled block layer cannot hide it.
+ * counter reads 1 on every boot, notes/reboot-investigation.md 3.9).  A
+ * single 16 B record is enough for the one thing no dump could ever tell us:
+ * how far the heartbeat got before the machine stopped.  Cheap enough to
+ * write once a second -- it is SPMI, not storage, so a stalled block layer
+ * cannot hide it.
  *
  * Offsets: qcom-spmi-sdam only accepts offsets from its own SDAM_MEM_START
- * (0x40) upwards, and the memory size is a register only that driver can
- * read.  A first attempt at 0xe0 came back "Invalid SDAM offset 0xe0 len=16",
- * so start at 0x40 and step up 16 bytes until a write is accepted.
+ * (0x40) upwards; 0x40 is read-only and 0xe0 was past the end.  The two
+ * writable slots below (0x50/0x60) are verified on the first write and
+ * mirrored onto each other if only one of them is available.
  */
-#define ALIOTH_SDAM_MAGIC	0x414c4f54U	/* "ALOT" */
-
 /*
- * qcom-spmi-sdam only accepts offsets from its own SDAM_MEM_START (0x40) up,
- * and the end of the area is a size register only that driver can read (0xe0
- * was already past it: "Invalid SDAM offset 0xe0 len=16").  Rather than
- * remember which offset worked -- there is nowhere to remember it -- write the
- * four words to every candidate each beat and, on the next boot, read them
- * back until one carries the magic.  80 bytes of SPMI per beat is nothing.
+ * SDAM v1: two alternating 16 B slots.  The old 4x u32 "ALOT" record could
+ * tear -- a real dump showed gate=57 for a gate-49 image and a random beat
+ * word.  Alternating slots plus a CRC let the reader throw away a torn slot
+ * and still recover the last good record.
+ *
+ * [0]=0xA5 [1]=ver=1 [2..3]=seq LE [4..7]=t_ms LE [8..9]=issued_delta
+ * [10..11]=completed_delta [12]=out_high [13]=EH/abort nibbles
+ * [14]=host_reset/event nibbles [15]=crc8 over 0..14.
+ * UFS counters stay zero in this package: it validates the channel first.
  */
-static const u32 alioth_sdam_cands[] = { 0x40, 0x50, 0x60, 0x70, 0x80 };
+#define ALIOTH_SDAM_V1_MAGIC	0xA5
+#define ALIOTH_SDAM_V1_VER	1
+/* 0x40 is read-only on this PMIC; the writable slots start at 0x50. */
+#define ALIOTH_SDAM_SLOT_A	0x50
+#define ALIOTH_SDAM_SLOT_B	0x60
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
 static u32 alioth_sdam_base;
 static bool alioth_sdam_reported;
 static unsigned int alioth_sdam_tries;
-/* The offset the driver accepted, learned on the first beat. */
-static u32 alioth_sdam_off;
+/* Slots and write state, learned on the first 1 Hz write. */
+static u8 alioth_sdam_slots[2] = { ALIOTH_SDAM_SLOT_A, ALIOTH_SDAM_SLOT_B };
+static bool alioth_sdam_slots_ok;
+static unsigned int alioth_sdam_next;
+static u16 alioth_sdam_seq;
+
+/* CRC-8 (poly 0x07, init 0): enough to catch a torn 16-byte SPMI write. */
+static u8 alioth_sdam_crc8(const u8 *p, size_t len)
+{
+	u8 crc = 0;
+
+	while (len--) {
+		unsigned int i;
+
+		crc ^= *p++;
+		for (i = 0; i < 8; i++)
+			crc = (crc & 0x80) ? (crc << 1) ^ 0x07 : (crc << 1);
+	}
+	return crc;
+}
 
 static bool alioth_sdam_resolve(void)
 {
@@ -5547,39 +5571,55 @@ static int alioth_sdam_write_at(u32 off, const u8 *buf, size_t len)
 	return -ENODEV;
 }
 
-static void alioth_sdam_put(u32 magic, u32 jiffies32, u32 beat, u32 misc)
+static void alioth_sdam_put_v1(void)
 {
 	u8 buf[16];
-	unsigned int i;
+	unsigned int i, found = 0;
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM))
 		return;
 
-	put_unaligned_le32(magic, buf);
-	put_unaligned_le32(jiffies32, buf + 4);
-	put_unaligned_le32(beat, buf + 8);
-	put_unaligned_le32(misc, buf + 12);
+	alioth_sdam_seq++;
+	buf[0] = ALIOTH_SDAM_V1_MAGIC;
+	buf[1] = ALIOTH_SDAM_V1_VER;
+	put_unaligned_le16(alioth_sdam_seq, buf + 2);
+	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
+	/* UFS counters are not wired yet; this package only proves the
+	 * channel can be written and read back across the reset. */
+	put_unaligned_le16(0, buf + 8);
+	put_unaligned_le16(0, buf + 10);
+	buf[12] = 0;
+	buf[13] = 0;
+	buf[14] = 0;
+	buf[15] = alioth_sdam_crc8(buf, 15);
 
-	/*
-	 * Once one offset has been accepted, use only that one.  The driver
-	 * rejects the others with an error print on every single beat
-	 * ("Invalid write offset 0x40 len=16"), so the PMIC was getting
-	 * 80 bytes of SPMI traffic four times a second that nobody asked
-	 * for, half of it rejected.
-	 */
-	if (alioth_sdam_off) {
-		alioth_sdam_write_at(alioth_sdam_off, buf, sizeof(buf));
-		return;
-	}
-
-	for (i = 0; i < ARRAY_SIZE(alioth_sdam_cands); i++) {
-		if (alioth_sdam_write_at(alioth_sdam_cands[i], buf,
-					 sizeof(buf)) >= 0) {
-			alioth_sdam_off = alioth_sdam_cands[i];
-			pr_info("alioth: pmic sdam offset %#x accepted\n",
-				alioth_sdam_off);
-			break;
+	if (!alioth_sdam_slots_ok) {
+		/* The report already ran on the first beat, so overwriting
+		 * both slots here is safe.  Learn which offsets accept a
+		 * write; the first call leaves seq in both. */
+		for (i = 0; i < 2; i++) {
+			if (alioth_sdam_write_at(alioth_sdam_slots[i],
+						 buf, sizeof(buf)) >= 0)
+				found++;
+			else
+				alioth_sdam_slots[i] = 0;
 		}
+		if (!found)
+			return;
+		if (found == 1) {
+			/* Only one usable slot: mirror it so alternation
+			 * still works (just no redundancy). */
+			for (i = 0; i < 2; i++)
+				if (!alioth_sdam_slots[i])
+					alioth_sdam_slots[i] =
+						alioth_sdam_slots[1 - i];
+		}
+		alioth_sdam_slots_ok = true;
+		alioth_sdam_next = 1;	/* slot 0 was written above */
+	} else {
+		alioth_sdam_write_at(alioth_sdam_slots[alioth_sdam_next],
+				     buf, sizeof(buf));
+		alioth_sdam_next ^= 1;
 	}
 }
 
@@ -5587,29 +5627,41 @@ static void alioth_sdam_put(u32 magic, u32 jiffies32, u32 beat, u32 misc)
  * overwrites it. */
 static void alioth_sdam_report(void)
 {
-	u8 buf[16];
-	u32 magic = 0, j, beat, misc;
+	u8 buf[16], best[16];
+	u16 seq, best_seq = 0;
+	int best_slot = -1;
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(alioth_sdam_cands); i++) {
-		if (alioth_sdam_read_at(alioth_sdam_cands[i], buf,
+	for (i = 0; i < 2; i++) {
+		if (alioth_sdam_read_at(alioth_sdam_slots[i], buf,
 					sizeof(buf)) < 0)
 			continue;
-		magic = get_unaligned_le32(buf);
-		if (magic != ALIOTH_SDAM_MAGIC)
+		if (buf[0] != ALIOTH_SDAM_V1_MAGIC ||
+		    buf[1] != ALIOTH_SDAM_V1_VER)
 			continue;
-		j = get_unaligned_le32(buf + 4);
-		beat = get_unaligned_le32(buf + 8);
-		misc = get_unaligned_le32(buf + 12);
-		pr_info("alioth: pmic sdam last beat=%u jiffies=%u mask=%02x gate=%u off=%#x\n",
-			beat, j, misc & 0xff, (misc >> 8) & 0xff,
-			alioth_sdam_cands[i]);
+		if (alioth_sdam_crc8(buf, 15) != buf[15])
+			continue;
+		seq = get_unaligned_le16(buf + 2);
+		/* Signed 16-bit delta: correct across the u16 wrap. */
+		if (best_slot < 0 || (s16)(seq - best_seq) > 0) {
+			best_seq = seq;
+			memcpy(best, buf, sizeof(best));
+			best_slot = (int)i;
+		}
+	}
+	if (best_slot < 0) {
+		pr_info("alioth: sdam v1 no valid record (slots %#x/%#x)\n",
+			alioth_sdam_slots[0], alioth_sdam_slots[1]);
 		return;
 	}
-
-	pr_info("alioth: pmic sdam empty in %#x..%#x (first magic %08x)\n",
-		alioth_sdam_cands[0],
-		alioth_sdam_cands[ARRAY_SIZE(alioth_sdam_cands) - 1], magic);
+	pr_info("alioth: sdam v1 seq=%u t=%ums issued=%u compl=%u "
+		"out_high=%u eh=%u abort=%u hr=%u event=%u (slot %c)\n",
+		best_seq, get_unaligned_le32(best + 4),
+		get_unaligned_le16(best + 8),
+		get_unaligned_le16(best + 10),
+		best[12], best[13] & 0xf, best[13] >> 4,
+		best[14] & 0xf, best[14] >> 4,
+		best_slot == 0 ? 'A' : 'B');
 }
 
 /*
@@ -5753,7 +5805,7 @@ static void alioth_tail_flush(const char *why)
  *	HB-PRINTK ladder  -- pr_info() returned
  *	          SDAM resolve/report -> HB-SDAM
  *	          tail flush -> HB-TAIL, TZ capture -> HB-TZ
- *	          SDAM put -> HB-OUT (the whole beat completed)
+ *	          SDAM put (1 Hz) -> HB-OUT (the whole beat completed)
  *
  * The stage tags name the step that did not return.  In particular a missing
  * HB-OUT alone is not evidence of a printk stall: it can also mean SDAM,
@@ -5823,10 +5875,11 @@ static int alioth_hb_thread(void *unused)
 		alioth_ladder(ALIOTH_LADDER_HB_TAIL, n);
 		alioth_tz_log_capture();
 		alioth_ladder(ALIOTH_LADDER_HB_TZ, n);
-		if (alioth_sdam_reported)
-			alioth_sdam_put(ALIOTH_SDAM_MAGIC, (u32)jiffies, n,
-					(tick_mask & 0xff) |
-					(alioth_probe_level << 8));
+		/* 1 Hz, not the 4 Hz printk rate: the channel only has to
+		 * show a trend, and fewer SPMI writes mean fewer torn
+		 * records.  n starts at 1, so this is beats 4, 8, 12... */
+		if (alioth_sdam_reported && (n % 4) == 0)
+			alioth_sdam_put_v1();
 		alioth_ladder(ALIOTH_LADDER_HB_OUT, n);
 	}
 
