@@ -5571,9 +5571,71 @@ static int alioth_sdam_write_at(u32 off, const u8 *buf, size_t len)
 	return -ENODEV;
 }
 
+/*
+ * UFS completion/EH counters (notes/ufs-diag-design.md §2).  The hooks in
+ * the UFS paths only bump atomics: no allocation, no wait, no SDAM or
+ * partition write.  The 1 Hz SDAM writer snapshots the deltas, so a storage
+ * stall is visible even after the block layer stops answering and PS_HOLD
+ * wipes DDR.
+ */
+static atomic_t alioth_ufs_n_issued = ATOMIC_INIT(0);
+static atomic_t alioth_ufs_n_completed = ATOMIC_INIT(0);
+static atomic_t alioth_ufs_n_outstanding = ATOMIC_INIT(0);
+static atomic_t alioth_ufs_n_eh = ATOMIC_INIT(0);
+static atomic_t alioth_ufs_n_abort = ATOMIC_INIT(0);
+static atomic_t alioth_ufs_n_host_reset = ATOMIC_INIT(0);
+static atomic_t alioth_ufs_n_qcom_reset = ATOMIC_INIT(0);
+
+void alioth_ufs_issued(void)
+{
+	atomic_inc(&alioth_ufs_n_issued);
+	atomic_inc(&alioth_ufs_n_outstanding);
+}
+
+void alioth_ufs_completed(void)
+{
+	atomic_inc(&alioth_ufs_n_completed);
+	atomic_dec(&alioth_ufs_n_outstanding);
+}
+
+void alioth_ufs_eh(void)		{ atomic_inc(&alioth_ufs_n_eh); }
+void alioth_ufs_abort(void)		{ atomic_inc(&alioth_ufs_n_abort); }
+void alioth_ufs_host_reset(void)	{ atomic_inc(&alioth_ufs_n_host_reset); }
+void alioth_ufs_qcom_reset(void)	{ atomic_inc(&alioth_ufs_n_qcom_reset); }
+
+/* Called once per SDAM write (1 Hz).  xchg hands us the window delta and
+ * resets the counter; outstanding is the cumulative issued-completed
+ * difference, sampled without taking hba->outstanding_reqs' lock.  Each
+ * field saturates independently so a burst cannot corrupt the others. */
+static void alioth_ufs_snapshot(u16 *issued, u16 *completed, u8 *out_high,
+				u8 *err_delta, u8 *err2_event)
+{
+	int i, c, eh, ab, hr, qr, out;
+
+	i = atomic_xchg(&alioth_ufs_n_issued, 0);
+	c = atomic_xchg(&alioth_ufs_n_completed, 0);
+	eh = atomic_xchg(&alioth_ufs_n_eh, 0);
+	ab = atomic_xchg(&alioth_ufs_n_abort, 0);
+	hr = atomic_xchg(&alioth_ufs_n_host_reset, 0);
+	qr = atomic_xchg(&alioth_ufs_n_qcom_reset, 0);
+	out = atomic_read(&alioth_ufs_n_outstanding);
+
+	*issued = i > 0xffff ? 0xffff : (u16)(i > 0 ? i : 0);
+	*completed = c > 0xffff ? 0xffff : (u16)(c > 0 ? c : 0);
+	*out_high = out > 0xff ? 0xff : (u8)(out > 0 ? out : 0);
+	/* low nibble = EH, high nibble = abort (saturate each) */
+	*err_delta = (u8)((eh > 0xf ? 0xf : (eh > 0 ? eh : 0)) |
+			  ((ab > 0xf ? 0xf : (ab > 0 ? ab : 0)) << 4));
+	/* low nibble = host_reset, high nibble = qcom_host_reset */
+	*err2_event = (u8)((hr > 0xf ? 0xf : (hr > 0 ? hr : 0)) |
+			   ((qr > 0xf ? 0xf : (qr > 0 ? qr : 0)) << 4));
+}
+
 static void alioth_sdam_put_v1(void)
 {
 	u8 buf[16];
+	u16 issued, completed;
+	u8 out_high, err_delta, err2_event;
 	unsigned int i, found = 0;
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM))
@@ -5584,13 +5646,13 @@ static void alioth_sdam_put_v1(void)
 	buf[1] = ALIOTH_SDAM_V1_VER;
 	put_unaligned_le16(alioth_sdam_seq, buf + 2);
 	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
-	/* UFS counters are not wired yet; this package only proves the
-	 * channel can be written and read back across the reset. */
-	put_unaligned_le16(0, buf + 8);
-	put_unaligned_le16(0, buf + 10);
-	buf[12] = 0;
-	buf[13] = 0;
-	buf[14] = 0;
+	alioth_ufs_snapshot(&issued, &completed, &out_high,
+			    &err_delta, &err2_event);
+	put_unaligned_le16(issued, buf + 8);
+	put_unaligned_le16(completed, buf + 10);
+	buf[12] = out_high;
+	buf[13] = err_delta;
+	buf[14] = err2_event;
 	buf[15] = alioth_sdam_crc8(buf, 15);
 
 	if (!alioth_sdam_slots_ok) {
@@ -5655,7 +5717,7 @@ static void alioth_sdam_report(void)
 		return;
 	}
 	pr_info("alioth: sdam v1 seq=%u t=%ums issued=%u compl=%u "
-		"out_high=%u eh=%u abort=%u hr=%u event=%u (slot %c)\n",
+		"out_high=%u eh=%u abort=%u hr=%u qhr=%u (slot %c)\n",
 		best_seq, get_unaligned_le32(best + 4),
 		get_unaligned_le16(best + 8),
 		get_unaligned_le16(best + 10),

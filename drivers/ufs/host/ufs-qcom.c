@@ -14,6 +14,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/reset-controller.h>
 #include <linux/devfreq.h>
+#include <linux/alioth_probe.h>	/* UFS host-reset counter */
 
 #include <ufs/ufshcd.h>
 #include "ufshcd-pltfrm.h"
@@ -238,6 +239,7 @@ static int ufs_qcom_host_reset(struct ufs_hba *hba)
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	bool reenable_intr = false;
 
+	ALIOTH_UFS_QCOM_RESET();
 	if (!host->core_reset) {
 		dev_warn(hba->dev, "%s: reset control not set\n", __func__);
 		return 0;

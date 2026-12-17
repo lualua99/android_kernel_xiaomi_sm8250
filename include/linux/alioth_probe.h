@@ -156,6 +156,18 @@ extern void alioth_kgsl_open_stage(const char *stage);
 struct kgsl_device;
 extern int alioth_kgsl_selfstart(struct kgsl_device *device);
 
+/* UFS completion/EH counters for the reboot investigation
+ * (notes/ufs-diag-design.md §2).  Each hook is a single atomic operation in
+ * the UFS fast paths; the 1 Hz heartbeat folds the deltas into the SDAM v1
+ * record, the only evidence channel that survives PS_HOLD.  No allocation,
+ * no waiting and no partition/SDAM write from any of these paths. */
+extern void alioth_ufs_issued(void);
+extern void alioth_ufs_completed(void);
+extern void alioth_ufs_eh(void);
+extern void alioth_ufs_abort(void);
+extern void alioth_ufs_host_reset(void);
+extern void alioth_ufs_qcom_reset(void);
+
 /*
  * Breadcrumbs for the reboot investigation (notes/reboot-investigation.md,
  * notes/reset-hangdump.md): a tag plus one argument, written to a per-CPU ring
@@ -268,6 +280,12 @@ static inline int alioth_tz_log_poll(char *out, size_t max)
 #define ALIOTH_KGSL_IOCTL(n, r)		alioth_kgsl_ioctl(n, r)
 #define ALIOTH_KGSL_PROBE(s, r)		alioth_kgsl_probe(s, r)
 #define ALIOTH_KGSL_OPEN_STAGE(s)	alioth_kgsl_open_stage(s)
+#define ALIOTH_UFS_ISSUED()		alioth_ufs_issued()
+#define ALIOTH_UFS_COMPLETED()		alioth_ufs_completed()
+#define ALIOTH_UFS_EH()			alioth_ufs_eh()
+#define ALIOTH_UFS_ABORT()		alioth_ufs_abort()
+#define ALIOTH_UFS_HOST_RESET()		alioth_ufs_host_reset()
+#define ALIOTH_UFS_QCOM_RESET()		alioth_ufs_qcom_reset()
 #define ALIOTH_MARK(t, a)		alioth_mark(t, a)
 #define ALIOTH_NOTE_TICK()		alioth_tick()
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
@@ -293,6 +311,12 @@ static inline int alioth_tz_log_poll(char *out, size_t max)
 #define ALIOTH_KGSL_IOCTL(n, r)		do { } while (0)
 #define ALIOTH_KGSL_PROBE(s, r)		do { } while (0)
 #define ALIOTH_KGSL_OPEN_STAGE(s)	do { } while (0)
+#define ALIOTH_UFS_ISSUED()		do { } while (0)
+#define ALIOTH_UFS_COMPLETED()		do { } while (0)
+#define ALIOTH_UFS_EH()			do { } while (0)
+#define ALIOTH_UFS_ABORT()		do { } while (0)
+#define ALIOTH_UFS_HOST_RESET()		do { } while (0)
+#define ALIOTH_UFS_QCOM_RESET()		do { } while (0)
 #define ALIOTH_MARK(t, a)		do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)
 #define ALIOTH_NOTE_TICK()		do { } while (0)

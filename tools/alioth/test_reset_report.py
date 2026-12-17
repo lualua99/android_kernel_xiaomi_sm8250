@@ -504,7 +504,7 @@ class TestFullDump(unittest.TestCase):
     def test_sdam_v1_record_parsed(self):
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00002.000000] alioth: sdam v1 seq=42 t=32000ms "
-                b"issued=0 compl=0 out_high=0 eh=0 abort=0 hr=0 event=0 "
+                b"issued=0 compl=0 out_high=0 eh=0 abort=0 hr=0 qhr=0 "
                 b"(slot B)\n" + base_text())
         put(blob, 0, sealed_slot(text, gen=0))
         rc, out = self.run_main(bytes(blob))

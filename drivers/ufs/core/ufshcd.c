@@ -20,6 +20,7 @@
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/alioth_probe.h>	/* UFS completion/EH counters */
 #include <linux/regulator/consumer.h>
 #include <linux/sched/clock.h>
 #include <linux/iopoll.h>
@@ -2264,6 +2265,7 @@ void ufshcd_send_command(struct ufs_hba *hba, unsigned int task_tag,
 	struct ufshcd_lrb *lrbp = &hba->lrb[task_tag];
 	unsigned long flags;
 
+	ALIOTH_UFS_ISSUED();
 	lrbp->issue_time_stamp = ktime_get();
 	lrbp->issue_time_stamp_local_clock = local_clock();
 	lrbp->compl_time_stamp = ktime_set(0, 0);
@@ -5556,6 +5558,7 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
 	struct scsi_cmnd *cmd;
 	enum utp_ocs ocs;
 
+	ALIOTH_UFS_COMPLETED();
 	lrbp = &hba->lrb[task_tag];
 	lrbp->compl_time_stamp = ktime_get();
 	lrbp->compl_time_stamp_local_clock = local_clock();
@@ -6619,6 +6622,7 @@ static void ufshcd_err_handler(struct work_struct *work)
 	bool needs_reset;
 	int pmc_err;
 
+	ALIOTH_UFS_EH();
 	hba = container_of(work, struct ufs_hba, eh_work);
 
 	dev_info(hba->dev,
@@ -7724,6 +7728,7 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
 	int err = FAILED;
 	u32 reg;
 
+	ALIOTH_UFS_ABORT();
 	WARN_ONCE(tag < 0, "Invalid tag %d\n", tag);
 
 	if (ufshcd_use_mcq_hooks(hba)) {
@@ -7843,6 +7848,7 @@ static int ufshcd_host_reset_and_restore(struct ufs_hba *hba)
 {
 	int err;
 
+	ALIOTH_UFS_HOST_RESET();
 	/*
 	 * Stop the host controller and complete the requests
 	 * cleared by h/w
