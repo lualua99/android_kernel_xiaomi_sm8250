@@ -41,10 +41,22 @@ def ladder_record(seq, tag, t_ms, arg, inflight, *, crc_ok=True, legacy=False,
                    ((arg >> 32) & 0xFFFFFFFF)) & 0xFFFFFFFF)) & 0xFFFFFFFF
         struct.pack_into("<I", rec, 12, 0 if crc_ok else want ^ 0xFFFFFFFF)
         return bytes(rec)
-    # v2: magic, ver, hdr_len, boot_gen, seq, tag, t_ms, arg, inflight, crc
+    # v2 current layout: magic, ver, hdr_len, boot_gen, seq, tag, <pad>,
+    # t_ms, arg, inflight, crc (the C struct has a 4-byte hole after tag on
+    # arm64; hdr_len = 48, CRC covers bytes 0..43).
+    if hdr == mr.V2_HDR_LEN:
+        struct.pack_into("<IHHIII", rec, 0, mr.V2_MAGIC, ver, hdr,
+                         boot_gen, seq, tag)
+        struct.pack_into("<QQII", rec, 24, t_ms, arg, inflight, 0)
+        crc = zlib.crc32(rec[:mr.V2_CRC_END])
+        if not crc_ok:
+            crc ^= 0xFFFFFFFF
+        struct.pack_into("<I", rec, 44, crc)
+        return bytes(rec)
+    # packed/legacy layouts used by the legacy tests only
     struct.pack_into("<IHHIIIQQII", rec, 0, mr.V2_MAGIC, ver, hdr, boot_gen,
                      seq, tag, t_ms, arg, inflight, 0)
-    crc = zlib.crc32(rec[:mr.V2_CRC_END])
+    crc = zlib.crc32(rec[:40])
     if not crc_ok:
         crc ^= 0xFFFFFFFF
     struct.pack_into("<I", rec, 40, crc)

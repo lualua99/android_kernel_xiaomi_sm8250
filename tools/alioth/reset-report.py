@@ -118,8 +118,12 @@ SNAP_SEAL_BYTES = 64
 # Ladder v2 ("ALD2") and the legacy v1 ("DADL") magic.
 V2_MAGIC = 0x32444C41
 V1_MAGIC = 0x4C444144
-V2_HDR_LEN = 44         # magic/ver/hdr_len/gen/seq/tag/t_ms/arg/inflight/crc
-V2_CRC_END = 40         # CRC covers bytes [0, 40); crc itself sits at 40.
+# struct alioth_ladder_rec on arm64: magic(4) ver(2) hdr_len(2) gen(4)
+# seq(4) tag(4) <4-byte alignment hole> t_ms(8) arg(8) inflight(4) crc(4)
+# hdr_len = offsetof(pad) = 48; CRC covers bytes [0, 44); crc sits at 44.
+V2_HDR_LEN = 48
+V2_CRC_END = 44
+V2_PACKED_HDR_LEN = 44  # first-draft packed layout, never shipped
 
 SNAP_RE = re.compile(
     rb"==== snap len=(\d{10}) crc=([0-9a-f]{8}) "
@@ -239,14 +243,24 @@ def parse_ladder_blob(blob):
         magic = _u32(rec, 0)
         if magic == V2_MAGIC:
             ver, hdr = _u16(rec, 4), _u16(rec, 6)
-            if hdr >= V2_HDR_LEN and hdr <= BLOCK:
-                # Current layout: generation lives at offset 8, inside CRC.
+            if hdr == V2_HDR_LEN:
+                # Current on-disk layout (C struct with the arm64 alignment
+                # hole after `tag`): generation lives at offset 8, inside CRC.
+                gen = _u32(rec, 8)
+                seq, tag = _u32(rec, 12), _u32(rec, 16)
+                t_ms, arg = _u64(rec, 24), _u64(rec, 32)
+                infl, crc = _u32(rec, 40), _u32(rec, 44)
+                crc_end = V2_CRC_END
+                legacy = False
+            elif hdr == V2_PACKED_HDR_LEN:
+                # Packed layout assumed by the first draft; never shipped in
+                # an image, so it is displayable only.
                 gen = _u32(rec, 8)
                 seq, tag = _u32(rec, 12), _u32(rec, 16)
                 t_ms, arg = _u64(rec, 20), _u64(rec, 28)
                 infl, crc = _u32(rec, 36), _u32(rec, 40)
-                crc_end = V2_CRC_END
-                legacy = False
+                crc_end = 40
+                legacy = True
             elif hdr == 40:
                 # Old v2 layout (generation at 40, CRC over 0..35): keep it
                 # displayable but never let it drive a storage verdict.
