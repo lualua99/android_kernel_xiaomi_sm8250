@@ -592,12 +592,12 @@ def main():
     # v1 (current) records: "sdam v1 seq=... t=...ms ... (slot A/B)".
     # The old "pmic sdam last beat=..." format is still accepted so dumps
     # from earlier builds remain readable.
-    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdiag|slive|sdown) (.*)")
+    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown) (.*)")
     if not hits:
         print("  missing: this dump predates 720c0d22f (SDAM black box)")
     else:
         for h in hits[-8:]:
-            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdiag|slive|sdown) (.*)", h)
+            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown) (.*)", h)
             rest = m.group(1)
             print("  " + rest)
             hang = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
@@ -633,6 +633,35 @@ def main():
                 verdicts.append(("SDAM diag record", "MEASURED",
                                  "hseq=%d exec=%d" %
                                  (hseq, int(sdiag.group(6)))))
+                continue
+            merged = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
+                               r"miss=([0-9a-fx]+) ncpu=(\d+) "
+                               r"inflight=(-?\d+) exec=(\d+) \(slot (\d)\)",
+                               rest)
+            if merged:
+                seq, t_ms, hseq = (int(merged.group(1)),
+                    int(merged.group(2)), int(merged.group(3)))
+                inflight = int(merged.group(6))
+                print("  -> sdam merged (slot %s): seq=%d t=%dms hseq=%d "
+                      "miss=%s ncpu=%d smc_inflight=%d exec=%d" %
+                      (merged.group(8), seq, t_ms, hseq, merged.group(4),
+                       int(merged.group(5)), inflight,
+                       int(merged.group(7))))
+                verdicts.append(("SMC in-flight",
+                                 "YES" if inflight > 0 else "NO",
+                                 "enter-exit=%d hseq=%d" % (inflight, hseq)))
+                verdicts.append(("SDAM merged record", "MEASURED",
+                                 "hseq=%d exec=%d t=%dms" %
+                                 (hseq, int(merged.group(7)), t_ms)))
+                continue
+            merged_none = re.search(r"^no valid record \(slots "
+                                    r"(0x[0-9a-f]+)/(0x[0-9a-f]+)\)", rest)
+            if merged_none:
+                print("  -> sdam merged: no valid record (slots %s/%s)" %
+                      (merged_none.group(1), merged_none.group(2)))
+                verdicts.append(("SDAM merged record", "MISSING",
+                                 "slots %s/%s" %
+                                 (merged_none.group(1), merged_none.group(2))))
                 continue
             sdown = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) state=(\d+)",
                               rest)
@@ -674,6 +703,14 @@ def main():
                 verdicts.append(("SDAM live record", "MEASURED",
                                  "t=%dms tick=%s hseq=%d" %
                                  (t_ms, slive.group(3), int(slive.group(6)))))
+                continue
+            slive2 = re.search(r"^t=(\d+)ms tick=([0-9a-fx]+)$", rest)
+            if slive2:
+                t_ms = int(slive2.group(1))
+                print("  -> sdam live (compact record): t=%dms tick=%s" %
+                      (t_ms, slive2.group(2)))
+                verdicts.append(("SDAM live record", "MEASURED",
+                                 "t=%dms tick=%s" % (t_ms, slive2.group(2))))
                 continue
             v1 = re.search(r"seq=(\d+) t=(\d+)ms.*\(slot ([AB])\)", rest)
             if v1:

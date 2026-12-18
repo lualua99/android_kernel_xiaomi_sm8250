@@ -156,10 +156,7 @@ void alioth_probe_paint_reset(void);
 void alioth_probe_paint_band(u32 color, unsigned int bytes);
 /* Defined beside the SDAM code: the hang thread mirrors its own progress
  * there, so the post-heartbeat window survives PS_HOLD too. */
-static void alioth_sdam_put_hang(u32 hang_seq, u32 miss_mask, u32 ncpu,
-				 u32 miss_total);
-static void alioth_sdam_put_diag(u32 hang_seq, u32 miss_mask, u32 ncpu,
-				 u32 miss_total);
+static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
@@ -2287,17 +2284,14 @@ static int alioth_hang_thread(void *unused)
 		 * heartbeat and of partition writes: if both of those stop at
 		 * ~31 s, this still shows whether the sampler kept ticking
 		 * and whether CPUs kept taking IPIs until PS_HOLD. */
-		/* Hang period is 100 ms.  Refresh slot C at 500 ms (was 1 s)
-		 * to narrow the blind window before PS_HOLD.  Slot D carries
-		 * the SMC in-flight + exec milestone on the same cadence: it
-		 * is written by this thread, which outlives the heartbeat by
+		/* Hang period is 100 ms.  Refresh the merged SDAM record at
+		 * 500 ms (was 1 s) to narrow the blind window before
+		 * PS_HOLD.  It carries the SMC in-flight and the exec
+		 * milestone as well as the sampler's own progress: it is
+		 * written by this thread, which outlives the heartbeat by
 		 * ~1.4 s, so the last record is as late as the sampler gets. */
-		if ((seq % 5) == 0) {
-			alioth_sdam_put_hang(seq, miss_mask,
-					     a->hdr.ncpu, a->hdr.miss_total);
-			alioth_sdam_put_diag(seq, miss_mask,
-					     a->hdr.ncpu, a->hdr.miss_total);
-		}
+		if ((seq % 5) == 0)
+			alioth_sdam_put_merged(seq, miss_mask, a->hdr.ncpu);
 
 		/*
 		 * Publish the round to the minidump partition.  The samples in
@@ -5526,26 +5520,31 @@ static void __init alioth_report_wdt(void)
  */
 #define ALIOTH_SDAM_V1_MAGIC	0xA5
 #define ALIOTH_SDAM_V1_VER	1
-/* 0x40 is read-only on this PMIC; the writable slots start at 0x50. */
-#define ALIOTH_SDAM_SLOT_A	0x50
-#define ALIOTH_SDAM_SLOT_B	0x60
-#define ALIOTH_SDAM_SLOT_C	0x70
-/* Slot D: ver=4, written by the hang thread (outlives the heartbeat),
- * carries the full-coverage SMC in-flight count, the exec milestone and
- * the per-CPU miss mask from the last ticks before PS_HOLD. */
-#define ALIOTH_SDAM_SLOT_D	0x80
-/* Slot E: ver=5, written by the storage-free liveness thread.  The hang
- * thread and heartbeat both submit block I/O every round, so a storage
- * stall silences them while the machine is still alive; this slot is
- * refreshed without ever touching UFS. */
-#define ALIOTH_SDAM_SLOT_E	0x90
-/* Slot F: ver=6, written from the kmsg_dump callback on the kernel shutdown
- * path (KMSG_DUMP_SHUTDOWN).  kernel_restart() reaches kmsg_dump() before
- * machine_restart() disables IRQs and stops the other CPUs, so this is the
- * only point on the restart path where the SDAM write can still sleep.
- * Records that the kernel (not the secure side) initiated the shutdown and
- * which state it was in. */
-#define ALIOTH_SDAM_SLOT_F	0xa0
+/*
+ * Slot layout.  The PMIC's SDAM is NOT ours alone.  In the vendor 4.19 tree
+ * the fuel gauge (drivers/power/supply/qcom/qg-sdam.c) owns 0x46-0x76,
+ * 0x80-0x84 and 0xbc, and the charger owns 0x54 and 0x58.  Writing over
+ * those offsets corrupts the gauge's IBAT, cycle count, learned capacity and
+ * its cookie magic (0x80) -- real damage to the phone's battery, not just to
+ * the probe.  It also destroyed our own records: the vendor recovery (TWRP)
+ * runs a 4.19 kernel with the gauge driver, and it rewrote 0x50/0x60 between
+ * test rounds, so a slot we had written came back holding the gauge's data.
+ *
+ * 0x85-0xbb is the only contiguous range nobody else touches, and it is 55
+ * bytes: room for three 16 B records plus a 7 B one.  That is why the UFS
+ * counter record (slots A/B) is gone -- UFS was excluded with the old
+ * layout (notes/ufs-diag-design.md §2.4) and there is no room to keep it.
+ *
+ * M1/M2: the merged continuous record, written alternately by the hang
+ * thread so a torn final write still leaves the previous sample readable.
+ * F:    the kernel shutdown record.
+ * LIVE: a 7 B compact record from the storage-free liveness thread.
+ */
+#define ALIOTH_SDAM_SLOT_M1	0x85
+#define ALIOTH_SDAM_SLOT_M2	0x95
+#define ALIOTH_SDAM_SLOT_F	0xa5
+#define ALIOTH_SDAM_SLOT_LIVE	0xb5
+#define ALIOTH_SDAM_LIVE_LEN	7
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
@@ -5560,22 +5559,16 @@ static unsigned int alioth_sdam_tries;
  * and enter=9 (this boot at 1 s) while slot A/B correctly held the
  * previous boot's seq=34. */
 static bool alioth_sdam_read_done;
-/* Slots and write state, learned on the first 1 Hz write. */
-static u8 alioth_sdam_slots[2] = { ALIOTH_SDAM_SLOT_A, ALIOTH_SDAM_SLOT_B };
-static bool alioth_sdam_slots_ok;
-static unsigned int alioth_sdam_next;
-static u16 alioth_sdam_seq;
-/* Slot C carries the hang sampler's own progress (ver=3), written from a
- * different thread than the heartbeat's 16 B UFS record. */
-static bool alioth_sdam_slot_c_ok;
-static u16 alioth_sdam_slot_c_seq;
-static unsigned int alioth_sdam_slot_c_tries;
-static bool alioth_sdam_slot_d_ok;
-static u16 alioth_sdam_slot_d_seq;
-static unsigned int alioth_sdam_slot_d_tries;
-static bool alioth_sdam_slot_e_ok;
-static u16 alioth_sdam_slot_e_seq;
-static unsigned int alioth_sdam_slot_e_tries;
+/* The merged continuous record alternates between M1 and M2, so a torn
+ * final write still leaves the previous sample readable. */
+static bool alioth_sdam_slot_m_ok;
+static u16 alioth_sdam_slot_m_seq;
+static unsigned int alioth_sdam_slot_m_tries;
+static bool alioth_sdam_slot_m_next;
+/* The 7 B live record from the storage-free liveness thread. */
+static bool alioth_sdam_slot_live_ok;
+static u16 alioth_sdam_slot_live_seq;
+static unsigned int alioth_sdam_slot_live_tries;
 static bool alioth_sdam_slot_f_ok;
 static u16 alioth_sdam_slot_f_seq;
 static unsigned int alioth_sdam_slot_f_tries;
@@ -5697,138 +5690,18 @@ void alioth_user_milestone(void) { atomic_inc(&alioth_user_milestone_n); }
  * resets the counter; outstanding is the cumulative issued-completed
  * difference, sampled without taking hba->outstanding_reqs' lock.  Each
  * field saturates independently so a burst cannot corrupt the others. */
-static void alioth_ufs_snapshot(u16 *issued, u16 *completed, u8 *out_high,
-				u8 *err_delta, u8 *err2_event)
-{
-	int i, c, eh, ab, hr, qr, out;
-
-	i = atomic_xchg(&alioth_ufs_n_issued, 0);
-	c = atomic_xchg(&alioth_ufs_n_completed, 0);
-	eh = atomic_xchg(&alioth_ufs_n_eh, 0);
-	ab = atomic_xchg(&alioth_ufs_n_abort, 0);
-	hr = atomic_xchg(&alioth_ufs_n_host_reset, 0);
-	qr = atomic_xchg(&alioth_ufs_n_qcom_reset, 0);
-	out = atomic_read(&alioth_ufs_n_outstanding);
-
-	*issued = i > 0xffff ? 0xffff : (u16)(i > 0 ? i : 0);
-	*completed = c > 0xffff ? 0xffff : (u16)(c > 0 ? c : 0);
-	*out_high = out > 0xff ? 0xff : (u8)(out > 0 ? out : 0);
-	/* low nibble = EH, high nibble = abort (saturate each) */
-	*err_delta = (u8)((eh > 0xf ? 0xf : (eh > 0 ? eh : 0)) |
-			  ((ab > 0xf ? 0xf : (ab > 0 ? ab : 0)) << 4));
-	/* low nibble = host_reset, high nibble = qcom_host_reset */
-	*err2_event = (u8)((hr > 0xf ? 0xf : (hr > 0 ? hr : 0)) |
-			   ((qr > 0xf ? 0xf : (qr > 0 ? qr : 0)) << 4));
-}
-
-static void alioth_sdam_put_v1(void)
-{
-	u8 buf[16];
-	u16 issued, completed;
-	u8 out_high, err_delta, err2_event;
-	unsigned int i, found = 0;
-
-	if (alioth_opt(ALIOTH_OPT_NO_SDAM))
-		return;
-	if (!alioth_sdam_read_done)
-		return;
-
-	alioth_sdam_seq++;
-	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = ALIOTH_SDAM_V1_VER;
-	put_unaligned_le16(alioth_sdam_seq, buf + 2);
-	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
-	alioth_ufs_snapshot(&issued, &completed, &out_high,
-			    &err_delta, &err2_event);
-	put_unaligned_le16(issued, buf + 8);
-	put_unaligned_le16(completed, buf + 10);
-	buf[12] = out_high;
-	buf[13] = err_delta;
-	buf[14] = err2_event;
-	buf[15] = alioth_sdam_crc8(buf, 15);
-
-	if (!alioth_sdam_slots_ok) {
-		/* The report already ran on the first beat, so overwriting
-		 * both slots here is safe.  Learn which offsets accept a
-		 * write; the first call leaves seq in both. */
-		for (i = 0; i < 2; i++) {
-			if (alioth_sdam_write_at(alioth_sdam_slots[i],
-						 buf, sizeof(buf)) >= 0)
-				found++;
-			else
-				alioth_sdam_slots[i] = 0;
-		}
-		if (!found)
-			return;
-		if (found == 1) {
-			/* Only one usable slot: mirror it so alternation
-			 * still works (just no redundancy). */
-			for (i = 0; i < 2; i++)
-				if (!alioth_sdam_slots[i])
-					alioth_sdam_slots[i] =
-						alioth_sdam_slots[1 - i];
-		}
-		alioth_sdam_slots_ok = true;
-		alioth_sdam_next = 1;	/* slot 0 was written above */
-	} else {
-		alioth_sdam_write_at(alioth_sdam_slots[alioth_sdam_next],
-				     buf, sizeof(buf));
-		alioth_sdam_next ^= 1;
-	}
-}
-
-/* Hang-thread breadcrumb: 16 B, ver=3.  [0]=0xA5 [1]=3 [2..3]=seq
- * [4..7]=t_ms [8..11]=hang tick seq [12]=miss_mask [13]=ncpu
- * [14]=miss_total [15]=crc8.  Written once a second from alioth-hang, so it
- * keeps advancing after the heartbeat/log writer/hang publisher stop. */
-static void alioth_sdam_put_hang(u32 hang_seq, u32 miss_mask, u32 ncpu,
-				 u32 miss_total)
-{
-	u8 buf[16];
-
-	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
-		return;
-	if (!alioth_sdam_read_done)
-		return;
-
-	alioth_sdam_slot_c_seq++;
-	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 3;
-	put_unaligned_le16(alioth_sdam_slot_c_seq, buf + 2);
-	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
-	put_unaligned_le32(hang_seq, buf + 8);
-	buf[12] = (u8)miss_mask;
-	buf[13] = (u8)ncpu;
-	buf[14] = miss_total > 0xff ? 0xff : (u8)miss_total;
-	buf[15] = alioth_sdam_crc8(buf, 15);
-
-	if (!alioth_sdam_slot_c_ok) {
-		if (alioth_sdam_slot_c_tries++ >= 20)
-			return;
-		if (alioth_sdam_write_at(ALIOTH_SDAM_SLOT_C, buf,
-					 sizeof(buf)) < 0) {
-			if (alioth_sdam_slot_c_tries == 20)
-				pr_info("alioth: sdam hang slot %#x unavailable\n",
-					ALIOTH_SDAM_SLOT_C);
-			return;
-		}
-		alioth_sdam_slot_c_ok = true;
-		return;
-	}
-	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_C, buf, sizeof(buf));
-}
-
-/* Slot D: ver=4, 16 B, written by the hang thread (which outlives the
- * heartbeat by ~1.4 s).  Carries the signal no other channel can give:
- * full-coverage SMC in-flight (enter - exit), plus the exec milestone and
- * the last miss mask.  Slot 0x80 is probed with the same bounded retry as
- * slot C; if the PMIC rejects it we lose only this record, not the machine.
+/* Merged continuous record: ver=8, 16 B, written by the hang thread every
+ * 500 ms.  It replaces the old slot C (hang progress) and slot D (SMC
+ * in-flight + exec milestone): the gauge-free part of the SDAM only holds
+ * three 16 B records, so the fields share one.
  *
- * [0]=0xA5 [1]=4 [2..3]=seq [4..7]=t_ms [8]=hang_seq low
- * [9]=smc_inflight (s8, saturated) [10]=smc_enter low
- * [11]=exec_milestone [12]=miss_mask [13]=ncpu [14]=miss_total [15]=crc8. */
-static void alioth_sdam_put_diag(u32 hang_seq, u32 miss_mask, u32 ncpu,
-				 u32 miss_total)
+ * [0]=0xA5 [1]=8 [2..3]=seq LE [4..7]=t_ms LE [8..9]=hang tick seq (low)
+ * [10]=miss_mask [11]=ncpu [12]=smc_inflight (s8, saturated)
+ * [13]=exec milestone (low byte) [14]=0 [15]=crc8 over 0..14.
+ *
+ * It alternates between M1 and M2, so a torn final write still leaves the
+ * previous sample readable. */
+static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
 {
 	u8 buf[16];
 	int enter, exit, inflight;
@@ -5838,7 +5711,7 @@ static void alioth_sdam_put_diag(u32 hang_seq, u32 miss_mask, u32 ncpu,
 	if (!alioth_sdam_read_done)
 		return;
 
-	alioth_sdam_slot_d_seq++;
+	alioth_sdam_slot_m_seq++;
 	enter = atomic_read(&alioth_smc_n_enter);
 	exit = atomic_read(&alioth_smc_n_exit);
 	/* Signed subtraction is correct across the counter wrap: only the
@@ -5850,97 +5723,84 @@ static void alioth_sdam_put_diag(u32 hang_seq, u32 miss_mask, u32 ncpu,
 		inflight = -128;
 
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 4;
-	put_unaligned_le16(alioth_sdam_slot_d_seq, buf + 2);
+	buf[1] = 8;
+	put_unaligned_le16(alioth_sdam_slot_m_seq, buf + 2);
 	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
-	buf[8] = (u8)hang_seq;
-	buf[9] = (u8)inflight;
-	buf[10] = (u8)enter;
-	buf[11] = (u8)min_t(u32, atomic_read(&alioth_user_milestone_n), 0xff);
-	buf[12] = (u8)miss_mask;
-	buf[13] = (u8)ncpu;
-	buf[14] = miss_total > 0xff ? 0xff : (u8)miss_total;
+	put_unaligned_le16((u16)hang_seq, buf + 8);
+	buf[10] = (u8)miss_mask;
+	buf[11] = (u8)ncpu;
+	buf[12] = (u8)inflight;
+	buf[13] = (u8)min_t(u32, atomic_read(&alioth_user_milestone_n), 0xff);
+	buf[14] = 0;
 	buf[15] = alioth_sdam_crc8(buf, 15);
 
-	if (!alioth_sdam_slot_d_ok) {
-		if (alioth_sdam_slot_d_tries++ >= 20)
+	if (!alioth_sdam_slot_m_ok) {
+		if (alioth_sdam_slot_m_tries++ >= 20)
 			return;
-		if (alioth_sdam_write_at(ALIOTH_SDAM_SLOT_D, buf,
+		if (alioth_sdam_write_at(ALIOTH_SDAM_SLOT_M1, buf,
 					 sizeof(buf)) < 0) {
-			if (alioth_sdam_slot_d_tries == 20)
-				pr_info("alioth: sdam diag slot %#x unavailable\n",
-					ALIOTH_SDAM_SLOT_D);
+			if (alioth_sdam_slot_m_tries == 20)
+				pr_info("alioth: sdam merged slot %#x unavailable\n",
+					ALIOTH_SDAM_SLOT_M1);
 			return;
 		}
-		alioth_sdam_slot_d_ok = true;
+		alioth_sdam_slot_m_ok = true;
+		alioth_sdam_slot_m_next = true;
 		return;
 	}
-	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_D, buf, sizeof(buf));
+	alioth_sdam_write_at(alioth_sdam_slot_m_next ? ALIOTH_SDAM_SLOT_M2 :
+			     ALIOTH_SDAM_SLOT_M1, buf, sizeof(buf));
+	alioth_sdam_slot_m_next = !alioth_sdam_slot_m_next;
 }
 
-/* Slot E: ver=5, 16 B, written by the storage-free liveness thread.
- * [0]=0xA5 [1]=5 [2..3]=seq [4..7]=t_ms [8]=tick_mask (CPUs that ticked
- * since the previous round) [9]=smc_inflight [10]=exec_milestone
- * [11]=hang hdr seq low [12]=hang miss_mask [13]=ncpu [14]=0 [15]=crc8.
- * Nothing here touches the block layer, so the record keeps advancing
- * after the hang thread blocks in alioth_hang_publish(). */
-static void alioth_sdam_put_live(u32 tick_mask, u32 ncpu)
+/* Compact live record: ver=9, 7 B, written by the storage-free liveness
+ * thread.  It is the fallback that says whether the machine was still
+ * running when the hang thread stopped: the hang thread submits block I/O
+ * every round, this thread never touches the block layer.  Seven bytes is
+ * all the gauge-free space left, so the timestamp is kept as 24 bits and
+ * there is no sequence number of its own.
+ *
+ * [0]=0xA5 [1]=9 [2..4]=t_ms (24 bit LE) [5]=tick_mask [6]=crc8 over 0..5. */
+static void alioth_sdam_put_live(u32 tick_mask)
 {
-	u8 buf[16];
-	struct alioth_hang_area *a = alioth_hang_area();
-	int enter, exit, inflight;
+	u8 buf[ALIOTH_SDAM_LIVE_LEN];
+	u32 t_ms = (u32)jiffies_to_msecs(jiffies);
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
 		return;
 	if (!alioth_sdam_read_done)
 		return;
 
-	alioth_sdam_slot_e_seq++;
-	enter = atomic_read(&alioth_smc_n_enter);
-	exit = atomic_read(&alioth_smc_n_exit);
-	inflight = (s16)(enter - exit);
-	if (inflight > 127)
-		inflight = 127;
-	if (inflight < -128)
-		inflight = -128;
-
+	alioth_sdam_slot_live_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 5;
-	put_unaligned_le16(alioth_sdam_slot_e_seq, buf + 2);
-	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
-	buf[8] = (u8)tick_mask;
-	buf[9] = (u8)inflight;
-	buf[10] = (u8)min_t(u32, atomic_read(&alioth_user_milestone_n), 0xff);
-	/* Only read the hang header when the sampler actually claimed it:
-	 * with HANG_SAMPLE off the page holds whatever the previous boot
-	 * left, and its values would be meaningless here. */
-	buf[11] = (a && alioth_mark_on) ? (u8)READ_ONCE(a->hdr.seq) : 0;
-	buf[12] = (a && alioth_mark_on) ? (u8)READ_ONCE(a->hdr.miss_mask) : 0;
-	buf[13] = (u8)ncpu;
-	buf[14] = 0;
-	buf[15] = alioth_sdam_crc8(buf, 15);
+	buf[1] = 9;
+	buf[2] = (u8)t_ms;
+	buf[3] = (u8)(t_ms >> 8);
+	buf[4] = (u8)(t_ms >> 16);
+	buf[5] = (u8)tick_mask;
+	buf[6] = alioth_sdam_crc8(buf, 6);
 
-	if (!alioth_sdam_slot_e_ok) {
-		if (alioth_sdam_slot_e_tries++ >= 20)
+	if (!alioth_sdam_slot_live_ok) {
+		if (alioth_sdam_slot_live_tries++ >= 20)
 			return;
-		if (alioth_sdam_write_at(ALIOTH_SDAM_SLOT_E, buf,
+		if (alioth_sdam_write_at(ALIOTH_SDAM_SLOT_LIVE, buf,
 					 sizeof(buf)) < 0) {
-			if (alioth_sdam_slot_e_tries == 20)
+			if (alioth_sdam_slot_live_tries == 20)
 				pr_info("alioth: sdam live slot %#x unavailable\n",
-					ALIOTH_SDAM_SLOT_E);
+					ALIOTH_SDAM_SLOT_LIVE);
 			return;
 		}
-		alioth_sdam_slot_e_ok = true;
+		alioth_sdam_slot_live_ok = true;
 		return;
 	}
-	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_E, buf, sizeof(buf));
+	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_LIVE, buf, sizeof(buf));
 }
 
-/* Slot F: ver=6, 16 B.  Written from the kmsg_dump callback on the kernel
+/* Slot F: ver=10, 16 B.  Written from the kmsg_dump callback on the kernel
  * shutdown path, which kernel_restart() reaches before machine_restart()
  * disables IRQs and stops the other CPUs.  A record here means the kernel
  * itself initiated the shutdown; its absence points at the secure side.
- * [0]=0xA5 [1]=6 [2..3]=seq [4..7]=t_ms [8]=kmsg_dump reason
+ * [0]=0xA5 [1]=10 [2..3]=seq [4..7]=t_ms [8]=kmsg_dump reason
  * [9]=system_state [10..14]=0 [15]=crc8. */
 static void alioth_sdam_put_shutdown(u8 reason, u8 state)
 {
@@ -5955,7 +5815,7 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
 
 	alioth_sdam_slot_f_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 6;
+	buf[1] = 10;
 	put_unaligned_le16(alioth_sdam_slot_f_seq, buf + 2);
 	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
 	buf[8] = reason;
@@ -6006,7 +5866,7 @@ static int alioth_sdam_thread(void *unused)
 				tick_mask |= 1u << cpu;
 			last[cpu] = now;
 		}
-		alioth_sdam_put_live(tick_mask, num_online_cpus());
+		alioth_sdam_put_live(tick_mask);
 	}
 
 	return 0;
@@ -6021,67 +5881,17 @@ static void alioth_sdam_report(void)
 	int best_slot = -1;
 	unsigned int i;
 
-	/* The hang thread's own record, if the previous boot got far enough.
-	 * Print it even when no v1 record survived, so a late stop is still
-	 * distinguishable from "nothing was written at all". */
-	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_C, buf, sizeof(buf)) >= 0 &&
-	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 3 &&
-	    alioth_sdam_crc8(buf, 15) == buf[15])
-		pr_info("alioth: sdam hang seq=%u t=%ums hseq=%u miss=%#x ncpu=%u miss_total=%u\n",
-			get_unaligned_le16(buf + 2),
-			get_unaligned_le32(buf + 4),
-			get_unaligned_le32(buf + 8),
-			buf[12], buf[13], buf[14]);
-
-	/* Slot D (ver=4): full-coverage SMC in-flight from the previous boot.
-	 * smc_enter/exit are the low 8 bits of the counters; the signed
-	 * inflight is the verdict (a positive residue = SMC stuck in EL3). */
-	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_D, buf, sizeof(buf)) >= 0 &&
-	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 4 &&
-	    alioth_sdam_crc8(buf, 15) == buf[15])
-		pr_info("alioth: sdiag seq=%u t=%ums hseq=%u inflight=%d "
-			"enter=%u exec=%u miss=%#x ncpu=%u miss_total=%u\n",
-			get_unaligned_le16(buf + 2),
-			get_unaligned_le32(buf + 4), buf[8], (s8)buf[9],
-			buf[10], buf[11], buf[12], buf[13], buf[14]);
-
-	/* Slot E (ver=5): the storage-free liveness thread's last record.
-	 * tick_mask says which CPUs still ticked; hseq is the hang thread's
-	 * last published seq, so the gap between this record and the hang
-	 * record is the blind window we could not see before. */
-	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_E, buf, sizeof(buf)) >= 0 &&
-	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 5 &&
-	    alioth_sdam_crc8(buf, 15) == buf[15])
-		pr_info("alioth: slive seq=%u t=%ums tick=%#x inflight=%d "
-			"exec=%u hseq=%u hmiss=%#x ncpu=%u\n",
-			get_unaligned_le16(buf + 2),
-			get_unaligned_le32(buf + 4), buf[8], (s8)buf[9],
-			buf[10], buf[11], buf[12], buf[13]);
-
-	/* Slot F (ver=6): the kernel shutdown record.  Present means the
-	 * kernel itself called kernel_restart()/kernel_power_off()/
-	 * kernel_halt(); absent means it did not, and the PS_HOLD that ended
-	 * the boot came from somewhere else.  Say so explicitly: an absent
-	 * record is the evidence, so it must not be silent. */
-	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf)) >= 0) {
-		if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 6 &&
-		    alioth_sdam_crc8(buf, 15) == buf[15])
-			pr_info("alioth: sdown seq=%u t=%ums reason=%u state=%u\n",
-				get_unaligned_le16(buf + 2),
-				get_unaligned_le32(buf + 4), buf[8], buf[9]);
-		else
-			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
-				buf[0], buf[1], buf[15]);
-	}
-
+	/* M1/M2 (ver=8): the merged continuous record.  Take the newer of
+	 * the two, so a torn final write still leaves the previous sample
+	 * readable.  smc_inflight is the verdict (a positive residue means
+	 * an SMC call is stuck in EL3). */
 	for (i = 0; i < 2; i++) {
-		if (alioth_sdam_read_at(alioth_sdam_slots[i], buf,
-					sizeof(buf)) < 0)
+		u32 off = i ? ALIOTH_SDAM_SLOT_M2 : ALIOTH_SDAM_SLOT_M1;
+
+		if (alioth_sdam_read_at(off, buf, sizeof(buf)) < 0)
 			continue;
-		if (buf[0] != ALIOTH_SDAM_V1_MAGIC ||
-		    buf[1] != ALIOTH_SDAM_V1_VER)
-			continue;
-		if (alioth_sdam_crc8(buf, 15) != buf[15])
+		if (buf[0] != ALIOTH_SDAM_V1_MAGIC || buf[1] != 8 ||
+		    alioth_sdam_crc8(buf, 15) != buf[15])
 			continue;
 		seq = get_unaligned_le16(buf + 2);
 		/* Signed 16-bit delta: correct across the u16 wrap. */
@@ -6092,18 +5902,41 @@ static void alioth_sdam_report(void)
 		}
 	}
 	if (best_slot < 0) {
-		pr_info("alioth: sdam v1 no valid record (slots %#x/%#x)\n",
-			alioth_sdam_slots[0], alioth_sdam_slots[1]);
-		return;
+		pr_info("alioth: sdam merged no valid record (slots %#x/%#x)\n",
+			ALIOTH_SDAM_SLOT_M1, ALIOTH_SDAM_SLOT_M2);
+	} else {
+		pr_info("alioth: sdam merged seq=%u t=%ums hseq=%u miss=%#x "
+			"ncpu=%u inflight=%d exec=%u (slot %c)\n",
+			best_seq, get_unaligned_le32(best + 4),
+			get_unaligned_le16(best + 8),
+			best[10], best[11], (s8)best[12], best[13],
+			best_slot == 0 ? '1' : '2');
 	}
-	pr_info("alioth: sdam v1 seq=%u t=%ums issued=%u compl=%u "
-		"out_high=%u eh=%u abort=%u hr=%u qhr=%u (slot %c)\n",
-		best_seq, get_unaligned_le32(best + 4),
-		get_unaligned_le16(best + 8),
-		get_unaligned_le16(best + 10),
-		best[12], best[13] & 0xf, best[13] >> 4,
-		best[14] & 0xf, best[14] >> 4,
-		best_slot == 0 ? 'A' : 'B');
+
+	/* LIVE (ver=9): the storage-free liveness thread's last record.
+	 * tick_mask says which CPUs still ticked. */
+	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_LIVE, buf, ALIOTH_SDAM_LIVE_LEN) >= 0 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 9 &&
+	    alioth_sdam_crc8(buf, 6) == buf[6])
+		pr_info("alioth: slive t=%ums tick=%#x\n",
+			(u32)buf[2] | ((u32)buf[3] << 8) | ((u32)buf[4] << 16),
+			buf[5]);
+
+	/* Slot F (ver=10): the kernel shutdown record.  Present means the
+	 * kernel itself called kernel_restart()/kernel_power_off()/
+	 * kernel_halt(); absent means it did not, and the PS_HOLD that ended
+	 * the boot came from somewhere else.  Say so explicitly: an absent
+	 * record is the evidence, so it must not be silent. */
+	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf)) >= 0) {
+		if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 10 &&
+		    alioth_sdam_crc8(buf, 15) == buf[15])
+			pr_info("alioth: sdown seq=%u t=%ums reason=%u state=%u\n",
+				get_unaligned_le16(buf + 2),
+				get_unaligned_le32(buf + 4), buf[8], buf[9]);
+		else
+			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
+				buf[0], buf[1], buf[15]);
+	}
 }
 
 /*
@@ -6321,11 +6154,6 @@ static int alioth_hb_thread(void *unused)
 		alioth_ladder(ALIOTH_LADDER_HB_TAIL, n);
 		alioth_tz_log_capture();
 		alioth_ladder(ALIOTH_LADDER_HB_TZ, n);
-		/* 1 Hz, not the 4 Hz printk rate: the channel only has to
-		 * show a trend, and fewer SPMI writes mean fewer torn
-		 * records.  n starts at 1, so this is beats 4, 8, 12... */
-		if (alioth_sdam_reported && (n % 4) == 0)
-			alioth_sdam_put_v1();
 		alioth_ladder(ALIOTH_LADDER_HB_OUT, n);
 	}
 

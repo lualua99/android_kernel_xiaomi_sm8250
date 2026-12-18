@@ -601,6 +601,41 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("no valid record", out)
         self.assertTrue(re.search(r"kernel shutdown path\s+NO", out))
 
+    def test_sdam_merged_record_parsed(self):
+        # New layout: the merged continuous record in the gauge-free SDAM
+        # range, alternating between slot 1 (0x85) and slot 2 (0x95).
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.908410] alioth: sdam merged seq=57 t=4294698052ms "
+                b"hseq=295 miss=0x1 ncpu=8 inflight=0 exec=244 (slot 1)\n" +
+                base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("sdam merged (slot 1)", out)
+        self.assertIn("smc_inflight=0", out)
+        self.assertIn("hseq=295", out)
+        self.assertTrue(re.search(r"SMC in-flight\s+NO", out))
+
+    def test_sdam_merged_missing_is_reported(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.908410] alioth: sdam merged no valid record "
+                b"(slots 0x85/0x95)\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("no valid record (slots 0x85/0x95)", out)
+        self.assertTrue(re.search(r"SDAM merged record\s+MISSING", out))
+
+    def test_sdam_live_compact_record_parsed(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.908539] alioth: slive t=4294668408ms tick=0xff\n" +
+                base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("compact record", out)
+        self.assertIn("tick=0xff", out)
+
     def test_pon_bank_latches_parsed(self):
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00001.200000] alioth: pon bank subtype=0x04 pbl=0x12 "
