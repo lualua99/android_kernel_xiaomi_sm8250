@@ -169,6 +169,19 @@ extern int alioth_pon_rt_sts(void);
  * would kill the most reliable thread we have). */
 static u32 alioth_live_tick_mask;
 static u32 alioth_live_rt_sts;
+/* Set once the PMIC's RT_STS has been read successfully at least once. */
+static bool alioth_live_rt_sts_ok;
+
+/* The published RT_STS: the OR of every successful sample, or the 0xff
+ * read-failure sentinel while the sampler has not managed a single read
+ * (so "the sampler was blind" stays distinguishable from "nothing
+ * happened"). */
+static u32 alioth_live_rt_sts_value(void)
+{
+	if (!READ_ONCE(alioth_live_rt_sts_ok))
+		return 0xff;
+	return READ_ONCE(alioth_live_rt_sts);
+}
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -5532,29 +5545,46 @@ static void __init alioth_report_wdt(void)
 #define ALIOTH_SDAM_V1_MAGIC	0xA5
 #define ALIOTH_SDAM_V1_VER	1
 /*
- * Slot layout.  The PMIC's SDAM is NOT ours alone.  In the vendor 4.19 tree
- * the fuel gauge (drivers/power/supply/qcom/qg-sdam.c) owns 0x46-0x76,
- * 0x80-0x84 and 0xbc, and the charger owns 0x54 and 0x58.  Writing over
- * those offsets corrupts the gauge's IBAT, cycle count, learned capacity and
- * its cookie magic (0x80) -- real damage to the phone's battery, not just to
- * the probe.  It also destroyed our own records: the vendor recovery (TWRP)
- * runs a 4.19 kernel with the gauge driver, and it rewrote 0x50/0x60 between
- * test rounds, so a slot we had written came back holding the gauge's data.
+ * Slot layout.  The PMIC's SDAM is NOT ours alone, and the owner map has
+ * to be read off the 4.19 tree that actually runs on this phone:
  *
- * 0x85-0xbb is the only contiguous range nobody else touches, and it is 55
- * bytes: room for three 16 B records plus a 7 B one.  That is why the UFS
- * counter record (slots A/B) is gone -- UFS was excluded with the old
- * layout (notes/ufs-diag-design.md §2.4) and there is no room to keep it.
+ *   0x42       tri-led PBS_ARG (drivers/leds/leds-qti-tri-led.c:135),
+ *              written by the vendor LED driver on every state change.
+ *   0x81-0x94  the fuel gauge's parameter block (fg-gen4:
+ *              SDAM_CYCLE_COUNT_OFFSET 0x81 + SDAM_FG_PARAM_LENGTH 20),
+ *              which fg_gen4_clear_sdam() ZEROES whenever the cookie is
+ *              not set.  0x91-0x92 is the learned capacity.
+ *   0x95-0x98  the fuel gauge's 4-byte cookie (SDAM_COOKIE_OFFSET_4BYTE
+ *              0x95 = 0x12345678), written by fg_gen4_store_learned_capacity().
+ *
+ * The fuel gauge is the one that bit us: the slots used to be at 0x85/0x95
+ * and the map above was worked out from qpnp-qg.c (the QG, which owns
+ * 0x46-0x76) instead of from qpnp-fg-gen4.c (the gauge that actually runs
+ * here -- the DT gives pm8150b_fg the nvmem "fg_sdam" = &pm8150_sdam_2,
+ * the very node we write).  Measured damage: the next 4.19 boot found an
+ * invalid cookie, cleared 0x81-0x94 (our M1 slot) and rewrote the cookie
+ * (our M2 slot), so the record we had just written came back holding the
+ * gauge's data -- 0x85 read back as all zeros, 0x95 as 78 56 34 12.  We
+ * also damaged the phone's own gauge data (cycle count, learned capacity).
+ *
+ * The QG (0x46-0x76, 0x80-0x84, 0xbc) and the charger (0x54, 0x58) do NOT
+ * touch this node: there is no "qcom,qg" device node on alioth at all, and
+ * pm8150b_charger has no sdam child for smb5_parse_sdam() to find.
+ *
+ * So 0x45-0x7f is ours: 59 bytes, room for three 16 B records plus a 7 B
+ * one, and clear of every owner above.  That is why the UFS counter record
+ * (slots A/B) is gone -- UFS was excluded with the old layout
+ * (notes/ufs-diag-design.md §2.4) and there is no room to keep it.
  *
  * M1/M2: the merged continuous record, written alternately by the hang
  * thread so a torn final write still leaves the previous sample readable.
  * F:    the kernel shutdown record.
  * LIVE: a 7 B compact record from the storage-free liveness thread.
  */
-#define ALIOTH_SDAM_SLOT_M1	0x85
-#define ALIOTH_SDAM_SLOT_M2	0x95
-#define ALIOTH_SDAM_SLOT_F	0xa5
-#define ALIOTH_SDAM_SLOT_LIVE	0xb5
+#define ALIOTH_SDAM_SLOT_M1	0x45
+#define ALIOTH_SDAM_SLOT_M2	0x55
+#define ALIOTH_SDAM_SLOT_F	0x65
+#define ALIOTH_SDAM_SLOT_LIVE	0x75
 #define ALIOTH_SDAM_LIVE_LEN	7
 
 static struct nvmem_device *alioth_sdam;
@@ -5697,6 +5727,27 @@ void alioth_smc_exit(void)  { atomic_inc(&alioth_smc_n_exit); }
 static atomic_t alioth_user_milestone_n = ATOMIC_INIT(0);
 void alioth_user_milestone(void) { atomic_inc(&alioth_user_milestone_n); }
 
+/*
+ * Boot-relative milliseconds.
+ *
+ * jiffies in this tree is seeded from the raw architected timer, and a warm
+ * boot (fastboot boot does not reset that counter) therefore starts it far
+ * in the future: measured jiffies_to_msecs(jiffies) = 4294678440 at 11.2 s
+ * into the boot, i.e. ~49.7 days of ticks.  The deltas are right, the
+ * absolute value is not, so every timestamp we store is relative to a
+ * baseline taken in this boot (alioth_bootlog_init()).
+ */
+static u32 alioth_boot_ms_base;
+
+static u32 alioth_boot_ms(void)
+{
+	u32 now = jiffies_to_msecs(jiffies);
+
+	if (!alioth_boot_ms_base)
+		alioth_boot_ms_base = now;
+	return now - alioth_boot_ms_base;
+}
+
 /* Called once per SDAM write (1 Hz).  xchg hands us the window delta and
  * resets the counter; outstanding is the cumulative issued-completed
  * difference, sampled without taking hba->outstanding_reqs' lock.  Each
@@ -5736,13 +5787,13 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
 	buf[1] = 10;
 	put_unaligned_le16(alioth_sdam_slot_m_seq, buf + 2);
-	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
+	put_unaligned_le32(alioth_boot_ms(), buf + 4);
 	put_unaligned_le16((u16)hang_seq, buf + 8);
 	buf[10] = (u8)miss_mask;
 	buf[11] = (u8)READ_ONCE(alioth_live_tick_mask);
 	buf[12] = (u8)inflight;
 	buf[13] = (u8)min_t(u32, atomic_read(&alioth_user_milestone_n), 0xff);
-	buf[14] = (u8)READ_ONCE(alioth_live_rt_sts);
+	buf[14] = (u8)alioth_live_rt_sts_value();
 	buf[15] = alioth_sdam_crc8(buf, 15);
 
 	if (!alioth_sdam_slot_m_ok) {
@@ -5784,15 +5835,28 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
 static void alioth_sdam_put_live(u32 tick_mask)
 {
 	u8 buf[ALIOTH_SDAM_LIVE_LEN];
-	u32 t_ms = (u32)jiffies_to_msecs(jiffies);
+	u32 t_ms = alioth_boot_ms();
 	int rt_sts = alioth_pon_rt_sts();
+	u32 sample = rt_sts < 0 ? 0xff : (u32)rt_sts;
 
 	/* Publish the tick mask and the PMIC sample for the merged record;
 	 * the hang thread is the one that writes it, and it must not do
 	 * SPMI reads of its own (a stuck read would kill the most reliable
-	 * thread we have). */
+	 * thread we have).
+	 *
+	 * The published value is the OR of every successful sample, not the
+	 * last one.  RT_STS is a level status, but the window in which the
+	 * PMIC asks for a KPDPWR reset is short, and one failed read must
+	 * not wipe evidence we already have.  0xff (the read-failure
+	 * sentinel) is published only while nothing has been read at all,
+	 * so "the sampler was blind" stays distinguishable from "nothing
+	 * happened". */
 	WRITE_ONCE(alioth_live_tick_mask, tick_mask);
-	WRITE_ONCE(alioth_live_rt_sts, rt_sts < 0 ? 0xff : (u32)rt_sts);
+	if (sample != 0xff) {
+		WRITE_ONCE(alioth_live_rt_sts_ok, true);
+		WRITE_ONCE(alioth_live_rt_sts,
+			   READ_ONCE(alioth_live_rt_sts) | sample);
+	}
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
 		return;
@@ -5805,7 +5869,7 @@ static void alioth_sdam_put_live(u32 tick_mask)
 	buf[2] = (u8)t_ms;
 	buf[3] = (u8)(t_ms >> 8);
 	buf[4] = (u8)(t_ms >> 16);
-	buf[5] = rt_sts < 0 ? 0xff : (u8)rt_sts;
+	buf[5] = (u8)alioth_live_rt_sts_value();
 	buf[6] = alioth_sdam_crc8(buf, 6);
 
 	/* Tell the log what the sampler sees, so a thread that stops
@@ -5852,7 +5916,7 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
 	buf[1] = 10;
 	put_unaligned_le16(alioth_sdam_slot_f_seq, buf + 2);
-	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
+	put_unaligned_le32(alioth_boot_ms(), buf + 4);
 	buf[8] = reason;
 	buf[9] = state;
 	buf[10] = 0;
@@ -6274,6 +6338,8 @@ static int __init alioth_bootlog_init(void)
 	init_completion(&alioth_write_done);
 
 	alioth_counter_base = read_sysreg(cntvct_el0);
+	/* Baseline for the SDAM timestamps (see alioth_boot_ms()). */
+	alioth_boot_ms_base = jiffies_to_msecs(jiffies);
 
 	register_console(&alioth_tail_console);
 	kmsg_dump_register(&alioth_dumper);

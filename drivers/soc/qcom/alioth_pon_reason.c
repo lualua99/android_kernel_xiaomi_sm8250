@@ -248,15 +248,22 @@ static void alioth_pon_cache_reset_pmic(struct device *dev, struct regmap *regma
  */
 static bool alioth_pon_is_primary_pmic(struct device *dev)
 {
-	u32 reg[2] = { 0xffffffff, 0 };
-	int n;
+	u32 usid = 0xffffffff;
 
 	if (!dev->parent || !dev->parent->of_node)
 		return false;
-	n = of_property_read_u32_array(dev->parent->of_node, "reg", reg, 2);
-	if (n < 1)
+	/*
+	 * of_property_read_u32_array() in this tree returns 0 on success (see
+	 * include/linux/of.h:1275), NOT the number of elements it read like
+	 * upstream does.  So "n < 1" was true on every successful read and
+	 * this function always said "no": the RT_STS sampler never cached
+	 * anything and every sample came back as the 0xff read-failure
+	 * sentinel.  Read the single value instead, where 0 means success.
+	 */
+	if (of_property_read_u32(dev->parent->of_node, "reg", &usid))
 		return false;
-	return reg[0] == 0;
+	/* The first cell of the PMIC node's reg is its SPMI usid. */
+	return usid == 0;
 }
 
 /*
@@ -418,10 +425,18 @@ static int alioth_pon_reason_probe(struct platform_device *pdev)
 		subtype = 0;
 	}
 
-	if (subtype)
-		alioth_pon_print(dev, regmap, base,
-				 ALIOTH_PON_OFFSET(subtype, 0x0c, 0xc5), subtype);
-	else {
+	/*
+	 * poff_off must be the offset the print used.  It used to be set
+	 * only in the unknown-subtype branch, so with a known subtype (0x04
+	 * on all four PMICs here) the PS_HOLD check below read the wrong
+	 * register and never saw the latch: measured, the primary PMIC
+	 * latched POFF_REASON1 = 0x2 (PS_HOLD) at 0xc5, but the check read
+	 * base + 0.
+	 */
+	if (subtype) {
+		poff_off = ALIOTH_PON_OFFSET(subtype, 0x0c, 0xc5);
+		alioth_pon_print(dev, regmap, base, poff_off, subtype);
+	} else {
 		/* Unknown layout: read both, do not pick one silently. */
 		alioth_pon_print(dev, regmap, base, 0x0c, 0);
 		alioth_pon_print(dev, regmap, base, 0xc5, 0);
