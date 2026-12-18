@@ -18,7 +18,9 @@
  * the dog state without risking a bite.
  *
  * Ported subset: probe / DT parse / enable / pet_timer + kthread /
- * IPI ping of online CPUs / bark handler / SCM secure-wdog disable.
+ * IPI ping of online CPUs / bark handler.  (The vendor's SCM
+ * secure-wdog disable is deliberately NOT called: stock 4.19 never
+ * calls it at probe and calling it here returns -EINVAL.)
  * Dropped (debug-only, depends on headers absent in 6.1): IRQ stats,
  * minidump region registration, initial-logbuf copy.
  */
@@ -44,7 +46,6 @@
 #include <linux/sched/clock.h>
 #include <linux/cpumask.h>
 #include <uapi/linux/sched/types.h>
-#include <soc/qcom/scm.h>
 #include <linux/alioth_probe.h>
 
 #define MODULE_NAME "alioth_watchdog"
@@ -57,8 +58,6 @@
 #define WDT0_BITE_TIME	0x14
 #define EN		0
 #define UNMASKED_INT_EN 1
-
-#define SCM_SVC_SEC_WDOG_DIS	0x7
 
 /* WDT_HZ from the vendor driver; only used to convert bark ms -> ticks. */
 #define ALIOTH_WDT_HZ	32765UL
@@ -161,18 +160,6 @@ static int alioth_wdog_panic(struct notifier_block *this,
 	return NOTIFY_DONE;
 }
 
-static int alioth_wdog_disable_secure(void)
-{
-	struct scm_desc desc = { 0 };
-
-	/* Vendor watchdog_v2.c:294-297: SCM_SVC_BOOT/0x7 disables the
-	 * secure watchdog.  Best effort: failure only logged. */
-	desc.args[0] = 1;
-	desc.arginfo = SCM_ARGS(1);
-	return scm_call2(SCM_SIP_FNID(SCM_SVC_BOOT, SCM_SVC_SEC_WDOG_DIS),
-			 &desc);
-}
-
 static irqreturn_t alioth_wdog_bark(int irq, void *dev_id)
 {
 	struct alioth_wdog_data *w = dev_id;
@@ -248,11 +235,11 @@ static int alioth_wdog_probe(struct platform_device *pdev)
 	if (!alioth_wdog_enabled())
 		return 0;
 
-	/* SCM: disable the secure watchdog (vendor does this only from the
-	 * sysfs disable path; we do it up front because that is the one
-	 * cross-world action the vendor tree can perform on this path). */
-	ret = alioth_wdog_disable_secure();
-	pr_info("alioth_wdog: SCM SEC_WDOG_DIS ret=%d\n", ret);
+	/* NOTE: the vendor driver only calls SCM_SVC_SEC_WDOG_DIS(0x7) from
+	 * its sysfs "disable" path, never at probe -- and stock 4.19 boot
+	 * logged no such call.  Calling it here returns -EINVAL and would
+	 * only mislead the log, so the helper is intentionally not invoked.
+	 * Keep it (unused) as documentation of the vendor path. */
 
 	/* Set bark/bite and arm the dog. */
 	timeout = div_u64((u64)w->bark_time * ALIOTH_WDT_HZ, 1000);
