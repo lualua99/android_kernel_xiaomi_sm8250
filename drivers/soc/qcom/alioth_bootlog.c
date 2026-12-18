@@ -5803,6 +5803,13 @@ static void alioth_sdam_put_live(u32 tick_mask)
 	buf[5] = rt_sts < 0 ? 0xff : (u8)rt_sts;
 	buf[6] = alioth_sdam_crc8(buf, 6);
 
+	/* Tell the log what the sampler sees, so a thread that stops
+	 * early leaves a trace even when the SDAM write does not reach
+	 * the next boot.  Every 10 s. */
+	if ((alioth_sdam_slot_live_seq % 40) == 0)
+		pr_info("alioth: sdam live seq=%u t=%ums rt_sts=%#x\n",
+			alioth_sdam_slot_live_seq, t_ms, buf[5]);
+
 	if (!alioth_sdam_slot_live_ok) {
 		if (alioth_sdam_slot_live_tries++ >= 20)
 			return;
@@ -5925,6 +5932,23 @@ static void alioth_sdam_report(void)
 		}
 	}
 	if (best_slot < 0) {
+		/* Say what is actually in the slots: an all-zero slot means the
+		 * writer never ran, a foreign value means somebody else
+		 * wrote there, and a torn record of ours fails the CRC. */
+		for (i = 0; i < 2; i++) {
+			u32 off = i ? ALIOTH_SDAM_SLOT_M2 : ALIOTH_SDAM_SLOT_M1;
+
+			if (alioth_sdam_read_at(off, buf, sizeof(buf)) < 0) {
+				pr_info("alioth: sdam merged slot %#x unreadable\n",
+					off);
+				continue;
+			}
+			pr_info("alioth: sdam merged slot %#x raw: %02x %02x %02x %02x "
+				"%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+				off, buf[0], buf[1], buf[2], buf[3], buf[4],
+				buf[5], buf[6], buf[7], buf[8], buf[9], buf[10],
+				buf[11], buf[12], buf[13], buf[14], buf[15]);
+		}
 		pr_info("alioth: sdam merged no valid record (slots %#x/%#x)\n",
 			ALIOTH_SDAM_SLOT_M1, ALIOTH_SDAM_SLOT_M2);
 	} else {

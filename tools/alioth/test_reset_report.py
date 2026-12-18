@@ -689,6 +689,20 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("PMIC sample", out)
         self.assertTrue(re.search(r"PON reset source\s+none", out))
 
+    def test_pon_sdam_sample_read_failure_is_not_a_trigger(self):
+        # 0xff is the kernel's "the register read failed" sentinel, not a
+        # status: it must not be reported as a KPDPWR trigger.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.908539] alioth: slive t=4294668408ms "
+                b"rt_sts=0xff KPDPWR_N_SET KPDPWR_RESIN_BARK_N_SET\n" +
+                base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("RT_STS read FAILED", out)
+        self.assertTrue(re.search(r"PON reset source\s+UNKNOWN", out))
+        self.assertNotIn("PON reset source  KPDPWR", out)
+
     def test_pon_bank_latches_parsed(self):
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00001.200000] alioth: pon bank subtype=0x04 pbl=0x12 "

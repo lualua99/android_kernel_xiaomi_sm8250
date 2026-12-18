@@ -226,10 +226,13 @@ static void alioth_pon_bank(struct device *dev, struct regmap *regmap,
 static struct regmap *alioth_pon_reset_regmap;
 static u32 alioth_pon_reset_base;
 
-static void alioth_pon_cache_reset_pmic(struct regmap *regmap, u32 base)
+static void alioth_pon_cache_reset_pmic(struct device *dev, struct regmap *regmap,
+					u32 base)
 {
 	alioth_pon_reset_regmap = regmap;
 	alioth_pon_reset_base = base;
+	dev_info(dev, "alioth: pon reset pmic cached base=%#x rt_sts=%#x\n",
+		 base, alioth_pon_rd(regmap, base + ALIOTH_PON_RT_STS));
 }
 
 /*
@@ -406,7 +409,7 @@ static int alioth_pon_reason_probe(struct platform_device *pdev)
 	 * that cut the power, so its RT_STS is the one to poll. */
 	poff1 = alioth_pon_rd(regmap, base + poff_off);
 	if (poff1 != 0xff && (poff1 & 0x2))
-		alioth_pon_cache_reset_pmic(regmap, base);
+		alioth_pon_cache_reset_pmic(dev, regmap, base);
 
 	return 0;
 }

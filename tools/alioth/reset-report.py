@@ -719,7 +719,14 @@ def main():
                 extra = slive3.group(3).strip()
                 print("  -> sdam live (PMIC sample): t=%dms rt_sts=%#x%s" %
                       (t_ms, rt, (" " + extra) if extra else ""))
-                if rt & 0x1:
+                if rt == 0xff:
+                    # The kernel uses 0xff as its "the probe could not
+                    # read the register" sentinel.  It is not a status.
+                    print("     -> the RT_STS read FAILED (0xff is the "
+                          "probe's sentinel, not a status)")
+                    verdicts.append(("PON reset source", "UNKNOWN",
+                                     "RT_STS read failed (0xff sentinel)"))
+                elif rt & 0x1:
                     print("     -> KPDPWR_N_SET: the PMIC was being asked "
                           "to reset through KPDPWR when the machine died")
                     verdicts.append(("PON reset source", "KPDPWR",
@@ -728,7 +735,7 @@ def main():
                     print("     -> KPDPWR_RESIN_BARK_N_SET")
                     verdicts.append(("PON reset source", "KPDPWR_RESIN_BARK",
                                      "RT_STS=%#x at t=%dms" % (rt, t_ms)))
-                elif rt != 0xff:
+                else:
                     print("     -> no KPDPWR/RESIN trigger latched at the "
                           "last sample")
                     verdicts.append(("PON reset source", "none",
