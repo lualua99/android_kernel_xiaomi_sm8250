@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# dt-bindings/msm/msm-camera.h comes from the vendor dt-bindings tree (phase-1
+# note #16): added only where a source file actually includes it, so the
+# vendor dt-bindings do not shadow the upstream gpio/spmi/irq headers.
+ccflags-y += -I$(srctree)/vendor/qcom/include
+
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/include/uapi
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_utils
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_cpas/include
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_sensor_module/cam_sensor_io
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_sensor_module/cam_sensor_utils
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_sensor_module/cam_cci
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_req_mgr
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_smmu/
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_core
+
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_csiphy_soc.o cam_csiphy_dev.o cam_csiphy_core.o

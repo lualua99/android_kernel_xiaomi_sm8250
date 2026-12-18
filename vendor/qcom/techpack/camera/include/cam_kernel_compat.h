@@ -17,6 +17,10 @@
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/iommu.h>
+#include <linux/libfdt.h>
+#include <linux/of_fdt.h>
+#include <linux/time.h>
+#include <linux/timekeeping.h>
 #include <linux/types.h>
 
 #include <linux/ion.h>		/* ION_FLAG_CACHED (uapi) */
@@ -115,6 +119,83 @@ cam_msm_bus_pdata_from_node(struct platform_device *pdev,
 			    struct device_node *of_node)
 {
 	return msm_bus_pdata_from_node(of_node, NULL);
+}
+
+/*
+ * 5) struct timeval
+ *
+ * 6.1's uapi/linux/time.h keeps struct timeval / struct timespec behind
+ * "#ifndef __KERNEL__", so the kernel code cannot use them any more.
+ * cam_isp does use struct timeval: struct cam_isp_timestamp (cam_isp_hw.h)
+ * carries "mono_time" / "vt_time", and every VFE event payload in
+ * vfe_top/cam_vfe_*_ver*.c carries sof_ts / epoch_ts / eof_ts / error_ts.
+ *
+ * This is deliberately NOT rewritten to struct timespec64.  The field is
+ * filled with MICROSECONDS:
+ *
+ *     cam_isp_hw_get_timestamp(): mono_time.tv_usec = tv_nsec / 1000;
+ *
+ * and every consumer formats "tv_sec.tv_usec" straight into a CAM_DBG/CAM_ERR.
+ * Swapping the type would have silently turned those into nanoseconds (a
+ * 1000x error in every ISP timestamp in the log).  Keeping the 4.19 type and
+ * the 4.19 units is the faithful port.
+ *
+ * Layout: on arm64 both timeval and timespec64 are { long; long } = 16 bytes,
+ * and none of these structs cross the uapi boundary (they live in the hw-mgr
+ * private event payloads), so a kernel-private definition is ABI-safe.
+ */
+#if !defined(__KERNEL__TV_DEFINED) && !defined(_STRUCT_TIMEVAL)
+#define _STRUCT_TIMEVAL
+struct timeval {
+	__kernel_old_time_t	tv_sec;		/* seconds */
+	__kernel_suseconds_t	tv_usec;	/* microseconds */
+};
+#endif
+
+/*
+ * 6) get_monotonic_boottime64() / getnstimeofday64()
+ *
+ * 4.19 include/linux/timekeeping.h:296-297 defined these as plain aliases of
+ * the ktime-based 64-bit accessors.  6.1 dropped the aliases.  Note the
+ * semantics are CLOCK_BOOTTIME (i.e. it keeps counting across suspend), not
+ * CLOCK_MONOTONIC - ktime_get_ts64() would be subtly wrong on a phone that
+ * suspends.
+ */
+#if !defined(get_monotonic_boottime64)
+#define get_monotonic_boottime64(ts)	ktime_get_boottime_ts64(ts)
+#endif
+#if !defined(getnstimeofday64)
+#define getnstimeofday64(ts)		ktime_get_real_ts64(ts)
+#endif
+
+/*
+ * 7) of_fdt_get_ddrtype()
+ *
+ * 4.19 drivers/of/fdt.c:154 (EXPORT_SYMBOL_GPL) - vendor-private FDT helper
+ * that reads /memory:ddr_device_type.  6.1 has no such function (the kgsl port
+ * hit the same wall, see drivers/gpu/msm/kgsl.c:kgsl_get_ddr_type()).
+ *
+ * Reimplemented here verbatim from the 4.19 body, with fdt_getprop() instead
+ * of the vendor-only fdt_getprop_w() (read-only access, same result).
+ * Returns the DDR type, or -ENOENT when the property is absent/missized - both
+ * camera call sites (cam_vfe_bus_ver3.c ubwc_static_ctrl, a5_core.c
+ * ubwc_cfg_ext) treat "not LPDDR5/LPDDR5X" as the safe fallback index, so
+ * -ENOENT degrades to the LPDDR4 timings rather than failing.
+ */
+static inline int cam_of_fdt_get_ddrtype(void)
+{
+	int memory, len;
+	const fdt32_t *prop = NULL;
+
+	memory = fdt_path_offset(initial_boot_params, "/memory");
+	if (memory > 0)
+		prop = fdt_getprop(initial_boot_params, memory,
+				   "ddr_device_type", &len);
+
+	if (!prop || len != sizeof(u32))
+		return -ENOENT;
+
+	return fdt32_to_cpu(*prop);
 }
 
 #endif /* _CAM_KERNEL_COMPAT_H_ */
