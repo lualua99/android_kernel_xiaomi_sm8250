@@ -236,6 +236,30 @@ static void alioth_pon_cache_reset_pmic(struct device *dev, struct regmap *regma
 }
 
 /*
+ * The primary PMIC is the one at SPMI usid 0 (qcom,pm8150@0).  It is the
+ * PMIC that drives PS_HOLD, so its RT_STS is the register worth polling.
+ *
+ * Do NOT wait for POFF_REASON1 bit1 to identify it: that latch describes
+ * the PREVIOUS power-off, so a boot that follows a soft reset (fastboot
+ * boot) has no PS_HOLD PMIC to find and the sampler would stay blind for
+ * a whole round.  Measured: the first round after a fastboot boot left the
+ * live slot at the "read failed" sentinel, and only the round after a real
+ * PS_HOLD reset cached anything.
+ */
+static bool alioth_pon_is_primary_pmic(struct device *dev)
+{
+	u32 reg[2] = { 0xffffffff, 0 };
+	int n;
+
+	if (!dev->parent || !dev->parent->of_node)
+		return false;
+	n = of_property_read_u32_array(dev->parent->of_node, "reg", reg, 2);
+	if (n < 1)
+		return false;
+	return reg[0] == 0;
+}
+
+/*
  * Current RT_STS of the reset PMIC, or -1 if it is not known yet.
  * Callers poll this; the value must be sampled, not cached.
  */
@@ -405,10 +429,16 @@ static int alioth_pon_reason_probe(struct platform_device *pdev)
 	}
 	alioth_pon_bank(dev, regmap, base, subtype);
 
-	/* POFF_REASON1 bit1 is PS_HOLD: the PMIC that latched it is the one
-	 * that cut the power, so its RT_STS is the one to poll. */
+	/* POFF_REASON1 bit1 is PS_HOLD.  It tells us that the PMIC cut the
+	 * power last time, but it is a latch of the PREVIOUS power-off, so
+	 * it must not be used to pick the PMIC to poll: after a fastboot
+	 * boot (a soft reset) no PMIC has that bit set and the sampler
+	 * would stay blind for a whole round.  The primary PMIC is the one
+	 * that drives PS_HOLD anyway. */
 	poff1 = alioth_pon_rd(regmap, base + poff_off);
 	if (poff1 != 0xff && (poff1 & 0x2))
+		alioth_pon_cache_reset_pmic(dev, regmap, base);
+	else if (alioth_pon_is_primary_pmic(dev))
 		alioth_pon_cache_reset_pmic(dev, regmap, base);
 
 	return 0;

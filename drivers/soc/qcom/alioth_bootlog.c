@@ -163,9 +163,12 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state);
  * thread and carried into the SDAM.  Implemented in alioth_pon_reason.c. */
 extern int alioth_pon_rt_sts(void);
 
-/* Per-CPU tick mask published by the liveness thread; the hang thread
- * copies it into the merged record. */
+/* Per-CPU tick mask and the PMIC's RT_STS, both published by the liveness
+ * thread and carried into the SDAM.  The hang thread is the one that writes
+ * the merged record, and it must not do SPMI reads of its own (a stuck read
+ * would kill the most reliable thread we have). */
 static u32 alioth_live_tick_mask;
+static u32 alioth_live_rt_sts;
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -5731,7 +5734,7 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
 		inflight = -128;
 
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 9;
+	buf[1] = 10;
 	put_unaligned_le16(alioth_sdam_slot_m_seq, buf + 2);
 	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
 	put_unaligned_le16((u16)hang_seq, buf + 8);
@@ -5739,7 +5742,7 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
 	buf[11] = (u8)READ_ONCE(alioth_live_tick_mask);
 	buf[12] = (u8)inflight;
 	buf[13] = (u8)min_t(u32, atomic_read(&alioth_user_milestone_n), 0xff);
-	buf[14] = 0;
+	buf[14] = (u8)READ_ONCE(alioth_live_rt_sts);
 	buf[15] = alioth_sdam_crc8(buf, 15);
 
 	if (!alioth_sdam_slot_m_ok) {
@@ -5784,10 +5787,12 @@ static void alioth_sdam_put_live(u32 tick_mask)
 	u32 t_ms = (u32)jiffies_to_msecs(jiffies);
 	int rt_sts = alioth_pon_rt_sts();
 
-	/* Publish the tick mask for the merged record; the hang thread is
-	 * the one that writes it, and it must not do SPMI reads of its own
-	 * (a stuck read would kill the most reliable thread we have). */
+	/* Publish the tick mask and the PMIC sample for the merged record;
+	 * the hang thread is the one that writes it, and it must not do
+	 * SPMI reads of its own (a stuck read would kill the most reliable
+	 * thread we have). */
 	WRITE_ONCE(alioth_live_tick_mask, tick_mask);
+	WRITE_ONCE(alioth_live_rt_sts, rt_sts < 0 ? 0xff : (u32)rt_sts);
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
 		return;
@@ -5920,7 +5925,7 @@ static void alioth_sdam_report(void)
 
 		if (alioth_sdam_read_at(off, buf, sizeof(buf)) < 0)
 			continue;
-		if (buf[0] != ALIOTH_SDAM_V1_MAGIC || buf[1] != 9 ||
+		if (buf[0] != ALIOTH_SDAM_V1_MAGIC || buf[1] != 10 ||
 		    alioth_sdam_crc8(buf, 15) != buf[15])
 			continue;
 		seq = get_unaligned_le16(buf + 2);
@@ -5953,10 +5958,10 @@ static void alioth_sdam_report(void)
 			ALIOTH_SDAM_SLOT_M1, ALIOTH_SDAM_SLOT_M2);
 	} else {
 		pr_info("alioth: sdam merged seq=%u t=%ums hseq=%u miss=%#x "
-			"tick=%#x inflight=%d exec=%u (slot %c)\n",
+			"tick=%#x inflight=%d exec=%u rt_sts=%#x (slot %c)\n",
 			best_seq, get_unaligned_le32(best + 4),
 			get_unaligned_le16(best + 8),
-			best[10], best[11], (s8)best[12], best[13],
+			best[10], best[11], (s8)best[12], best[13], best[14],
 			best_slot == 0 ? '1' : '2');
 	}
 

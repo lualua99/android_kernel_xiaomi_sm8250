@@ -606,7 +606,7 @@ class TestFullDump(unittest.TestCase):
         # range, alternating between slot 1 (0x85) and slot 2 (0x95).
         blob = bytearray(self.build_dump(full=True))
         text = (b"<6>[    0.908410] alioth: sdam merged seq=57 t=4294698052ms "
-                b"hseq=295 miss=0x1 tick=0xfe inflight=0 exec=244 (slot 1)\n" +
+                b"hseq=295 miss=0x1 tick=0xfe inflight=0 exec=244 rt_sts=0x4 (slot 1)\n" +
                 base_text())
         put(blob, 0, sealed_slot(text, gen=0))
         rc, out = self.run_main(bytes(blob))
@@ -616,6 +616,17 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("hseq=295", out)
         self.assertIn("tick=0xfe", out)
         self.assertTrue(re.search(r"SMC in-flight\s+NO", out))
+
+    def test_sdam_merged_carries_kpdpwr(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.908410] alioth: sdam merged seq=68 t=4294703756ms "
+                b"hseq=350 miss=0x1 tick=0xfe inflight=0 exec=249 rt_sts=0x1 "
+                b"(slot 2)\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("rt_sts=0x1", out)
+        self.assertTrue(re.search(r"PON reset source\s+KPDPWR", out))
 
     def test_sdam_merged_missing_is_reported(self):
         blob = bytearray(self.build_dump(full=True))

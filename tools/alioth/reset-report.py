@@ -636,23 +636,36 @@ def main():
                 continue
             merged = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
                                r"miss=([0-9a-fx]+) tick=([0-9a-fx]+) "
-                               r"inflight=(-?\d+) exec=(\d+) \(slot (\d)\)",
+                               r"inflight=(-?\d+) exec=(\d+) rt_sts=([0-9a-fx]+) "
+                               r"\(slot (\d)\)",
                                rest)
             if merged:
                 seq, t_ms, hseq = (int(merged.group(1)),
                     int(merged.group(2)), int(merged.group(3)))
                 inflight = int(merged.group(6))
+                rt = int(merged.group(8), 16)
                 print("  -> sdam merged (slot %s): seq=%d t=%dms hseq=%d "
-                      "miss=%s tick=%s smc_inflight=%d exec=%d" %
-                      (merged.group(8), seq, t_ms, hseq, merged.group(4),
+                      "miss=%s tick=%s smc_inflight=%d exec=%d rt_sts=%#x" %
+                      (merged.group(9), seq, t_ms, hseq, merged.group(4),
                        merged.group(5), inflight,
-                       int(merged.group(7))))
+                       int(merged.group(7)), rt))
                 verdicts.append(("SMC in-flight",
                                  "YES" if inflight > 0 else "NO",
                                  "enter-exit=%d hseq=%d" % (inflight, hseq)))
                 verdicts.append(("SDAM merged record", "MEASURED",
                                  "hseq=%d exec=%d t=%dms" %
                                  (hseq, int(merged.group(7)), t_ms)))
+                if rt == 0xff:
+                    verdicts.append(("PON reset source", "UNKNOWN",
+                                     "RT_STS read failed (0xff sentinel)"))
+                elif rt & 0x1:
+                    print("     -> rt_sts KPDPWR_N_SET: the PMIC was being "
+                          "asked to reset through KPDPWR")
+                    verdicts.append(("PON reset source", "KPDPWR",
+                                     "RT_STS=%#x in the merged record" % rt))
+                else:
+                    verdicts.append(("PON reset source", "none",
+                                     "RT_STS=%#x in the merged record" % rt))
                 continue
             merged_none = re.search(r"^no valid record \(slots "
                                     r"(0x[0-9a-f]+)/(0x[0-9a-f]+)\)", rest)
