@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# External SOC control infrastructure and drivers.
+# Ported from the alioth 4.19 vendor tree (drivers/esoc/), see
+# notes/esoc-port.md.
+
+menuconfig ESOC
+	bool "External SOCs Control"
+	help
+	  External SOCs can be powered on and monitored by userspace or kernel
+	  drivers.  Additionally they can be controlled to respond to control
+	  commands.  This framework provides an interface to track events
+	  related to the external slave SOCs.
+
+	  On alioth the external SOC is the SDX55M modem reached over PCIe2, and
+	  this is the layer that owns its power/reset lines and its crash
+	  handling.
+
+if ESOC
+
+config ESOC_DEV
+	bool "ESOC userspace interface"
+	help
+	  Say yes here to enable a userspace representation of the control
+	  link.  Userspace can register a request engine or a command engine
+	  for the external soc.  It can receive event notifications from the
+	  control link.
+
+	  This creates /dev/esoc-<n>; it is the only way to drive esoc on 6.1
+	  because the vendor subsystem_restart framework is not present.
+
+config ESOC_CLIENT
+	bool "ESOC client interface"
+	depends on OF
+	help
+	  Say yes here to enable the client interface for external socs.
+	  Clients can specify the external soc that they are interested in by
+	  using device tree phandles.  Based on this, clients can register for
+	  notifications from a specific soc.
+
+	  The 4.19 users were the vendor MHI controller (mhi_arch_qcom) and
+	  cnss2; neither is in this tree, so nothing registers a client hook
+	  today.  Keep it on so a future MHI/vendor client can bind.
+
+config ESOC_DEBUG
+	bool "ESOC debug support"
+	help
+	  Say yes here to enable debugging support in the ESOC framework and
+	  individual esoc drivers.
+
+config ESOC_SSR_FRAMEWORK
+	bool
+	depends on QCOM_SUBSYSTEM_RESTART
+	help
+	  Internal, not user selectable.  Set only when the tree provides the
+	  vendor subsystem_restart framework (subsys_register(),
+	  subsystem_restart_dev(), subsys_set_crash_status()).
+
+	  This 6.1 tree does not: include/soc/qcom/subsystem_restart.h here is
+	  a kgsl-only shim with three inline helpers.  So esoc registers its
+	  powerup/shutdown/ramdump callbacks nowhere, and is driven purely from
+	  userspace through /dev/esoc-<n>.  The callbacks are kept in the
+	  source under this config.
+
+config ESOC_MDM_SYSMON
+	bool
+	depends on QCOM_SYSMON
+	help
+	  Internal, not user selectable.  Set when drivers/soc/qcom/sysmon.c is
+	  available, which gives esoc the SFR transport it uses to ask the
+	  modem to shut down gracefully and to read back the restart reason.
+
+	  Not present in this tree, so those two calls fail with -ENODEV and
+	  esoc falls back to the documented hard power-off path.
+
+config ESOC_MDM_PON_SPMI
+	bool
+	depends on QPNP_PON
+	default y
+	help
+	  Internal, not user selectable.  Set when drivers/input/misc/
+	  qpnp-power-on.c provides qpnp_pon_modem_pwr_off().
+
+	  SDX55M has no reset GPIO: power-on and warm reset are PMIC S2
+	  ("secondary reset") SPMI writes.  While this is off, ESOC_PWR_ON on
+	  alioth cannot work at all -- mdm4x_do_first_power_on() fails cleanly
+	  with -ENODEV instead of driving a partial sequence.
+
+config ESOC_MDM_4x
+	bool "Add support for external modems"
+	help
+	  In some QTI boards, an external modem such as mdm9x55, sdx50m or
+	  sdx55m is connected to a primary msm.  The primary soc can
+	  control/monitor the modem via gpios.  The data communication with such
+	  modems can occur over PCIE or HSIC.
+
+	  alioth uses "qcom,ext-sdx55m" (see kona.dtsi mdm0).  This driver
+	  parses the GPIOs, owns the errfatal/status IRQs and implements the
+	  esoc command set.
+
+config ESOC_MDM_DRV
+	tristate "Command engine for 4x series external modems"
+	help
+	  Provides a command engine to control the behavior of an external
+	  modem (such as mdm9x55 or sdx50m).  That is, it extends the SSR
+	  framework to power-off, power-on or handle crash scenarios.  It also
+	  listens for events on the external modem.
+
+config ESOC_MDM_DBG_ENG
+	tristate "debug engine for 4x series external modems"
+	depends on ESOC_MDM_DRV
+	help
+	  Mainly used as a debug interface to probe the modem against various
+	  scenarios.  It provides a user interface to mask out certain commands
+	  sent by the command engine to the external modem, and to mask certain
+	  notifications being sent to the external modem.
+
+	  This is the runtime safety valve for the dangerous commands: writing
+	  "PON", "POFF", "FORCE_POFF" or "ENTER_DLOAD" to
+	  /sys/bus/esoc/drivers/mdm-4x/command_mask makes the next matching
+	  command a no-op.  Recommended during modem bring-up.
+
+config MDM_DBG_REQ_ENG
+	tristate "manual request engine for 4x series external modems"
+	depends on ESOC_MDM_DBG_ENG
+	help
+	  Provides a user interface to handle incoming requests from the
+	  external modem.  Allows for debugging of IPC mechanism between the
+	  external modem and the primary soc.
+
+endif

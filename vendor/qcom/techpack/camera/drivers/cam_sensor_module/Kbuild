@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_res_mgr/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_sensor_utils/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_cci/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_sensor_io/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_csiphy/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_actuator/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_sensor/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_eeprom/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_ois/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_flash/

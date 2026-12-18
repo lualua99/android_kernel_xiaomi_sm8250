@@ -23,6 +23,30 @@
 			reg = <0x800 0x100>;
 			qcom,modem-reset;
 		};
+
+		/*
+		 * The vendor 4.19 driver (drivers/input/misc/qpnp-power-on.c)
+		 * and this tree's read-only PON probe
+		 * (drivers/soc/qcom/alioth_pon_reason.c) both want a platform
+		 * device for the PON peripheral of this PMIC, but two platform
+		 * drivers cannot share one device.  Give the vendor driver its
+		 * own node for the same peripheral so both can bind: it takes
+		 * this one (compatible qcom,alioth-pon-modem), the read-only
+		 * probe keeps the "qcom,qpnp-power-on" node above.
+		 *
+		 * This node has no qcom,pon-type children, so the vendor
+		 * driver's num_pon_config is 0 and its probe writes no PMIC
+		 * register -- it only arms modem_reset_dev, which is what
+		 * qpnp_pon_modem_pwr_off() needs to bring the SDX55M modem
+		 * up.  Same reg as the node above, on purpose: it is the same
+		 * PON peripheral, and the S2 reset registers (0x62/0x63/0x64)
+		 * live there.
+		 */
+		qcom,pon-modem@800 {
+			compatible = "qcom,alioth-pon-modem";
+			reg = <0x800 0x100>;
+			qcom,modem-reset;
+		};
 	};
 
 	qcom,pmxprairie@9 {

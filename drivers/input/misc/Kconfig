@@ -929,4 +929,22 @@ config INPUT_STPMIC1_ONKEY
 	  To compile this driver as a module, choose M here: the
 	  module will be called stpmic1_onkey.
 
+config QPNP_PON
+	tristate "QTI QPNP PMIC power-on (PON) support"
+	depends on SPMI || COMPILE_TEST
+	help
+	  Say Y here to enable support for the QTI QPNP PMIC PON peripheral.
+	  On Qualcomm boards with a QPNP PMIC this is the power key, the
+	  (volume-down / long-press) reset line, the PMIC watchdog bark and
+	  the PON power-on / power-off reset reason registers.
+
+	  It also implements qpnp_pon_modem_pwr_off(), the PMIC S2
+	  ("secondary reset") sequence used to power on and warm-reset an
+	  external modem that has no reset GPIO.  On alioth (Redmi K40 /
+	  SM8250) that is the only way the SDX55M modem comes up, so the
+	  esoc driver needs this.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called qpnp-power-on.
+
 endif

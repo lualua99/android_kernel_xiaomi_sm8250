@@ -2,12 +2,24 @@
 /*
  * Minimal legacy /dev/ion ABI for the vendor Android userspace.
  *
- * The vendor libion/libQSEEComAPI only use the "new" ion ABI:
- *   ION_IOC_ALLOC returns a dma-buf fd, ION_IOC_HEAP_QUERY lists the heaps.
+ * The vendor libion only uses the "new" ion ABI (msm ion 2.0):
+ *   ION_IOC_ALLOC returns a dma-buf fd, ION_IOC_HEAP_QUERY lists the heaps,
+ *   ION_IOC_PREFETCH/ION_IOC_DRAIN are allocation hints.
  * Heaps are described by the msm-ion device tree node.  Heaps that carry a
  * memory-region allocate physically contiguous memory from that CMA area
  * (QSEECOM passes those addresses to the secure world), the system heap
  * allocates ordinary pages.
+ *
+ * The legacy handle based ioctls (ION_IOC_FREE/MAP/SHARE/IMPORT/SYNC) are
+ * deliberately NOT implemented and must keep returning -ENOTTY: libion probes
+ * ION_IOC_FREE to decide which ABI the kernel speaks, and a successful FREE
+ * makes it fall back to the handle ABI that this kernel no longer has.
+ *
+ * Secure heaps (SYSTEM_SECURE, SECURE_DMA, HYP_CMA, SECURE_CARVEOUT) are
+ * advertised in HEAP_QUERY so that userspace sees the same heap list as the
+ * vendor kernel, but allocations from them fail with -EINVAL: without
+ * hyp_assign/secure CMA the memory would be plain HLOS memory and the secure
+ * world would refuse it (or, worse, silently run unprotected).
  */
 #define pr_fmt(fmt) "alioth-ion: " fmt
 
@@ -19,6 +31,8 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
+#include <linux/mutex.h>
+#include <linux/pgtable.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/dma-map-ops.h>
@@ -31,6 +45,7 @@
 #include <linux/of_device.h>
 #include <linux/ion.h>
 #include <linux/msm_ion.h>
+#include <linux/alioth_ion.h>
 #include <linux/namei.h>
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
@@ -38,12 +53,36 @@
 
 #define ALIOTH_ION_MAX_HEAPS	16
 
+/*
+ * Android's libion (system/core/libion) carries an additional u64 "align"
+ * field in ion_allocation_data, which makes the ioctl argument 32 bytes
+ * instead of the 24 bytes the 4.19/msm kernel header describes.  The ioctl
+ * number encodes the size, so both requests arrive as ION_IOC_ALLOC but with
+ * a different _IOC_SIZE(); accept both layouts.
+ */
+struct ion_allocation_data_aligned {
+	__u64 len;
+	__u64 align;
+	__u32 heap_id_mask;
+	__u32 flags;
+	__u32 fd;
+	__u32 unused;
+};
+#define ION_IOC_ALLOC_ALIGNED	_IOWR(ION_IOC_MAGIC, 0, \
+				      struct ion_allocation_data_aligned)
+
+/* The ioctl numbers encode these sizes; a mismatch silently breaks libion. */
+static_assert(sizeof(struct ion_allocation_data) == 24);
+static_assert(sizeof(struct ion_allocation_data_aligned) == 32);
+static_assert(sizeof(struct ion_heap_query) == 24);
+
 struct alioth_ion_heap {
 	u32 id;
 	u32 type;
 	char name[32];
 	struct device *dev;
 	bool contiguous;
+	bool secure;
 };
 
 static struct alioth_ion_heap alioth_heaps[ALIOTH_ION_MAX_HEAPS];
@@ -59,8 +98,32 @@ struct alioth_ion_buffer {
 	struct page **pages;	/* page based allocation */
 	unsigned int npages;
 	size_t size;
+	unsigned long flags;
+	struct sg_table *sgt;	/* owned scatterlist */
+	void *vmap;		/* cached kernel mapping, page based only */
+	unsigned int vmap_cnt;
+	struct mutex lock;	/* protects vmap/vmap_cnt */
 	bool contiguous;
 };
+
+struct alioth_ion_attachment {
+	struct sg_table *sgt;
+	enum dma_data_direction dir;
+	bool dma_mapped;
+};
+
+static bool alioth_ion_type_is_secure(u32 type)
+{
+	switch (type) {
+	case ION_HEAP_TYPE_SECURE_DMA:
+	case ION_HEAP_TYPE_SYSTEM_SECURE:
+	case ION_HEAP_TYPE_HYP_CMA:
+	case ION_HEAP_TYPE_SECURE_CARVEOUT:
+		return true;
+	default:
+		return false;
+	}
+}
 
 static struct alioth_ion_heap *alioth_ion_find_heap(u32 heap_mask)
 {
@@ -72,89 +135,12 @@ static struct alioth_ion_heap *alioth_ion_find_heap(u32 heap_mask)
 	return NULL;
 }
 
-static void alioth_ion_free_buffer(struct alioth_ion_buffer *buf)
+static struct sg_table *alioth_ion_build_sgt(struct alioth_ion_buffer *buf)
 {
-	unsigned int i;
-
-	if (!buf)
-		return;
-
-	if (buf->contiguous) {
-		dma_free_coherent(buf->dev, buf->size, buf->vaddr, buf->paddr);
-	} else {
-		for (i = 0; i < buf->npages; i++)
-			__free_page(buf->pages[i]);
-		kvfree(buf->pages);
-	}
-	kfree(buf);
-}
-
-static struct alioth_ion_buffer *alioth_ion_alloc_buffer(
-					struct alioth_ion_heap *heap, size_t len)
-{
-	struct alioth_ion_buffer *buf;
-	unsigned int i;
-
-	len = PAGE_ALIGN(len);
-	if (!len)
-		return ERR_PTR(-EINVAL);
-
-	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
-	if (!buf)
-		return ERR_PTR(-ENOMEM);
-
-	buf->size = len;
-	buf->dev = heap->dev;
-
-	if (heap->contiguous) {
-		buf->vaddr = dma_alloc_coherent(heap->dev, len, &buf->paddr,
-						GFP_KERNEL);
-		if (!buf->vaddr) {
-			pr_err("heap %u: %zu coherent bytes unavailable\n",
-			       heap->id, len);
-			kfree(buf);
-			return ERR_PTR(-ENOMEM);
-		}
-		buf->contiguous = true;
-		return buf;
-	}
-
-	buf->npages = len >> PAGE_SHIFT;
-	buf->pages = kvmalloc_array(buf->npages, sizeof(*buf->pages),
-				    GFP_KERNEL);
-	if (!buf->pages) {
-		kfree(buf);
-		return ERR_PTR(-ENOMEM);
-	}
-
-	for (i = 0; i < buf->npages; i++) {
-		buf->pages[i] = alloc_page(GFP_KERNEL | __GFP_ZERO);
-		if (!buf->pages[i]) {
-			while (i--)
-				__free_page(buf->pages[i]);
-			kvfree(buf->pages);
-			kfree(buf);
-			return ERR_PTR(-ENOMEM);
-		}
-	}
-
-	return buf;
-}
-
-static int alioth_ion_dmabuf_attach(struct dma_buf *dmabuf,
-				    struct dma_buf_attachment *attach)
-{
-	return 0;
-}
-
-static struct sg_table *alioth_ion_dmabuf_map(
-					struct dma_buf_attachment *attach,
-					enum dma_data_direction dir)
-{
-	struct alioth_ion_buffer *buf = attach->dmabuf->priv;
 	struct sg_table *sgt;
 	struct scatterlist *sg;
-	int i, ret;
+	unsigned int i;
+	int ret;
 
 	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
 	if (!sgt)
@@ -166,16 +152,20 @@ static struct sg_table *alioth_ion_dmabuf_map(
 			kfree(sgt);
 			return ERR_PTR(ret);
 		}
+		sg = sgt->sgl;
 		/*
 		 * qseecom reads sgl->length as the buffer size and derives the
 		 * physical address from the page; leaving the entry zeroed made
 		 * every QSEECOM_IOCTL_SET_MEM_PARAM fail with "requested length
 		 * is > allocated (0)" and every listener registration fail.
 		 */
-		sg_set_page(sgt->sgl, pfn_to_page(buf->paddr >> PAGE_SHIFT),
-			    buf->size, 0);
-		sg_dma_address(sgt->sgl) = buf->paddr;
-		sg_dma_len(sgt->sgl) = buf->size;
+		if (pfn_valid(buf->paddr >> PAGE_SHIFT))
+			sg_set_page(sg, pfn_to_page(buf->paddr >> PAGE_SHIFT),
+				    buf->size, 0);
+		else
+			sg->length = buf->size;
+		sg_dma_address(sg) = buf->paddr;
+		sg_dma_len(sg) = buf->size;
 		return sgt;
 	}
 
@@ -192,12 +182,184 @@ static struct sg_table *alioth_ion_dmabuf_map(
 	return sgt;
 }
 
+static void alioth_ion_free_buffer(struct alioth_ion_buffer *buf)
+{
+	unsigned int i;
+
+	if (!buf)
+		return;
+
+	if (buf->vmap)
+		vunmap(buf->vmap);
+	if (buf->sgt) {
+		sg_free_table(buf->sgt);
+		kfree(buf->sgt);
+	}
+	if (buf->contiguous) {
+		dma_free_coherent(buf->dev, buf->size, buf->vaddr, buf->paddr);
+	} else {
+		for (i = 0; i < buf->npages; i++)
+			__free_page(buf->pages[i]);
+		kvfree(buf->pages);
+	}
+	mutex_destroy(&buf->lock);
+	kfree(buf);
+}
+
+static struct alioth_ion_buffer *alioth_ion_alloc_buffer(
+				struct alioth_ion_heap *heap, size_t len,
+				unsigned long flags)
+{
+	struct alioth_ion_buffer *buf;
+	struct sg_table *sgt;
+	unsigned int i;
+
+	len = PAGE_ALIGN(len);
+	if (!len)
+		return ERR_PTR(-EINVAL);
+	/* Refuse allocations that could exhaust the machine on their own. */
+	if (len >> PAGE_SHIFT > totalram_pages() / 2)
+		return ERR_PTR(-ENOMEM);
+
+	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
+	if (!buf)
+		return ERR_PTR(-ENOMEM);
+
+	mutex_init(&buf->lock);
+	buf->size = len;
+	buf->dev = heap->dev;
+	buf->flags = flags;
+
+	if (heap->contiguous) {
+		/*
+		 * dma_alloc_coherent() gives non cacheable CMA memory, which is
+		 * what the secure world wants; ION_FLAG_CACHED therefore has no
+		 * effect on the contiguous heaps.
+		 */
+		buf->vaddr = dma_alloc_coherent(heap->dev, len, &buf->paddr,
+						GFP_KERNEL);
+		if (!buf->vaddr) {
+			pr_err_ratelimited("heap %u: %zu coherent bytes unavailable\n",
+					   heap->id, len);
+			mutex_destroy(&buf->lock);
+			kfree(buf);
+			return ERR_PTR(-ENOMEM);
+		}
+		buf->contiguous = true;
+	} else {
+		buf->npages = len >> PAGE_SHIFT;
+		buf->pages = kvmalloc_array(buf->npages, sizeof(*buf->pages),
+					    GFP_KERNEL);
+		if (!buf->pages) {
+			mutex_destroy(&buf->lock);
+			kfree(buf);
+			return ERR_PTR(-ENOMEM);
+		}
+
+		for (i = 0; i < buf->npages; i++) {
+			buf->pages[i] = alloc_page(GFP_KERNEL | __GFP_ZERO);
+			if (!buf->pages[i]) {
+				while (i--)
+					__free_page(buf->pages[i]);
+				kvfree(buf->pages);
+				mutex_destroy(&buf->lock);
+				kfree(buf);
+				return ERR_PTR(-ENOMEM);
+			}
+		}
+	}
+
+	sgt = alioth_ion_build_sgt(buf);
+	if (IS_ERR(sgt)) {
+		alioth_ion_free_buffer(buf);
+		return ERR_CAST(sgt);
+	}
+	buf->sgt = sgt;
+
+	return buf;
+}
+
+static int alioth_ion_dmabuf_attach(struct dma_buf *dmabuf,
+				    struct dma_buf_attachment *attach)
+{
+	struct alioth_ion_buffer *buf = dmabuf->priv;
+	struct alioth_ion_attachment *a;
+	struct sg_table *sgt;
+
+	a = kzalloc(sizeof(*a), GFP_KERNEL);
+	if (!a)
+		return -ENOMEM;
+
+	/*
+	 * Every attachment gets its own copy of the scatterlist: dma_map_sg*
+	 * rewrites the dma addresses in place and two importers (IOMMU and
+	 * non-IOMMU devices) need different values in them.
+	 */
+	sgt = alioth_ion_build_sgt(buf);
+	if (IS_ERR(sgt)) {
+		kfree(a);
+		return PTR_ERR(sgt);
+	}
+
+	a->sgt = sgt;
+	attach->priv = a;
+
+	return 0;
+}
+
+static void alioth_ion_dmabuf_detach(struct dma_buf *dmabuf,
+				     struct dma_buf_attachment *attach)
+{
+	struct alioth_ion_attachment *a = attach->priv;
+
+	if (!a)
+		return;
+
+	if (a->dma_mapped)
+		dma_unmap_sgtable(attach->dev, a->sgt, a->dir, 0);
+	sg_free_table(a->sgt);
+	kfree(a->sgt);
+	kfree(a);
+	attach->priv = NULL;
+}
+
+static struct sg_table *alioth_ion_dmabuf_map(
+					struct dma_buf_attachment *attach,
+					enum dma_data_direction dir)
+{
+	struct alioth_ion_attachment *a = attach->priv;
+	int ret;
+
+	/*
+	 * Only the IOMMU backed devices (display, camera) need IOVAs; the
+	 * table already carries physical addresses for everybody else, which
+	 * is exactly what qseecom hands to the secure world.  Keeping the
+	 * direct devices on the precomputed addresses also keeps them working
+	 * when their 32 bit dma mask cannot express a CMA page high in RAM.
+	 */
+	if (!attach->dev->dma_mask || !device_iommu_mapped(attach->dev))
+		return a->sgt;
+
+	ret = dma_map_sgtable(attach->dev, a->sgt, dir, 0);
+	if (ret)
+		return ERR_PTR(ret);
+
+	a->dma_mapped = true;
+	a->dir = dir;
+
+	return a->sgt;
+}
+
 static void alioth_ion_dmabuf_unmap(struct dma_buf_attachment *attach,
 				    struct sg_table *sgt,
 				    enum dma_data_direction dir)
 {
-	sg_free_table(sgt);
-	kfree(sgt);
+	struct alioth_ion_attachment *a = attach->priv;
+
+	if (a && a->dma_mapped) {
+		dma_unmap_sgtable(attach->dev, a->sgt, dir, 0);
+		a->dma_mapped = false;
+	}
 }
 
 static void alioth_ion_dmabuf_release(struct dma_buf *dmabuf)
@@ -218,6 +380,10 @@ static int alioth_ion_dmabuf_mmap(struct dma_buf *dmabuf,
 		return dma_mmap_coherent(buf->dev, vma, buf->vaddr,
 					 buf->paddr, buf->size);
 
+	/* Same policy as the vendor ion: only cached buffers map with cache. */
+	if (!(buf->flags & ION_FLAG_CACHED))
+		vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+
 	if (pgoff >= buf->npages)
 		return -EINVAL;
 
@@ -236,19 +402,27 @@ static int alioth_ion_dmabuf_vmap(struct dma_buf *dmabuf,
 				  struct iosys_map *map)
 {
 	struct alioth_ion_buffer *buf = dmabuf->priv;
-	void *vaddr;
+	int ret = 0;
 
+	mutex_lock(&buf->lock);
 	if (buf->contiguous) {
 		iosys_map_set_vaddr(map, buf->vaddr);
-		return 0;
+		goto out;
 	}
 
-	vaddr = vmap(buf->pages, buf->npages, VM_MAP, PAGE_KERNEL);
-	if (!vaddr)
-		return -ENOMEM;
+	if (!buf->vmap) {
+		buf->vmap = vmap(buf->pages, buf->npages, VM_MAP, PAGE_KERNEL);
+		if (!buf->vmap) {
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
+	buf->vmap_cnt++;
+	iosys_map_set_vaddr(map, buf->vmap);
+out:
+	mutex_unlock(&buf->lock);
 
-	iosys_map_set_vaddr(map, vaddr);
-	return 0;
+	return ret;
 }
 
 static void alioth_ion_dmabuf_vunmap(struct dma_buf *dmabuf,
@@ -256,21 +430,27 @@ static void alioth_ion_dmabuf_vunmap(struct dma_buf *dmabuf,
 {
 	struct alioth_ion_buffer *buf = dmabuf->priv;
 
-	if (!buf->contiguous)
-		vunmap(map->vaddr);
+	mutex_lock(&buf->lock);
+	if (!buf->contiguous && buf->vmap_cnt && --buf->vmap_cnt == 0) {
+		vunmap(buf->vmap);
+		buf->vmap = NULL;
+	}
+	mutex_unlock(&buf->lock);
 }
 
+/*
+ * Page based buffers are mapped write combined unless ION_FLAG_CACHED was
+ * passed, so cache maintenance is only needed for the cached ones.
+ */
 static int alioth_ion_dmabuf_begin_cpu_access(struct dma_buf *dmabuf,
 					      enum dma_data_direction dir)
 {
 	struct alioth_ion_buffer *buf = dmabuf->priv;
 	unsigned int i;
 
-	if (buf->contiguous)
+	if (buf->contiguous || !(buf->flags & ION_FLAG_CACHED))
 		return 0;
 
-	/* Page based buffers are only used by normal clients, keep them in
-	 * sync for the cpu side. */
 	for (i = 0; i < buf->npages; i++)
 		flush_dcache_page(buf->pages[i]);
 
@@ -280,11 +460,30 @@ static int alioth_ion_dmabuf_begin_cpu_access(struct dma_buf *dmabuf,
 static int alioth_ion_dmabuf_end_cpu_access(struct dma_buf *dmabuf,
 					    enum dma_data_direction dir)
 {
+	struct alioth_ion_buffer *buf = dmabuf->priv;
+	unsigned int i;
+
+	if (buf->contiguous || !(buf->flags & ION_FLAG_CACHED))
+		return 0;
+
+	for (i = 0; i < buf->npages; i++)
+		flush_dcache_page(buf->pages[i]);
+
+	return 0;
+}
+
+static int alioth_ion_dmabuf_get_flags(struct dma_buf *dmabuf,
+				       unsigned long *flags)
+{
+	struct alioth_ion_buffer *buf = dmabuf->priv;
+
+	*flags = buf->flags;
 	return 0;
 }
 
 static const struct dma_buf_ops alioth_ion_dmabuf_ops = {
 	.attach = alioth_ion_dmabuf_attach,
+	.detach = alioth_ion_dmabuf_detach,
 	.map_dma_buf = alioth_ion_dmabuf_map,
 	.unmap_dma_buf = alioth_ion_dmabuf_unmap,
 	.release = alioth_ion_dmabuf_release,
@@ -293,25 +492,17 @@ static const struct dma_buf_ops alioth_ion_dmabuf_ops = {
 	.vunmap = alioth_ion_dmabuf_vunmap,
 	.begin_cpu_access = alioth_ion_dmabuf_begin_cpu_access,
 	.end_cpu_access = alioth_ion_dmabuf_end_cpu_access,
+	.get_flags = alioth_ion_dmabuf_get_flags,
 };
 
-static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags)
+/*
+ * Export an allocated buffer as a dma_buf.  The caller owns the returned
+ * reference; on failure the buffer is freed here.
+ */
+static struct dma_buf *alioth_ion_export_buffer(struct alioth_ion_buffer *buf)
 {
-	struct alioth_ion_buffer *buf;
-	struct alioth_ion_heap *heap;
 	struct dma_buf *dmabuf;
 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
-	int fd;
-
-	heap = alioth_ion_find_heap(heap_mask);
-	if (!heap) {
-		pr_err("no heap for mask %#x\n", heap_mask);
-		return -EINVAL;
-	}
-
-	buf = alioth_ion_alloc_buffer(heap, len);
-	if (IS_ERR(buf))
-		return PTR_ERR(buf);
 
 	exp_info.ops = &alioth_ion_dmabuf_ops;
 	exp_info.size = buf->size;
@@ -322,9 +513,104 @@ static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags)
 	dmabuf = dma_buf_export(&exp_info);
 	if (IS_ERR(dmabuf)) {
 		alioth_ion_free_buffer(buf);
-		return PTR_ERR(dmabuf);
+		pr_err_ratelimited("dma_buf_export failed: %ld\n", PTR_ERR(dmabuf));
+		return dmabuf;
 	}
 	buf->dmabuf = dmabuf;
+
+	return dmabuf;
+}
+
+/*
+ * Pick the first heap of heap_mask that can serve the request and allocate
+ * len bytes from it.  Secure heaps are refused: without hyp_assign and
+ * secure CMA the memory would be plain HLOS memory that the secure world
+ * refuses (or, worse, silently runs unprotected).
+ */
+static struct alioth_ion_buffer *alioth_ion_alloc_from_mask(size_t len,
+							     u32 heap_mask,
+							     u32 flags)
+{
+	struct alioth_ion_buffer *buf = NULL;
+	struct alioth_ion_heap *heap;
+	int err = -ENOMEM;
+	int i;
+
+	if (flags & (ION_FLAG_SECURE | ION_FLAGS_CP_MASK)) {
+		pr_err_ratelimited("secure allocation rejected (mask=%#x flags=%#x, %s:%d)\n",
+				   heap_mask, flags, current->comm, current->pid);
+		return ERR_PTR(-EINVAL);
+	}
+
+	/* Same heap selection as the vendor ion: first heap of the mask that
+	 * can serve the request wins. */
+	for (i = 0; i < alioth_heap_count; i++) {
+		heap = &alioth_heaps[i];
+		if (!(heap_mask & ION_BIT(heap->id)))
+			continue;
+		if (heap->secure) {
+			pr_err_ratelimited("heap %u (%s) is secure, not supported (%s:%d)\n",
+					   heap->id, heap->name, current->comm,
+					   current->pid);
+			err = -EINVAL;
+			continue;
+		}
+		buf = alioth_ion_alloc_buffer(heap, len, flags);
+		if (!IS_ERR(buf))
+			break;
+		err = PTR_ERR(buf);
+		buf = NULL;
+	}
+
+	if (!buf) {
+		pr_err_ratelimited("no usable heap for mask %#x (len=%zu): %d\n",
+				   heap_mask, len, err);
+		return ERR_PTR(err);
+	}
+
+	return buf;
+}
+
+/*
+ * In-kernel allocation entry point, see include/linux/alioth_ion.h.
+ *
+ * The 4.19 kernel exported ion_alloc() from include/linux/ion_kernel.h and
+ * the vendor camera stack (techpack/camera, cam_mem_mgr) uses it to get a
+ * dma_buf for every ISP buffer.  6.1 has no in-kernel ion allocator, so the
+ * camera stack maps that call onto this one.  The caller owns the returned
+ * dma_buf and frees it with dma_buf_put().
+ */
+struct dma_buf *alioth_ion_alloc_dmabuf(size_t len, u32 heap_mask, u32 flags)
+{
+	struct alioth_ion_buffer *buf;
+
+	buf = alioth_ion_alloc_from_mask(len, heap_mask, flags);
+	if (IS_ERR(buf))
+		return ERR_CAST(buf);
+
+	return alioth_ion_export_buffer(buf);
+}
+
+static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags,
+			       u64 align)
+{
+	struct alioth_ion_buffer *buf;
+	struct dma_buf *dmabuf;
+	int fd;
+
+	if (align > PAGE_SIZE) {
+		if (!is_power_of_2(align))
+			return -EINVAL;
+		len = round_up(len, align);
+	}
+
+	buf = alioth_ion_alloc_from_mask(len, heap_mask, flags);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+
+	dmabuf = alioth_ion_export_buffer(buf);
+	if (IS_ERR(dmabuf))
+		return PTR_ERR(dmabuf);
 
 	fd = dma_buf_fd(dmabuf, O_CLOEXEC);
 	if (fd < 0) {
@@ -332,6 +618,10 @@ static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags)
 		/* dma_buf_put() runs release, which frees the buffer */
 		return fd;
 	}
+
+	pr_info_ratelimited("alloc len=%zu mask=%#x flags=%#lx align=%llu -> fd=%d (%s:%d)\n",
+			    dmabuf->size, heap_mask, (unsigned long)flags, align, fd,
+			    current->comm, current->pid);
 
 	return fd;
 }
@@ -341,6 +631,9 @@ static int alioth_ion_query_heaps(struct ion_heap_query *query)
 	struct ion_heap_data __user *buffer = u64_to_user_ptr(query->heaps);
 	struct ion_heap_data hdata;
 	int i, cnt = 0;
+
+	if (query->reserved0 || query->reserved1 || query->reserved2)
+		return -EINVAL;
 
 	if (!buffer) {
 		query->cnt = alioth_heap_count;
@@ -364,56 +657,107 @@ static int alioth_ion_query_heaps(struct ion_heap_query *query)
 	return 0;
 }
 
+/*
+ * ION_IOC_PREFETCH/ION_IOC_DRAIN only exist to grow or shrink the page pools of
+ * the secure system heap, which this shim does not have.  Userspace treats them
+ * as hints, so answering "done" is the correct no-op.
+ */
+static long alioth_ion_ioctl_msm(unsigned int nr)
+{
+	switch (nr) {
+	case 3:	/* ION_IOC_PREFETCH */
+	case 4:	/* ION_IOC_DRAIN */
+		pr_debug("heap prefetch/drain is a no-op\n");
+		return 0;
+	default:
+		return -ENOTTY;
+	}
+}
+
+static long alioth_ion_ioctl_alloc(unsigned int size, void __user *argp)
+{
+	union {
+		struct ion_allocation_data v1;
+		struct ion_allocation_data_aligned v2;
+	} d;
+	size_t len;
+	u64 align = 0;
+	u32 mask, flags;
+	int fd;
+
+	if (size != sizeof(d.v1) && size != sizeof(d.v2))
+		return -EINVAL;
+
+	if (copy_from_user(&d, argp, size))
+		return -EFAULT;
+
+	if (size == sizeof(d.v2)) {
+		len = d.v2.len;
+		align = d.v2.align;
+		mask = d.v2.heap_id_mask;
+		flags = d.v2.flags;
+	} else {
+		len = d.v1.len;
+		mask = d.v1.heap_id_mask;
+		flags = d.v1.flags;
+	}
+
+	fd = alioth_ion_alloc_fd(len, mask, flags, align);
+	if (fd < 0)
+		return fd;
+
+	if (size == sizeof(d.v2))
+		d.v2.fd = fd;
+	else
+		d.v1.fd = fd;
+
+	if (copy_to_user(argp, &d, size))
+		return -EFAULT;
+
+	return 0;
+}
+
 static long alioth_ion_ioctl(struct file *filp, unsigned int cmd,
 			     unsigned long arg)
 {
-	union {
-		struct ion_allocation_data alloc;
-		struct ion_heap_query query;
-	} data;
-	unsigned int dir;
-	int ret = 0;
+	void __user *argp = (void __user *)arg;
+	struct ion_heap_query query;
+	int ret;
 
-	if (_IOC_SIZE(cmd) > sizeof(data))
+	if (_IOC_SIZE(cmd) > sizeof(struct ion_allocation_data_aligned))
 		return -EINVAL;
 
-	dir = _IOC_DIR(cmd);
-
-	if (copy_from_user(&data, (void __user *)arg, _IOC_SIZE(cmd)))
-		return -EFAULT;
-
-	switch (cmd) {
-	case ION_IOC_ALLOC: {
-		int fd;
-
-		fd = alioth_ion_alloc_fd(data.alloc.len,
-					 data.alloc.heap_id_mask,
-					 data.alloc.flags);
-		if (fd < 0) {
-			pr_err("alloc len=%llu mask=%#x failed: %d\n",
-			       data.alloc.len, data.alloc.heap_id_mask, fd);
-			return fd;
+	switch (_IOC_TYPE(cmd)) {
+	case ION_IOC_MAGIC:
+		switch (_IOC_NR(cmd)) {
+		case 0:		/* ION_IOC_ALLOC, 24 or 32 byte argument */
+			return alioth_ion_ioctl_alloc(_IOC_SIZE(cmd), argp);
+		case 8:		/* ION_IOC_HEAP_QUERY */
+			if (_IOC_SIZE(cmd) != sizeof(query))
+				return -EINVAL;
+			if (copy_from_user(&query, argp, sizeof(query)))
+				return -EFAULT;
+			ret = alioth_ion_query_heaps(&query);
+			if (ret)
+				return ret;
+			if (copy_to_user(argp, &query, sizeof(query)))
+				return -EFAULT;
+			return 0;
+		default:
+			/*
+			 * Legacy handle ABI (FREE/MAP/SHARE/IMPORT/SYNC) and
+			 * the QCOM modular-heap probe: -ENOTTY is the answer
+			 * libion expects from a dma-buf fd based kernel.
+			 */
+			pr_info_ratelimited("unimplemented ion ioctl %#x (%s:%d)\n",
+					    cmd, current->comm, current->pid);
+			return -ENOTTY;
 		}
-		pr_info("alloc len=%llu mask=%#x -> fd=%d (%s:%d)\n",
-			data.alloc.len, data.alloc.heap_id_mask, fd,
-			current->comm, current->pid);
-		data.alloc.fd = fd;
-		break;
-	}
-	case ION_IOC_HEAP_QUERY:
-		ret = alioth_ion_query_heaps(&data.query);
-		break;
+	case ION_IOC_MSM_MAGIC:
+		return alioth_ion_ioctl_msm(_IOC_NR(cmd));
 	default:
-		pr_err("unknown ioctl %#x (%s:%d)\n", cmd, current->comm,
-		       current->pid);
 		return -ENOTTY;
 	}
-
-	if ((dir & _IOC_READ) &&
-	    copy_to_user((void __user *)arg, &data, _IOC_SIZE(cmd)))
-		return -EFAULT;
-
-	return ret;
 }
 
 static int alioth_ion_open(struct inode *inode, struct file *file)
@@ -503,12 +847,15 @@ static int alioth_ion_probe(struct platform_device *pdev)
 
 		alioth_heaps[count].id = id;
 		alioth_heaps[count].type = alioth_ion_type_from_name(type_name);
+		alioth_heaps[count].secure =
+			alioth_ion_type_is_secure(alioth_heaps[count].type);
 		strscpy(alioth_heaps[count].name, type_name,
 			sizeof(alioth_heaps[count].name));
 		alioth_heaps[count].dev = &cdev->dev;
 		alioth_heaps[count].contiguous = contiguous;
-		pr_info("heap %u (%s): %s\n", id, type_name,
-			contiguous ? "contiguous" : "pages");
+		pr_info("heap %u (%s): %s%s\n", id, type_name,
+			contiguous ? "contiguous" : "pages",
+			alioth_heaps[count].secure ? " [secure, alloc rejected]" : "");
 		count++;
 	}
 
@@ -570,8 +917,8 @@ static void alioth_ion_diag(struct work_struct *work)
 		path_put(&path);
 
 	heap = alioth_ion_find_heap(ION_BIT(ION_QSECOM_HEAP_ID));
-	if (heap) {
-		buf = alioth_ion_alloc_buffer(heap, PAGE_SIZE);
+	if (heap && !heap->secure) {
+		buf = alioth_ion_alloc_buffer(heap, PAGE_SIZE, 0);
 		if (IS_ERR(buf)) {
 			alloc = PTR_ERR(buf);
 			buf = NULL;
@@ -584,8 +931,9 @@ static void alioth_ion_diag(struct work_struct *work)
 		alioth_ion_probe_ret, alioth_heap_count, alioth_ion_misc_ok,
 		present, alloc);
 	for (i = 0; i < alioth_heap_count; i++)
-		pr_cont(" %u:%s", alioth_heaps[i].id,
-			alioth_heaps[i].contiguous ? "cma" : "pages");
+		pr_cont(" %u:%s%s", alioth_heaps[i].id,
+			alioth_heaps[i].contiguous ? "cma" : "pages",
+			alioth_heaps[i].secure ? "*" : "");
 	pr_cont("\n");
 
 	if (buf)

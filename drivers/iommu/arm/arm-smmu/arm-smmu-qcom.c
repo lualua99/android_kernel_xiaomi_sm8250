@@ -270,6 +270,7 @@ static int qcom_smmu_cfg_probe(struct arm_smmu_device *smmu)
 	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
 	unsigned int last_s2cr;
 	u32 reg;
+	u32 orig;
 	u32 smr;
 	int i;
 
@@ -302,27 +303,53 @@ static int qcom_smmu_cfg_probe(struct arm_smmu_device *smmu)
 	 * register. Perform a write to S2CR to detect if this is the case and
 	 * if so reserve a context bank to emulate bypass streams.
 	 */
+	orig = arm_smmu_gr0_read(smmu, last_s2cr);
 	reg = FIELD_PREP(ARM_SMMU_S2CR_TYPE, S2CR_TYPE_BYPASS) |
 	      FIELD_PREP(ARM_SMMU_S2CR_CBNDX, 0xff) |
 	      FIELD_PREP(ARM_SMMU_S2CR_PRIVCFG, S2CR_PRIVCFG_DEFAULT);
 	arm_smmu_gr0_write(smmu, last_s2cr, reg);
 	reg = arm_smmu_gr0_read(smmu, last_s2cr);
 	if (FIELD_GET(ARM_SMMU_S2CR_TYPE, reg) != S2CR_TYPE_BYPASS) {
-		qsmmu->bypass_quirk = true;
-		qsmmu->bypass_cbndx = smmu->num_context_banks - 1;
+		/*
+		 * With "qcom,skip-init" the context banks are the firmware's:
+		 * taking the last one to emulate bypass would disable a bank
+		 * that may be translating live traffic right now.  Leave it
+		 * alone and accept that streams we would have bypassed surface
+		 * as FAULT - the streams this driver attaches get an explicit
+		 * transition entry anyway.
+		 */
+		if (smmu->options & ARM_SMMU_OPT_SKIP_INIT) {
+			dev_warn(smmu->dev,
+				 "S2CR bypass quirk detected, but leaving the firmware's context banks alone\n");
+		} else {
+			qsmmu->bypass_quirk = true;
+			qsmmu->bypass_cbndx = smmu->num_context_banks - 1;
 
-		set_bit(qsmmu->bypass_cbndx, smmu->context_map);
+			set_bit(qsmmu->bypass_cbndx, smmu->context_map);
 
-		arm_smmu_cb_write(smmu, qsmmu->bypass_cbndx, ARM_SMMU_CB_SCTLR, 0);
+			arm_smmu_cb_write(smmu, qsmmu->bypass_cbndx,
+					  ARM_SMMU_CB_SCTLR, 0);
 
-		reg = FIELD_PREP(ARM_SMMU_CBAR_TYPE, CBAR_TYPE_S1_TRANS_S2_BYPASS);
-		arm_smmu_gr1_write(smmu, ARM_SMMU_GR1_CBAR(qsmmu->bypass_cbndx), reg);
+			reg = FIELD_PREP(ARM_SMMU_CBAR_TYPE,
+					 CBAR_TYPE_S1_TRANS_S2_BYPASS);
+			arm_smmu_gr1_write(smmu,
+					   ARM_SMMU_GR1_CBAR(qsmmu->bypass_cbndx),
+					   reg);
 
-		if (smmu->num_mapping_groups > 128) {
-			dev_notice(smmu->dev, "\tLimiting the stream matching groups to 128\n");
-			smmu->num_mapping_groups = 128;
+			if (smmu->num_mapping_groups > 128) {
+				dev_notice(smmu->dev, "\tLimiting the stream matching groups to 128\n");
+				smmu->num_mapping_groups = 128;
+			}
 		}
 	}
+
+	/*
+	 * The probe above only borrowed the last stream mapping group; with
+	 * "qcom,skip-init" nothing rewrites it later, so put the firmware's
+	 * entry back.
+	 */
+	if (smmu->options & ARM_SMMU_OPT_SKIP_INIT)
+		arm_smmu_gr0_write(smmu, last_s2cr, orig);
 
 	for (i = 0; i < smmu->num_mapping_groups; i++) {
 		smr = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_SMR(i));
@@ -396,6 +423,12 @@ static int qcom_sdm845_smmu500_reset(struct arm_smmu_device *smmu)
 	 * such as MTP and db845, whose firmwares implement secure monitor
 	 * call handlers to turn on/off the wait-for-safe logic.
 	 */
+	if (!qcom_scm_is_available()) {
+		dev_warn(smmu->dev,
+			 "no secure monitor, cannot turn off the SAFE logic\n");
+		return 0;
+	}
+
 	ret = qcom_scm_qsmmu500_wait_safe_toggle(0);
 	if (ret)
 		dev_warn(smmu->dev, "Failed to turn off SAFE logic\n");
@@ -439,18 +472,20 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
 	struct qcom_smmu *qsmmu;
 
 	/*
-	 * Check to make sure qcom_scm has finished probing.
+	 * Upstream defers every Qualcomm SMMU until qcom_scm has probed, because
+	 * some of the firmware handshakes go through the secure monitor.  On alioth
+	 * there is no secure monitor to talk to: the vendor DTB describes none, and
+	 * adding the upstream "qcom,scm" node makes the secure monitor reset this
+	 * device in a loop (measured, twice, with nothing logged), so
+	 * qcom_scm_is_available() can never become true and the deferral is
+	 * permanent - that is the "Driver arm-smmu requests probe deferral" line
+	 * that kept platform_bus_type.iommu_ops NULL for the whole port.
 	 *
-	 * On alioth this always fails: the vendor DTB describes no secure monitor,
-	 * and adding the upstream qcom,scm node makes the secure monitor reset the
-	 * device in a loop (measured, with no panic logged).  Letting the SMMU bind
-	 * anyway is worse - the kernel then hangs before late_initcall.  So the SMMU
-	 * stays deferred on this board and the display uses the phys-contiguous
-	 * fallback in msm_kms_init_aspace() instead.
+	 * The only SCM call in this file is the SDM845 wait-for-safe toggle in
+	 * qcom_sdm845_smmu500_reset(), which is gated on the SDM845 compatible and
+	 * never runs on SM8250 (and now checks for itself that SCM is really there).
+	 * So do not wait for something that will not come: bind the SMMU instead.
 	 */
-	if (!qcom_scm_is_available())
-		return ERR_PTR(-EPROBE_DEFER);
-
 	qsmmu = devm_krealloc(smmu->dev, smmu, sizeof(*qsmmu), GFP_KERNEL);
 	if (!qsmmu)
 		return ERR_PTR(-ENOMEM);

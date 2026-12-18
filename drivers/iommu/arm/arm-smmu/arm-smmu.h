@@ -297,6 +297,15 @@ struct arm_smmu_device {
 #define ARM_SMMU_FEAT_EXIDS		(1 << 12)
 	u32				features;
 
+/*
+ * Implementation options, taken from the DT.  These are the vendor
+ * (msm-4.19) arm-smmu driver's properties; keeping the same names lets the
+ * vendor DTB describe this hardware as it always has.
+ */
+#define ARM_SMMU_OPT_SKIP_INIT		(1 << 0)
+#define ARM_SMMU_OPT_3LVL_TABLES	(1 << 1)
+	u32				options;
+
 	enum arm_smmu_arch_version	version;
 	enum arm_smmu_implementation	model;
 	const struct arm_smmu_impl	*impl;

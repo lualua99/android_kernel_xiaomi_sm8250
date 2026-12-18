@@ -125,6 +125,32 @@ static int server_match(const struct qrtr_server *srv,
 	return (srv->instance & ifilter) == f->instance;
 }
 
+static bool qrtr_ns_forward_lookups = true;
+module_param_named(forward_lookups, qrtr_ns_forward_lookups, bool, 0644);
+MODULE_PARM_DESC(forward_lookups,
+		 "Forward client lookups to the remote nodes as well (needed by firmware whose name service only answers lookups it receives)");
+
+/* Broadcast a client lookup to all remote nodes. */
+static int lookup_forward(unsigned int service, unsigned int instance)
+{
+	struct qrtr_ctrl_pkt pkt;
+	struct msghdr msg = { };
+	struct kvec iv;
+
+	iv.iov_base = &pkt;
+	iv.iov_len = sizeof(pkt);
+
+	memset(&pkt, 0, sizeof(pkt));
+	pkt.cmd = cpu_to_le32(QRTR_TYPE_NEW_LOOKUP);
+	pkt.server.service = cpu_to_le32(service);
+	pkt.server.instance = cpu_to_le32(instance);
+
+	msg.msg_name = (struct sockaddr *)&qrtr_ns.bcast_sq;
+	msg.msg_namelen = sizeof(qrtr_ns.bcast_sq);
+
+	return kernel_sendmsg(qrtr_ns.sock, &msg, &iv, 1, sizeof(pkt));
+}
+
 static int service_announce_new(struct sockaddr_qrtr *dest,
 				struct qrtr_server *srv)
 {
@@ -571,6 +597,24 @@ static int ctrl_cmd_new_lookup(struct sockaddr_qrtr *from,
 	/* Accept only local observers */
 	if (from->sq_node != qrtr_ns.local_node)
 		return -EINVAL;
+
+	/*
+	 * Our own forwarded lookups are broadcast back to the local node, so
+	 * they arrive here as well.  They carry the name service port as
+	 * source; ignore them instead of creating another lookup entry.
+	 */
+	if (from->sq_port == QRTR_PORT_CTRL)
+		return 0;
+
+	/*
+	 * Also ask the remote name services: firmware built for the downstream
+	 * stack (e.g. the external modem that hosts QMI LOC) only answers
+	 * lookups it receives and does not push service announcements of its
+	 * own.  Whatever it answers comes back as NEW_SERVER and is relayed to
+	 * this lookup by ctrl_cmd_new_server().
+	 */
+	if (qrtr_ns_forward_lookups && lookup_forward(service, instance) < 0)
+		pr_err_ratelimited("failed to forward lookup\n");
 
 	if (qrtr_ns.lookup_count >= QRTR_NS_MAX_LOOKUPS) {
 		pr_err_ratelimited("QRTR client node exceeds max lookup limit!\n");

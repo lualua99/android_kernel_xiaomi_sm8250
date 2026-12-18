@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Focaltech Touchscreen driver configuration
+#
+
+config TOUCHSCREEN_FOCALTECH
+	tristate "FocalTech FT3658 SPI touchscreen"
+	depends on SPI_MASTER
+	help
+	  Say Y here if you have a FocalTech FT3658 touch panel connected
+	  over SPI (Redmi K40 / alioth uses this one, DT node
+	  "focaltech,fts" under &qupv3_se4_spi).
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called focaltech_touch.
+
+config TOUCHSCREEN_SUPPORT_NEW_GAME_MODE
+	bool "Touch support new game mode"
+	depends on TOUCHSCREEN_FOCALTECH
+	default n
+	help
+	  Say Y here if the device supports the new game mode.
+
+	  If not support, say N.

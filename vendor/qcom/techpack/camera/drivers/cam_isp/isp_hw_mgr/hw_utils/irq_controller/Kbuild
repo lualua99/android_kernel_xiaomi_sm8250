@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/drivers/cam_utils
+
+obj-$(CONFIG_SPECTRA_CAMERA_ISP) += cam_irq_controller.o

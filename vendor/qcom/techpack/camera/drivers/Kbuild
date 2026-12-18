@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Build order follows the 4.19 tree and the phase-1 dependency order:
+# cam_utils (cam_io/cam_debug/cam_soc_util) -> cam_core (context/node/subdev)
+# -> cam_sync -> cam_smmu -> cam_cpas -> cam_cdm -> cam_req_mgr (media node).
+#
+# cam_req_mgr is kept last because it links against every layer below it.
+
+# The 4.19 tree injected these two paths from techpack/camera/Makefile via
+# LINUXINCLUDE, so every module could write both <media/cam_defs.h> and
+# <uapi/media/cam_defs.h>.  subdir-ccflags-y reproduces that globally instead
+# of repeating the two -I flags in each of the nine per-module Kbuild files.
+subdir-ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/include
+subdir-ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/include/uapi
+
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_utils/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_core/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_sync/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_smmu/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_cpas/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_cdm/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_req_mgr/
+
+# --- phase 2: hardware modules -------------------------------------------
+#
+# Every phase-2 module gets its own switch so a bring-up blocker in one block
+# (e.g. the SCM call in the ISP streaming path) can be isolated without losing
+# the rest of the camera stack.  The dependency order mirrors the 4.19 tree:
+#
+#   cam_isp          -> cam_core/cam_utils/cam_req_mgr/cam_smmu/cam_sync/...
+#   cam_sensor_module-> cam_core/cam_utils/cam_req_mgr/cam_smmu/cam_cpas
+#   cam_jpeg/cam_fd/cam_lrme -> cam_core/cam_utils/cam_req_mgr/cam_smmu/
+#                               cam_sync/cam_cdm/cam_cpas
+#   cam_icp          -> cam_core/cam_utils/cam_req_mgr/cam_smmu/cam_sync/cam_cpas
+#   cam_cust         -> cam_isp (pulls in the ISP hw-manager headers and the
+#                               custom hw manager sits on top of that interface)
+#
+# None of them is required for the phase-1 framework (cam_req_mgr) to come up.
+obj-$(CONFIG_SPECTRA_CAMERA_ISP) += cam_isp/
+obj-$(CONFIG_SPECTRA_CAMERA_SENSOR) += cam_sensor_module/
+obj-$(CONFIG_SPECTRA_CAMERA_JPEG) += cam_jpeg/
+obj-$(CONFIG_SPECTRA_CAMERA_FD) += cam_fd/
+obj-$(CONFIG_SPECTRA_CAMERA_LRME) += cam_lrme/
+obj-$(CONFIG_SPECTRA_CAMERA_ICP) += cam_icp/
+obj-$(CONFIG_SPECTRA_CAMERA_CUST) += cam_cust/

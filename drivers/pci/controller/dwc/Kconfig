@@ -188,6 +188,36 @@ config PCIE_QCOM_EP
 	  to work in endpoint mode. The PCIe controller uses the DesignWare core
 	  plus Qualcomm-specific hardware wrappers.
 
+config PCI_MSM
+	bool "Qualcomm PCIe root complex (vendor pci-msm)"
+	depends on OF && (ARCH_QCOM || COMPILE_TEST)
+	depends on PCI
+	select CRC8
+	help
+	  Say Y here to enable the Qualcomm downstream PCIe root complex driver
+	  ("pci-msm") used by the vendor 4.19 kernel for SM8250/alioth.
+
+	  This is NOT the same driver as PCIE_QCOM above.  PCIE_QCOM drives the
+	  DesignWare core through the generic DWC host layer, whereas pci-msm
+	  talks to the Qualcomm PARF/PHY register blocks directly, implements
+	  its own config-space accessor, brings up the QMP/Synopsys PHY from the
+	  driver itself (`qcom,pcie-phy-ver` sequences) and exposes the vendor
+	  MHI/IPA-facing client API (msm_pcie_register_event & friends).
+
+	  The alioth WLAN chip (QCA6390, 17cb:1101) sits behind PCIe RC0 and is
+	  described by `compatible = "qcom,pci-msm"` in kona-pcie.dtsi, so this
+	  driver is required for WLAN to be probed at all.
+
+config PCI_MSM_MSI
+	bool "Qualcomm pci-msm MSI controller"
+	depends on PCI_MSM
+	depends on PCI_MSI_IRQ_DOMAIN
+	help
+	  Say Y here to enable MSI support for the vendor pci-msm root complex
+	  driver.  The QCA6390 needs MSI to raise interrupts, so a working BAR
+	  assignment without this gets you an enumerated device that cannot
+	  interrupt.
+
 config PCIE_ARMADA_8K
 	bool "Marvell Armada-8K PCIe controller"
 	depends on ARCH_MVEBU || COMPILE_TEST

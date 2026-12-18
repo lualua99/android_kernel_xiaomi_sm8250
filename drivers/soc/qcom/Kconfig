@@ -70,6 +70,16 @@ config QCOM_LLCC
 	  SDM845. This provides interfaces to clients that use the LLCC.
 	  Say yes here to enable LLCC slice driver.
 
+config QCOM_LLCC_PERFMON
+	tristate "Qualcomm Technologies, Inc. LLCC Perfmon driver"
+	depends on QCOM_LLCC
+	help
+	  This option enables driver for LLCC Performance monitor block. Using
+	  this various events in different LLCC sub ports can be monitored.
+	  This is used for performance and debug activity and exports sysfs
+	  interface. sysfs interface is used to configure and dump the LLCC
+	  performance events.
+
 config QCOM_KRYO_L2_ACCESSORS
 	bool
 	depends on ARCH_QCOM && ARM64 || COMPILE_TEST
@@ -258,6 +268,37 @@ config QCOM_SCM_LEGACY
 	  It also builds the qtee shared-memory bridge used to pass the
 	  extra SCM arguments.
 
+config QCOM_SCM_LEGACY_PAS
+	bool "Alioth: run the qcom_scm PAS API on the legacy SCM stack"
+	depends on QCOM_SCM_LEGACY && QCOM_SCM
+	default y
+	help
+	  Expose drivers/soc/qcom/scm.c (the QTI vendor ABI that this board's
+	  secure monitor actually implements) through drivers/firmware/
+	  qcom_scm.c, so qcom_scm_is_available() becomes true without a
+	  "qcom,scm" device tree node and the PAS calls used by remoteproc
+	  (ADSP), the ICE capability probes and arm-smmu-qcom have a transport.
+
+	  The SMC itself is still issued by scm_call2(), including the 4.19
+	  SCM_INTERRUPTED register write-back resume; the upstream qcom_scm-64.c
+	  resume path is not used (it hangs EL3 on this firmware).
+
+	  Say N to restore the old behaviour where qcom_scm_is_available() is
+	  false and every PAS consumer keeps deferring forever.  It can also be
+	  disabled at boot with scm_pas.disabled=1.
+config ALIOTH_PAS_LEGACY
+	bool "Alioth PAS (PIL) firmware authentication via legacy SCM"
+	depends on QCOM_SCM_LEGACY
+	depends on QCOM_MDT_LOADER
+	help
+	  Issue the SCM_SVC_PIL firmware authentication commands
+	  (init image / mem setup / auth and reset / shutdown) through the
+	  legacy scm_call2() interface instead of the DT-based qcom_scm
+	  driver, whose probe resets this device.  Used by qcom_q6v5_pas
+	  when qcom_scm is unavailable, so ADSP/SLPI/CDSP can actually be
+	  authenticated.  Argument packs are copied from vendor 4.19
+	  drivers/soc/qcom/subsys-pil-tz.c.
+
 config ALIOTH_CRYPTO_QTI
 	bool "Alioth QTI inline crypto via legacy SCM"
 	depends on QCOM_SCM_LEGACY
@@ -296,5 +337,43 @@ config ALIOTH_TZ_LOG
 	  PS_HOLD" question gets an answer from the secure side.  Read-only:
 	  no register writes, no shared memory, no encrypted log (this chip's
 	  TZ does not implement 0x3200010B, so the plain area is used).
+
+source "drivers/soc/qcom/esoc/Kconfig"
+
+config ALIOTH_MSM_BUS_ICC
+	bool "alioth: msm_bus -> interconnect compatibility layer"
+	depends on ARCH_QCOM || COMPILE_TEST
+	help
+	  Vendor 4.19 drivers (kgsl, camera techpack, WLAN, display) vote for
+	  DDR/NoC bandwidth through msm_bus.  Upstream 6.1 only has the
+	  interconnect (icc) framework.  This option builds an adapter that
+	  parses the same "qcom,msm-bus,*" device-tree tables the vendor kernel
+	  uses and can forward the votes to icc providers.
+
+	  The runtime default is off (alioth_msm_bus.mode=0), which keeps the
+	  old "no pdata, never vote" behaviour.  Boot with
+	  alioth_msm_bus.mode=1 to let the vendor drivers find their bus tables
+	  again (votes are only recorded in debugfs), or mode=2 to vote through
+	  interconnect where a provider exists.
+
+	  Say N to remove the adapter entirely and go back to the static no-op
+	  stubs in <linux/msm-bus.h>.
+config QPNP_REVID
+	tristate "QPNP Revision ID Peripheral"
+	depends on SPMI
+	help
+	  Say 'y' here to include support for the Qualcomm Technologies, Inc.
+	  QPNP REVID peripheral. REVID prints out the PMIC type and revision
+	  numbers in the kernel log along with the PMIC option status. The PMIC
+	  type is mapped to a QTI chip part number and logged as well.
+
+config QPNP_PBS
+	tristate "PBS trigger support for QPNP PMIC"
+	depends on SPMI
+	help
+	  This driver supports configuring software PBS trigger event through PBS
+	  RAM on Qualcomm Technologies, Inc. QPNP PMICs. This module provides
+	  the APIs to the client drivers that wants to send the PBS trigger
+	  event to the PBS RAM.
 
 endmenu

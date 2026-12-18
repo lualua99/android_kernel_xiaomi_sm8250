@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+obj-$(CONFIG_SPECTRA_CAMERA_ISP) += ife_csid_hw/
+obj-$(CONFIG_SPECTRA_CAMERA_ISP) += vfe_hw/

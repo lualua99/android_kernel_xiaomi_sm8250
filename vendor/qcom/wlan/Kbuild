@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Qualcomm WLAN stack ported from the 4.19 alioth tree.
+#
+# Include order matters: the vendored headers (include/net/cnss*.h,
+# include/linux/{ipc_logging,esoc_client,msm_pcie}.h, mhi/mhi.h) are only
+# reachable through these -I flags.
+
+subdir-ccflags-y += -I$(srctree)/vendor/qcom/wlan/compat/include
+subdir-ccflags-y += -I$(srctree)/vendor/qcom/wlan/mhi/include
+
+obj-$(CONFIG_IPC_LOGGING)		+= ipc_logging/
+obj-$(CONFIG_QCOM_WLAN_VENDOR_MHI)	+= mhi/
+obj-$(CONFIG_WCNSS_MEM_PRE_ALLOC)	+= cnss_prealloc/
+obj-$(CONFIG_CNSS_UTILS)		+= cnss_utils/
+obj-$(CONFIG_CNSS_GENL)			+= cnss_genl/
+obj-$(CONFIG_CNSS2)			+= compat/
+obj-$(CONFIG_CNSS2)			+= cnss2/
+obj-$(CONFIG_QCA_CLD_WLAN)		+= qcacld-3.0/
