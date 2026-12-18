@@ -253,8 +253,10 @@ CONFIG_NET_ACT_GACT=m
 CONFIG_NET_ACT_MIRRED=m
 CONFIG_NET_ACT_GATE=m
 CONFIG_DNS_RESOLVER=y
-CONFIG_QRTR_SMD=m
-CONFIG_QRTR_TUN=m
+CONFIG_QRTR=y
+CONFIG_QRTR_SMD=y
+CONFIG_QRTR_MHI=y
+CONFIG_QRTR_TUN=y
 CONFIG_CAN=m
 CONFIG_BT=m
 CONFIG_BT_HIDP=m
@@ -282,6 +284,8 @@ CONFIG_NFC_NCI=m
 CONFIG_NFC_S3FWRN5_I2C=m
 # Vendor QTI NCI driver (chardev /dev/nq-nci, no NFC core needed)
 CONFIG_NFC_NQ=y
+CONFIG_MHI_BUS=y
+CONFIG_MHI_BUS_PCI_GENERIC=y
 CONFIG_PCI=y
 CONFIG_PCIEPORTBUS=y
 CONFIG_PCIEAER=y
@@ -1674,8 +1678,7 @@ CONFIG_MDM_DBG_REQ_ENG=y
 # by this.  =y is required: boot.img is built-in only, no insmod.
 CONFIG_QPNP_PON=y
 # MHI over PCIe2 is how the SDX55M is reached (no vendor mhi_arch_qcom here,
-# the upstream PCIe host driver is the transport).  All =y for the same reason.
-CONFIG_MHI_BUS=y
-CONFIG_MHI_BUS_PCI_GENERIC=y
-CONFIG_QRTR=y
-CONFIG_QRTR_MHI=y
+# the upstream PCIe host driver is the transport).  CONFIG_MHI_BUS=y and
+# CONFIG_MHI_BUS_PCI_GENERIC=y are set up above, next to the other PCIe
+# options, so the modem's MHI transport is built in (boot.img is built-in
+# only, no insmod).
