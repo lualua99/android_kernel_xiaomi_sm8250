@@ -635,7 +635,7 @@ def main():
                                  (hseq, int(sdiag.group(6)))))
                 continue
             merged = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
-                               r"miss=([0-9a-fx]+) ncpu=(\d+) "
+                               r"miss=([0-9a-fx]+) tick=([0-9a-fx]+) "
                                r"inflight=(-?\d+) exec=(\d+) \(slot (\d)\)",
                                rest)
             if merged:
@@ -643,9 +643,9 @@ def main():
                     int(merged.group(2)), int(merged.group(3)))
                 inflight = int(merged.group(6))
                 print("  -> sdam merged (slot %s): seq=%d t=%dms hseq=%d "
-                      "miss=%s ncpu=%d smc_inflight=%d exec=%d" %
+                      "miss=%s tick=%s smc_inflight=%d exec=%d" %
                       (merged.group(8), seq, t_ms, hseq, merged.group(4),
-                       int(merged.group(5)), inflight,
+                       merged.group(5), inflight,
                        int(merged.group(7))))
                 verdicts.append(("SMC in-flight",
                                  "YES" if inflight > 0 else "NO",
@@ -711,6 +711,28 @@ def main():
                       (t_ms, slive2.group(2)))
                 verdicts.append(("SDAM live record", "MEASURED",
                                  "t=%dms tick=%s" % (t_ms, slive2.group(2))))
+                continue
+            slive3 = re.search(r"^t=(\d+)ms rt_sts=([0-9a-fx]+)(.*)$", rest)
+            if slive3:
+                t_ms = int(slive3.group(1))
+                rt = int(slive3.group(2), 16)
+                extra = slive3.group(3).strip()
+                print("  -> sdam live (PMIC sample): t=%dms rt_sts=%#x%s" %
+                      (t_ms, rt, (" " + extra) if extra else ""))
+                if rt & 0x1:
+                    print("     -> KPDPWR_N_SET: the PMIC was being asked "
+                          "to reset through KPDPWR when the machine died")
+                    verdicts.append(("PON reset source", "KPDPWR",
+                                     "RT_STS=%#x at t=%dms" % (rt, t_ms)))
+                elif rt & 0x20:
+                    print("     -> KPDPWR_RESIN_BARK_N_SET")
+                    verdicts.append(("PON reset source", "KPDPWR_RESIN_BARK",
+                                     "RT_STS=%#x at t=%dms" % (rt, t_ms)))
+                elif rt != 0xff:
+                    print("     -> no KPDPWR/RESIN trigger latched at the "
+                          "last sample")
+                    verdicts.append(("PON reset source", "none",
+                                     "RT_STS=%#x at t=%dms" % (rt, t_ms)))
                 continue
             v1 = re.search(r"seq=(\d+) t=(\d+)ms.*\(slot ([AB])\)", rest)
             if v1:

@@ -159,6 +159,14 @@ void alioth_probe_paint_band(u32 color, unsigned int bytes);
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
 
+/* The PMIC's live reset-path status, sampled by the storage-free liveness
+ * thread and carried into the SDAM.  Implemented in alioth_pon_reason.c. */
+extern int alioth_pon_rt_sts(void);
+
+/* Per-CPU tick mask published by the liveness thread; the hang thread
+ * copies it into the merged record. */
+static u32 alioth_live_tick_mask;
+
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
 /* Private panic snapshot: the panic callback must not share alioth_logbuf with
@@ -5723,12 +5731,12 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
 		inflight = -128;
 
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 8;
+	buf[1] = 9;
 	put_unaligned_le16(alioth_sdam_slot_m_seq, buf + 2);
 	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
 	put_unaligned_le16((u16)hang_seq, buf + 8);
 	buf[10] = (u8)miss_mask;
-	buf[11] = (u8)ncpu;
+	buf[11] = (u8)READ_ONCE(alioth_live_tick_mask);
 	buf[12] = (u8)inflight;
 	buf[13] = (u8)min_t(u32, atomic_read(&alioth_user_milestone_n), 0xff);
 	buf[14] = 0;
@@ -5760,11 +5768,26 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
  * all the gauge-free space left, so the timestamp is kept as 24 bits and
  * there is no sequence number of its own.
  *
- * [0]=0xA5 [1]=9 [2..4]=t_ms (24 bit LE) [5]=tick_mask [6]=crc8 over 0..5. */
+ * [0]=0xA5 [1]=9 [2..4]=t_ms (24 bit LE) [5]=tick_mask [6]=crc8 over 0..5.
+ *
+ * The tick mask moves into the merged record (which has room); this slot
+ * now carries the PMIC's RT_STS instead, because that is the one signal
+ * that cannot be recovered after the fact: it is a LEVEL status, so the
+ * KPDPWR window in which the PMIC decides to reset is already over by the
+ * time the next boot reads it.  Polling it here is the only way to catch
+ * it.
+ *
+ * [0]=0xA5 [1]=13 [2..4]=t_ms (24 bit LE) [5]=RT_STS [6]=crc8 over 0..5. */
 static void alioth_sdam_put_live(u32 tick_mask)
 {
 	u8 buf[ALIOTH_SDAM_LIVE_LEN];
 	u32 t_ms = (u32)jiffies_to_msecs(jiffies);
+	int rt_sts = alioth_pon_rt_sts();
+
+	/* Publish the tick mask for the merged record; the hang thread is
+	 * the one that writes it, and it must not do SPMI reads of its own
+	 * (a stuck read would kill the most reliable thread we have). */
+	WRITE_ONCE(alioth_live_tick_mask, tick_mask);
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
 		return;
@@ -5773,11 +5796,11 @@ static void alioth_sdam_put_live(u32 tick_mask)
 
 	alioth_sdam_slot_live_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 9;
+	buf[1] = 13;
 	buf[2] = (u8)t_ms;
 	buf[3] = (u8)(t_ms >> 8);
 	buf[4] = (u8)(t_ms >> 16);
-	buf[5] = (u8)tick_mask;
+	buf[5] = rt_sts < 0 ? 0xff : (u8)rt_sts;
 	buf[6] = alioth_sdam_crc8(buf, 6);
 
 	if (!alioth_sdam_slot_live_ok) {
@@ -5890,7 +5913,7 @@ static void alioth_sdam_report(void)
 
 		if (alioth_sdam_read_at(off, buf, sizeof(buf)) < 0)
 			continue;
-		if (buf[0] != ALIOTH_SDAM_V1_MAGIC || buf[1] != 8 ||
+		if (buf[0] != ALIOTH_SDAM_V1_MAGIC || buf[1] != 9 ||
 		    alioth_sdam_crc8(buf, 15) != buf[15])
 			continue;
 		seq = get_unaligned_le16(buf + 2);
@@ -5906,21 +5929,24 @@ static void alioth_sdam_report(void)
 			ALIOTH_SDAM_SLOT_M1, ALIOTH_SDAM_SLOT_M2);
 	} else {
 		pr_info("alioth: sdam merged seq=%u t=%ums hseq=%u miss=%#x "
-			"ncpu=%u inflight=%d exec=%u (slot %c)\n",
+			"tick=%#x inflight=%d exec=%u (slot %c)\n",
 			best_seq, get_unaligned_le32(best + 4),
 			get_unaligned_le16(best + 8),
 			best[10], best[11], (s8)best[12], best[13],
 			best_slot == 0 ? '1' : '2');
 	}
 
-	/* LIVE (ver=9): the storage-free liveness thread's last record.
-	 * tick_mask says which CPUs still ticked. */
+	/* LIVE (ver=13): the liveness thread's last sample of the PMIC's
+	 * RT_STS.  bit0 KPDPWR_N_SET means the PMIC was being asked to
+	 * reset through KPDPWR when the machine died. */
 	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_LIVE, buf, ALIOTH_SDAM_LIVE_LEN) >= 0 &&
-	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 9 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 13 &&
 	    alioth_sdam_crc8(buf, 6) == buf[6])
-		pr_info("alioth: slive t=%ums tick=%#x\n",
+		pr_info("alioth: slive t=%ums rt_sts=%#x%s%s\n",
 			(u32)buf[2] | ((u32)buf[3] << 8) | ((u32)buf[4] << 16),
-			buf[5]);
+			buf[5],
+			(buf[5] & 0x1) ? " KPDPWR_N_SET" : "",
+			(buf[5] & 0x20) ? " KPDPWR_RESIN_BARK_N_SET" : "");
 
 	/* Slot F (ver=10): the kernel shutdown record.  Present means the
 	 * kernel itself called kernel_restart()/kernel_power_off()/

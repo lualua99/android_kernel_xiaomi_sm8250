@@ -114,9 +114,16 @@
 #define ALIOTH_PON_PS_HOLD_RST_CTL2	0x5b
 #define ALIOTH_PON_TRIGGER_EN		0x80
 
-/* RT_STS bits, vendor qpnp-power-on.c:113 and :117. */
-#define ALIOTH_PON_KPDPWR_N_SET	BIT(0)
-#define ALIOTH_PON_RESIN_BARK_N_SET	BIT(5)
+/* RT_STS bits, vendor qpnp-power-on.c:113-117.  These are LEVEL status,
+ * not latched events: the vendor reads them to decide whether the power key
+ * is currently pressed.  A KPDPWR event therefore lasts only as long as the
+ * PMIC's S2 timer, and is gone by the next boot -- which is why the SDAM
+ * probe has to poll this register instead of reading it once at probe. */
+#define ALIOTH_PON_KPDPWR_N_SET		BIT(0)
+#define ALIOTH_PON_RESIN_N_SET		BIT(1)
+#define ALIOTH_PON_CBLPWR_N_SET		BIT(2)
+#define ALIOTH_PON_RESIN_BARK_N_SET	BIT(4)
+#define ALIOTH_PON_KPDPWR_RESIN_BARK_N_SET BIT(5)
 
 /* qpnp_pon_reason[], vendor qpnp-power-on.c:251-259 (PON_REASON1 bits). */
 static const char * const qpnp_pon_reason[] = {
@@ -208,6 +215,35 @@ static void alioth_pon_bank(struct device *dev, struct regmap *regmap,
 		 kp_s1, kp_s2, kp_ctl, kp_ctl2, wd_ctl, wd_ctl2,
 		 psh_ctl, psh_ctl2, trig_en, dev_name(dev->parent));
 }
+
+/*
+ * The PMIC that actually reset us is the one that latched POFF_REASON1
+ * bit1 (PS_HOLD).  Its RT_STS is the register worth polling: the PMIC
+ * resets through KPDPWR within its S2 timer, and RT_STS is a level status
+ * that is already back to idle by the time the next boot reads it.  So the
+ * SDAM probe polls this instead of reading it once.
+ */
+static struct regmap *alioth_pon_reset_regmap;
+static u32 alioth_pon_reset_base;
+
+static void alioth_pon_cache_reset_pmic(struct regmap *regmap, u32 base)
+{
+	alioth_pon_reset_regmap = regmap;
+	alioth_pon_reset_base = base;
+}
+
+/*
+ * Current RT_STS of the reset PMIC, or -1 if it is not known yet.
+ * Callers poll this; the value must be sampled, not cached.
+ */
+int alioth_pon_rt_sts(void)
+{
+	if (!alioth_pon_reset_regmap)
+		return -1;
+	return (int)alioth_pon_rd(alioth_pon_reset_regmap,
+				  alioth_pon_reset_base + ALIOTH_PON_RT_STS);
+}
+EXPORT_SYMBOL_GPL(alioth_pon_rt_sts);
 
 /*
  * qpnp_poff_reason[], copied verbatim from vendor
@@ -321,6 +357,7 @@ static int alioth_pon_reason_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct regmap *regmap;
 	unsigned int subtype = 0;
+	unsigned int poff1, poff_off = 0;
 	u32 base = 0;
 	int rc;
 
@@ -361,8 +398,15 @@ static int alioth_pon_reason_probe(struct platform_device *pdev)
 		/* Unknown layout: read both, do not pick one silently. */
 		alioth_pon_print(dev, regmap, base, 0x0c, 0);
 		alioth_pon_print(dev, regmap, base, 0xc5, 0);
+		poff_off = 0x0c;
 	}
 	alioth_pon_bank(dev, regmap, base, subtype);
+
+	/* POFF_REASON1 bit1 is PS_HOLD: the PMIC that latched it is the one
+	 * that cut the power, so its RT_STS is the one to poll. */
+	poff1 = alioth_pon_rd(regmap, base + poff_off);
+	if (poff1 != 0xff && (poff1 & 0x2))
+		alioth_pon_cache_reset_pmic(regmap, base);
 
 	return 0;
 }
