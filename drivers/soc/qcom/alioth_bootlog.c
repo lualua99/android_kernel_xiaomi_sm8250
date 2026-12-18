@@ -160,6 +160,7 @@ static void alioth_sdam_put_hang(u32 hang_seq, u32 miss_mask, u32 ncpu,
 				 u32 miss_total);
 static void alioth_sdam_put_diag(u32 hang_seq, u32 miss_mask, u32 ncpu,
 				 u32 miss_total);
+static void alioth_sdam_put_shutdown(u8 reason, u8 state);
 
 static const char alioth_hdr[] = "==== alioth bootlog ====\n";
 static char *alioth_logbuf;
@@ -3289,6 +3290,15 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	size_t hlen = sizeof(alioth_hdr) - 1;
 	size_t len;
 
+	/* kernel_restart()/kernel_power_off()/kernel_halt() call
+	 * kmsg_dump(KMSG_DUMP_SHUTDOWN) before machine_restart() disables
+	 * IRQs and stops the other CPUs, so the SDAM write can still sleep
+	 * here.  This is the only point on the restart path where the kernel
+	 * can leave a cross-reset record that it initiated the shutdown.
+	 * PANIC/OOPS run in atomic context and must not touch SDAM. */
+	if (reason == KMSG_DUMP_SHUTDOWN)
+		alioth_sdam_put_shutdown((u8)reason, (u8)system_state);
+
 	if (!alioth_panicbuf)
 		return;
 	memcpy(alioth_panicbuf, alioth_hdr, hlen);
@@ -5529,6 +5539,13 @@ static void __init alioth_report_wdt(void)
  * stall silences them while the machine is still alive; this slot is
  * refreshed without ever touching UFS. */
 #define ALIOTH_SDAM_SLOT_E	0x90
+/* Slot F: ver=6, written from the kmsg_dump callback on the kernel shutdown
+ * path (KMSG_DUMP_SHUTDOWN).  kernel_restart() reaches kmsg_dump() before
+ * machine_restart() disables IRQs and stops the other CPUs, so this is the
+ * only point on the restart path where the SDAM write can still sleep.
+ * Records that the kernel (not the secure side) initiated the shutdown and
+ * which state it was in. */
+#define ALIOTH_SDAM_SLOT_F	0xa0
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
@@ -5551,6 +5568,9 @@ static unsigned int alioth_sdam_slot_d_tries;
 static bool alioth_sdam_slot_e_ok;
 static u16 alioth_sdam_slot_e_seq;
 static unsigned int alioth_sdam_slot_e_tries;
+static bool alioth_sdam_slot_f_ok;
+static u16 alioth_sdam_slot_f_seq;
+static unsigned int alioth_sdam_slot_f_tries;
 
 /* CRC-8 (poly 0x07, init 0): enough to catch a torn 16-byte SPMI write. */
 static u8 alioth_sdam_crc8(const u8 *p, size_t len)
@@ -5900,6 +5920,49 @@ static void alioth_sdam_put_live(u32 tick_mask, u32 ncpu)
 	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_E, buf, sizeof(buf));
 }
 
+/* Slot F: ver=6, 16 B.  Written from the kmsg_dump callback on the kernel
+ * shutdown path, which kernel_restart() reaches before machine_restart()
+ * disables IRQs and stops the other CPUs.  A record here means the kernel
+ * itself initiated the shutdown; its absence points at the secure side.
+ * [0]=0xA5 [1]=6 [2..3]=seq [4..7]=t_ms [8]=kmsg_dump reason
+ * [9]=system_state [10..14]=0 [15]=crc8. */
+static void alioth_sdam_put_shutdown(u8 reason, u8 state)
+{
+	u8 buf[16];
+
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
+		return;
+
+	alioth_sdam_slot_f_seq++;
+	buf[0] = ALIOTH_SDAM_V1_MAGIC;
+	buf[1] = 6;
+	put_unaligned_le16(alioth_sdam_slot_f_seq, buf + 2);
+	put_unaligned_le32((u32)jiffies_to_msecs(jiffies), buf + 4);
+	buf[8] = reason;
+	buf[9] = state;
+	buf[10] = 0;
+	buf[11] = 0;
+	buf[12] = 0;
+	buf[13] = 0;
+	buf[14] = 0;
+	buf[15] = alioth_sdam_crc8(buf, 15);
+
+	if (!alioth_sdam_slot_f_ok) {
+		if (alioth_sdam_slot_f_tries++ >= 20)
+			return;
+		if (alioth_sdam_write_at(ALIOTH_SDAM_SLOT_F, buf,
+					 sizeof(buf)) < 0) {
+			if (alioth_sdam_slot_f_tries == 20)
+				pr_info("alioth: sdam shutdown slot %#x unavailable\n",
+					ALIOTH_SDAM_SLOT_F);
+			return;
+		}
+		alioth_sdam_slot_f_ok = true;
+		return;
+	}
+	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf));
+}
+
 /* Storage-free liveness sampler: the hang thread and heartbeat submit block
  * I/O every round, so a storage stall silences them while the machine is
  * still alive.  This thread only reads per-CPU tick counters and the SMC /
@@ -5974,6 +6037,17 @@ static void alioth_sdam_report(void)
 			get_unaligned_le16(buf + 2),
 			get_unaligned_le32(buf + 4), buf[8], (s8)buf[9],
 			buf[10], buf[11], buf[12], buf[13]);
+
+	/* Slot F (ver=6): the kernel shutdown record.  Present means the
+	 * kernel itself called kernel_restart()/kernel_power_off()/
+	 * kernel_halt(); absent means it did not, and the PS_HOLD that ended
+	 * the boot came from somewhere else. */
+	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf)) >= 0 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 6 &&
+	    alioth_sdam_crc8(buf, 15) == buf[15])
+		pr_info("alioth: sdown seq=%u t=%ums reason=%u state=%u\n",
+			get_unaligned_le16(buf + 2),
+			get_unaligned_le32(buf + 4), buf[8], buf[9]);
 
 	for (i = 0; i < 2; i++) {
 		if (alioth_sdam_read_at(alioth_sdam_slots[i], buf,

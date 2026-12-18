@@ -567,6 +567,28 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("tick=ff", out)
         self.assertIn("SDAM live record", out)
 
+    def test_sdam_shutdown_record_parsed(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: sdown seq=1 t=28000ms "
+                b"reason=4 state=6\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("sdam shutdown (slot F)", out)
+        self.assertIn("RESTART", out)
+        self.assertTrue(re.search(r"kernel shutdown path\s+YES", out))
+
+    def test_sdam_shutdown_absent_is_not_evidence(self):
+        # Without slot F the kernel did not take the restart path; the
+        # report must not claim it did.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: sdam hang seq=12 t=32000ms "
+                b"hseq=310 miss=0x0 ncpu=8 miss_total=0\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("kernel shutdown path", out)
+
     def test_pon_bank_latches_parsed(self):
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00001.200000] alioth: pon bank subtype=0x04 pbl=0x12 "

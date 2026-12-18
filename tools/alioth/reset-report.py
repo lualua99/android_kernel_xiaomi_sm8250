@@ -114,6 +114,11 @@ RESTART = {0x10000: "WDOG", 0x20000: "KPANIC", 0x40000: "NORMAL", 0x80000: "OTHE
 POWERUP = {0: "HWRST", 1: "SMPL", 2: "RTC", 3: "DC_CHG", 4: "USB_CHG",
            5: "PON1", 6: "CABLE", 7: "KPD", 8: "WARMRST", 9: "LPK"}
 
+# enum system_states, include/linux/kernel.h
+SHUTDOWN_STATE = {0: "BOOTING", 1: "SCHEDULING", 2: "FREEING_INITMEM",
+                  3: "RUNNING", 4: "HALT", 5: "POWER_OFF", 6: "RESTART",
+                  7: "SUSPEND"}
+
 # ---------------------------------------------------------------------------
 # Layout constants.  Derived from the kernel's ALIOTH_* definitions; keep the
 # numbers here in sync with drivers/soc/qcom/alioth_bootlog.c.
@@ -587,12 +592,12 @@ def main():
     # v1 (current) records: "sdam v1 seq=... t=...ms ... (slot A/B)".
     # The old "pmic sdam last beat=..." format is still accepted so dumps
     # from earlier builds remain readable.
-    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdiag|slive) (.*)")
+    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdiag|slive|sdown) (.*)")
     if not hits:
         print("  missing: this dump predates 720c0d22f (SDAM black box)")
     else:
         for h in hits[-8:]:
-            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdiag|slive) (.*)", h)
+            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdiag|slive|sdown) (.*)", h)
             rest = m.group(1)
             print("  " + rest)
             hang = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
@@ -628,6 +633,21 @@ def main():
                 verdicts.append(("SDAM diag record", "MEASURED",
                                  "hseq=%d exec=%d" %
                                  (hseq, int(sdiag.group(6)))))
+                continue
+            sdown = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) state=(\d+)",
+                              rest)
+            if sdown:
+                seq, t_ms, reason, state = (int(sdown.group(1)),
+                    int(sdown.group(2)), int(sdown.group(3)),
+                    int(sdown.group(4)))
+                print("  -> sdam shutdown (slot F): seq=%d t=%dms "
+                      "reason=%d state=%d" % (seq, t_ms, reason, state))
+                print("     -> the KERNEL initiated the shutdown "
+                      "(%s)" % SHUTDOWN_STATE.get(state, "state %d" % state))
+                verdicts.append(("kernel shutdown path", "YES",
+                                 "state=%s t=%dms" %
+                                 (SHUTDOWN_STATE.get(state, "state %d" % state),
+                                  t_ms)))
                 continue
             slive = re.search(r"seq=(\d+) t=(\d+)ms tick=([0-9a-fx]+) "
                               r"inflight=(-?\d+) exec=(\d+) hseq=(\d+) "
