@@ -12,6 +12,7 @@
 #include <linux/qcom_scm.h>
 #include <linux/arm-smccc.h>
 #include <linux/dma-mapping.h>
+#include <linux/alioth_probe.h>	/* ALIOTH_SMC_ENTER/EXIT: SMC in-flight */
 
 #include "qcom_scm.h"
 
@@ -111,9 +112,11 @@ static void __scm_legacy_do(const struct arm_smccc_args *smc,
 			    struct arm_smccc_res *res)
 {
 	do {
+		ALIOTH_SMC_ENTER();
 		arm_smccc_smc(smc->args[0], smc->args[1], smc->args[2],
 			      smc->args[3], smc->args[4], smc->args[5],
 			      smc->args[6], smc->args[7], res);
+		ALIOTH_SMC_EXIT();
 	} while (res->a0 == QCOM_SCM_INTERRUPTED);
 }
 
@@ -231,10 +234,12 @@ int scm_legacy_call_atomic(struct device *unused,
 
 	BUG_ON(arglen > SCM_LEGACY_ATOMIC_N_REG_ARGS);
 
+	ALIOTH_SMC_ENTER();
 	arm_smccc_smc(SCM_LEGACY_ATOMIC_ID(desc->svc, desc->cmd, arglen),
 		      (unsigned long)&context_id,
 		      desc->args[0], desc->args[1], desc->args[2],
 		      desc->args[3], desc->args[4], 0, &smc_res);
+	ALIOTH_SMC_EXIT();
 
 	if (res) {
 		res->result[0] = smc_res.a1;

@@ -11,6 +11,7 @@
 #include <linux/qcom_scm.h>
 #include <linux/arm-smccc.h>
 #include <linux/dma-mapping.h>
+#include <linux/alioth_probe.h>	/* ALIOTH_SMC_ENTER/EXIT: SMC in-flight */
 
 #include "qcom_scm.h"
 
@@ -42,9 +43,11 @@ static void __scm_smc_do_quirk(const struct arm_smccc_args *smc,
 	quirk.state.a6 = 0;
 
 	do {
+		ALIOTH_SMC_ENTER();
 		arm_smccc_smc_quirk(a0, smc->args[1], smc->args[2],
 				    smc->args[3], smc->args[4], smc->args[5],
 				    quirk.state.a6, smc->args[7], res, &quirk);
+		ALIOTH_SMC_EXIT();
 
 		if (res->a0 == QCOM_SCM_INTERRUPTED)
 			a0 = res->a0;

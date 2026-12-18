@@ -130,6 +130,7 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 	 * replay as "EL3 did not return").
 	 */
 	ALIOTH_MARK(ALIOTH_MARK_SMC_ENTER, fn);
+	ALIOTH_SMC_ENTER();
 
 	/*
 	 * Keep the loop body identical to the vendor: only the SMC and the
@@ -176,6 +177,7 @@ static int __scm_call_armv8(u64 x0, u64 x1, u64 x2, u64 x3, u64 x4, u64 x5,
 	 * Marked ahead of the pr_info()s for the same reason as the enter.
 	 */
 	ALIOTH_MARK(ALIOTH_MARK_SMC_EXIT, (u64)r0);
+	ALIOTH_SMC_EXIT();
 
 	/* Report the resumes after the asm loop, when C is safe again. */
 	if (interrupted)

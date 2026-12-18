@@ -168,6 +168,22 @@ extern void alioth_ufs_abort(void);
 extern void alioth_ufs_host_reset(void);
 extern void alioth_ufs_qcom_reset(void);
 
+/* Full-coverage SMC enter/exit counters (reboot investigation §3.19.10):
+ * the TZ boot table only records PSCI, and the DDR mark only hooks the
+ * vendor scm.c path, so neither can answer "did a non-PSCI SMC reach EL3
+ * and never come back?".  Two atomic counters at every SMC site let the
+ * hang thread publish enter-exit (in-flight) into SDAM slot D, the only
+ * channel that survives PS_HOLD.  Retries are pairs: normal SCM_INTERRUPTED
+ * bumps both, only a genuinely stuck EL3 leaves enter > exit.  Hooks are a
+ * single atomic_inc with no allocation/wait/SDAM write. */
+extern void alioth_smc_enter(void);
+extern void alioth_smc_exit(void);
+
+/* Userspace progress milestone: bumped from the exec tracer, snapshotted
+ * into SDAM slot D so the last record says how far userspace got before
+ * the machine stopped (the reset time tracks /data fsck state). */
+extern void alioth_user_milestone(void);
+
 /*
  * Breadcrumbs for the reboot investigation (notes/reboot-investigation.md,
  * notes/reset-hangdump.md): a tag plus one argument, written to a per-CPU ring
@@ -286,6 +302,9 @@ static inline int alioth_tz_log_poll(char *out, size_t max)
 #define ALIOTH_UFS_ABORT()		alioth_ufs_abort()
 #define ALIOTH_UFS_HOST_RESET()		alioth_ufs_host_reset()
 #define ALIOTH_UFS_QCOM_RESET()		alioth_ufs_qcom_reset()
+#define ALIOTH_SMC_ENTER()		alioth_smc_enter()
+#define ALIOTH_SMC_EXIT()		alioth_smc_exit()
+#define ALIOTH_USER_MILESTONE()		alioth_user_milestone()
 #define ALIOTH_MARK(t, a)		alioth_mark(t, a)
 #define ALIOTH_NOTE_TICK()		alioth_tick()
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
@@ -317,6 +336,9 @@ static inline int alioth_tz_log_poll(char *out, size_t max)
 #define ALIOTH_UFS_ABORT()		do { } while (0)
 #define ALIOTH_UFS_HOST_RESET()		do { } while (0)
 #define ALIOTH_UFS_QCOM_RESET()		do { } while (0)
+#define ALIOTH_SMC_ENTER()		do { } while (0)
+#define ALIOTH_SMC_EXIT()		do { } while (0)
+#define ALIOTH_USER_MILESTONE()		do { } while (0)
 #define ALIOTH_MARK(t, a)		do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)
 #define ALIOTH_NOTE_TICK()		do { } while (0)

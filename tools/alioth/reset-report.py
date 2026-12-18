@@ -587,12 +587,12 @@ def main():
     # v1 (current) records: "sdam v1 seq=... t=...ms ... (slot A/B)".
     # The old "pmic sdam last beat=..." format is still accepted so dumps
     # from earlier builds remain readable.
-    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang) (.*)")
+    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdiag|slive) (.*)")
     if not hits:
         print("  missing: this dump predates 720c0d22f (SDAM black box)")
     else:
-        for h in hits[-4:]:
-            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang) (.*)", h)
+        for h in hits[-8:]:
+            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdiag|slive) (.*)", h)
             rest = m.group(1)
             print("  " + rest)
             hang = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
@@ -608,6 +608,40 @@ def main():
                 verdicts.append(("SDAM hang tick", "MEASURED",
                                  "hseq=%d t=%dms miss=%s" %
                                  (hseq, t_ms, hang.group(4))))
+                continue
+            sdiag = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
+                              r"inflight=(-?\d+) enter=(\d+) exec=(\d+) "
+                              r"miss=([0-9a-fx]+) ncpu=(\d+) "
+                              r"miss_total=(\d+)", rest)
+            if sdiag:
+                seq, t_ms, hseq, inflight = (int(sdiag.group(1)),
+                    int(sdiag.group(2)), int(sdiag.group(3)),
+                    int(sdiag.group(4)))
+                print("  -> sdam diag (slot D): seq=%d t=%dms hseq=%d "
+                      "smc_inflight=%d enter=%d exec=%d miss=%s ncpu=%d" %
+                      (seq, t_ms, hseq, inflight, int(sdiag.group(5)),
+                       int(sdiag.group(6)), sdiag.group(7),
+                       int(sdiag.group(8))))
+                verdicts.append(("SMC in-flight",
+                                 "YES" if inflight > 0 else "NO",
+                                 "enter-exit=%d hseq=%d" % (inflight, hseq)))
+                verdicts.append(("SDAM diag record", "MEASURED",
+                                 "hseq=%d exec=%d" %
+                                 (hseq, int(sdiag.group(6)))))
+                continue
+            slive = re.search(r"seq=(\d+) t=(\d+)ms tick=([0-9a-fx]+) "
+                              r"inflight=(-?\d+) exec=(\d+) hseq=(\d+) "
+                              r"hmiss=([0-9a-fx]+) ncpu=(\d+)", rest)
+            if slive:
+                seq, t_ms = int(slive.group(1)), int(slive.group(2))
+                print("  -> sdam live (slot E): seq=%d t=%dms tick=%s "
+                      "smc_inflight=%d exec=%d hseq=%d hmiss=%s ncpu=%d" %
+                      (seq, t_ms, slive.group(3), int(slive.group(4)),
+                       int(slive.group(5)), int(slive.group(6)),
+                       slive.group(7), int(slive.group(8))))
+                verdicts.append(("SDAM live record", "MEASURED",
+                                 "t=%dms tick=%s hseq=%d" %
+                                 (t_ms, slive.group(3), int(slive.group(6)))))
                 continue
             v1 = re.search(r"seq=(\d+) t=(\d+)ms.*\(slot ([AB])\)", rest)
             if v1:

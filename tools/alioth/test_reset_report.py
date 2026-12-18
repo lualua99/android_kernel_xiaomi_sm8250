@@ -533,6 +533,40 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("hseq=310 t=32000ms", out)
         self.assertIn("SDAM hang tick", out)
 
+    def test_sdam_diag_smc_inflight(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: sdiag seq=7 t=31000ms hseq=310 "
+                b"inflight=1 enter=12 exec=5 miss=0x0 ncpu=8 "
+                b"miss_total=0\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("sdam diag (slot D)", out)
+        self.assertIn("smc_inflight=1", out)
+        self.assertIn("SMC in-flight", out)
+        self.assertTrue(re.search(r"SMC in-flight\s+YES", out))
+
+    def test_sdam_diag_smc_balanced(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: sdiag seq=7 t=31000ms hseq=310 "
+                b"inflight=0 enter=12 exec=5 miss=0x0 ncpu=8 "
+                b"miss_total=0\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertTrue(re.search(r"SMC in-flight\s+NO", out))
+
+    def test_sdam_live_record_parsed(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: slive seq=9 t=33000ms tick=ff "
+                b"inflight=0 exec=7 hseq=330 hmiss=0x0 ncpu=8\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("sdam live (slot E)", out)
+        self.assertIn("tick=ff", out)
+        self.assertIn("SDAM live record", out)
+
     def test_pon_bank_latches_parsed(self):
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00001.200000] alioth: pon bank subtype=0x04 pbl=0x12 "
