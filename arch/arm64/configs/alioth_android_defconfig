@@ -302,6 +302,11 @@ CONFIG_PCI_IMX6=y
 CONFIG_PCI_LAYERSCAPE=y
 CONFIG_PCI_HISI=y
 CONFIG_PCIE_QCOM=y
+# Vendor pci-msm root complex for the QCA6390 WLAN chip (RC0). See
+# drivers/pci/controller/dwc/Kconfig. PCIE_QCOM above stays enabled for the
+# other (upstream-described) Qualcomm controllers.
+CONFIG_PCI_MSM=y
+CONFIG_PCI_MSM_MSI=y
 CONFIG_PCIE_ARMADA_8K=y
 CONFIG_PCIE_KIRIN=y
 CONFIG_PCIE_HISI_STB=y

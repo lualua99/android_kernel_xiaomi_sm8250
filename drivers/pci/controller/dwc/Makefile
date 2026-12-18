@@ -12,6 +12,11 @@ obj-$(CONFIG_PCI_KEYSTONE) += pci-keystone.o
 obj-$(CONFIG_PCI_LAYERSCAPE) += pci-layerscape.o
 obj-$(CONFIG_PCI_LAYERSCAPE_EP) += pci-layerscape-ep.o
 obj-$(CONFIG_PCIE_QCOM) += pcie-qcom.o
+
+# Vendor downstream root complex driver (not DWC-based, but kept next to the
+# other Qualcomm controllers for reviewability).  See CONFIG_PCI_MSM help.
+obj-$(CONFIG_PCI_MSM) += pci-msm.o
+obj-$(CONFIG_PCI_MSM_MSI) += pci-msm-msi.o
 obj-$(CONFIG_PCIE_QCOM_EP) += pcie-qcom-ep.o
 obj-$(CONFIG_PCIE_ARMADA_8K) += pcie-armada8k.o
 obj-$(CONFIG_PCIE_ARTPEC6) += pcie-artpec6.o
