@@ -37,3 +37,4 @@ obj-$(CONFIG_ALIOTH_BOOTLOG)	+= alioth_bootlog.o
 obj-$(CONFIG_ALIOTH_PON_REASON)	+= alioth_pon_reason.o
 obj-$(CONFIG_ALIOTH_TZ_LOG)	+= alioth_tz_log.o
 obj-$(CONFIG_ESOC)		+= esoc/
+obj-$(CONFIG_ALIOTH_MSM_BUS_ICC)	+= alioth_msm_bus.o
