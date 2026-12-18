@@ -937,7 +937,7 @@ char *mhi_get_restart_reason(const char *name);
 
 #else /* ARCH QCOM */
 
-#include <linux/ipc_logging.h>
+#include <linux/wlan_ipc_logging.h>
 
 #ifdef CONFIG_MHI_DEBUG
 

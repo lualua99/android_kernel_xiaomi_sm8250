@@ -4,7 +4,7 @@
 #ifndef _CNSS_DEBUG_H
 #define _CNSS_DEBUG_H
 
-#include <linux/ipc_logging.h>
+#include <linux/wlan_ipc_logging.h>
 #include <linux/printk.h>
 
 #define CNSS_IPC_LOG_PAGES		32
