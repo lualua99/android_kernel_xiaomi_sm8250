@@ -649,6 +649,18 @@ def main():
                                  (SHUTDOWN_STATE.get(state, "state %d" % state),
                                   t_ms)))
                 continue
+            sdown_none = re.search(r"^none \(magic=(0x[0-9a-f]+) "
+                                   r"ver=(\d+) crc=(0x[0-9a-f]+)\)", rest)
+            if sdown_none:
+                print("  -> sdam shutdown (slot F): no valid record "
+                      "(magic=%s ver=%s crc=%s)" %
+                      (sdown_none.group(1), sdown_none.group(2),
+                       sdown_none.group(3)))
+                print("     -> the kernel did NOT take the restart / "
+                      "poweroff path")
+                verdicts.append(("kernel shutdown path", "NO",
+                                 "slot F empty or invalid"))
+                continue
             slive = re.search(r"seq=(\d+) t=(\d+)ms tick=([0-9a-fx]+) "
                               r"inflight=(-?\d+) exec=(\d+) hseq=(\d+) "
                               r"hmiss=([0-9a-fx]+) ncpu=(\d+)", rest)

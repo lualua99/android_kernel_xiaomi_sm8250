@@ -5552,6 +5552,14 @@ static struct regmap *alioth_sdam_regmap;
 static u32 alioth_sdam_base;
 static bool alioth_sdam_reported;
 static unsigned int alioth_sdam_tries;
+/* Set once the previous boot's slots have been read (or after we gave up
+ * trying).  Every writer waits for it: the hang and liveness threads start
+ * writing slots C/D/E at ~0.5 s, but the report only runs at ~1.15 s, so
+ * without this gate a boot reads back its OWN early record instead of the
+ * previous boot's final one.  Measured: slot C/D came back with hseq=10
+ * and enter=9 (this boot at 1 s) while slot A/B correctly held the
+ * previous boot's seq=34. */
+static bool alioth_sdam_read_done;
 /* Slots and write state, learned on the first 1 Hz write. */
 static u8 alioth_sdam_slots[2] = { ALIOTH_SDAM_SLOT_A, ALIOTH_SDAM_SLOT_B };
 static bool alioth_sdam_slots_ok;
@@ -5722,6 +5730,8 @@ static void alioth_sdam_put_v1(void)
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM))
 		return;
+	if (!alioth_sdam_read_done)
+		return;
 
 	alioth_sdam_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
@@ -5778,6 +5788,8 @@ static void alioth_sdam_put_hang(u32 hang_seq, u32 miss_mask, u32 ncpu,
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
 		return;
+	if (!alioth_sdam_read_done)
+		return;
 
 	alioth_sdam_slot_c_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
@@ -5822,6 +5834,8 @@ static void alioth_sdam_put_diag(u32 hang_seq, u32 miss_mask, u32 ncpu,
 	int enter, exit, inflight;
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
+		return;
+	if (!alioth_sdam_read_done)
 		return;
 
 	alioth_sdam_slot_d_seq++;
@@ -5878,6 +5892,8 @@ static void alioth_sdam_put_live(u32 tick_mask, u32 ncpu)
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
 		return;
+	if (!alioth_sdam_read_done)
+		return;
 
 	alioth_sdam_slot_e_seq++;
 	enter = atomic_read(&alioth_smc_n_enter);
@@ -5932,6 +5948,10 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
 		return;
+	/* The shutdown record is the one write that must NOT wait for the
+	 * report: it happens at the end of this boot, long after the report
+	 * has run, and it must not be lost because the read phase was
+	 * skipped. */
 
 	alioth_sdam_slot_f_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
@@ -6041,13 +6061,18 @@ static void alioth_sdam_report(void)
 	/* Slot F (ver=6): the kernel shutdown record.  Present means the
 	 * kernel itself called kernel_restart()/kernel_power_off()/
 	 * kernel_halt(); absent means it did not, and the PS_HOLD that ended
-	 * the boot came from somewhere else. */
-	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf)) >= 0 &&
-	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 6 &&
-	    alioth_sdam_crc8(buf, 15) == buf[15])
-		pr_info("alioth: sdown seq=%u t=%ums reason=%u state=%u\n",
-			get_unaligned_le16(buf + 2),
-			get_unaligned_le32(buf + 4), buf[8], buf[9]);
+	 * the boot came from somewhere else.  Say so explicitly: an absent
+	 * record is the evidence, so it must not be silent. */
+	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf)) >= 0) {
+		if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 6 &&
+		    alioth_sdam_crc8(buf, 15) == buf[15])
+			pr_info("alioth: sdown seq=%u t=%ums reason=%u state=%u\n",
+				get_unaligned_le16(buf + 2),
+				get_unaligned_le32(buf + 4), buf[8], buf[9]);
+		else
+			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
+				buf[0], buf[1], buf[15]);
+	}
 
 	for (i = 0; i < 2; i++) {
 		if (alioth_sdam_read_at(alioth_sdam_slots[i], buf,
@@ -6283,8 +6308,12 @@ static int alioth_hb_thread(void *unused)
 			if (alioth_sdam_resolve()) {
 				alioth_sdam_report();
 				alioth_sdam_reported = true;
+				/* From here on this boot owns slots A/B/C/D/E. */
+				alioth_sdam_read_done = true;
 			} else if (alioth_sdam_tries == 40) {
 				pr_info("alioth: pmic sdam never appeared\n");
+				/* Nothing to read back; let the writers run. */
+				alioth_sdam_read_done = true;
 			}
 		}
 		alioth_ladder(ALIOTH_LADDER_HB_SDAM, n);
