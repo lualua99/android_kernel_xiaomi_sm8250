@@ -842,35 +842,39 @@ class TestProbeControlFlow(unittest.TestCase):
         end = src.index("\n}\n", start)
         return src[start:end]
 
-    def test_scan_budget_falls_through_to_fallback(self):
+    def test_scan_finds_no_fallback_after_label_miss(self):
+        # Label-only targeting: when no "minidump" label is found the probe
+        # must publish NOTHING.  The size/content fallbacks that used to
+        # live here wrote a kernel log over vendor_boot_a (also 96 MiB)
+        # on the first boot of the merged driver tree (4d7473e61) and
+        # unbricked nothing.
         src = self._source()
         body = self._probe_body(src)
         self.assertIn("goto scan_done;", body)
         self.assertIn("scan_done:", body)
-        self.assertLess(body.index("scan_done:"),
-                        body.index("if (by_size)"))
-        self.assertLess(body.index("scan_done:"),
-                        body.index("if (by_oops)"))
-        self.assertIn("ALIOTH_PROBE_RESERVE", body)
+        self.assertIn("NOT writing anywhere", body)
+        # No size- or content-based candidate may exist anywhere.
+        self.assertNotIn("by_size", body)
+        self.assertNotIn("by_oops", body)
+        # The census is what diagnoses an enumeration shift next boot.
+        self.assertIn("census", body)
 
     def test_reserve_budget_arithmetic(self):
-        # The reserve must cover the selected-target reopen plus the two
-        # post-scan fallbacks, and the scan guard must stop early enough for
-        # them to stay under the same total budget.
+        # The reserve covers the selected-target reopen; the scan guard
+        # must stop early enough for that reopen to stay under budget.
         src = self._source()
         body = self._probe_body(src)
         reserve = int(re.search(
             r"#define\s+ALIOTH_PROBE_RESERVE\s+(\d+)", src).group(1))
         budget = int(re.search(
             r"#define\s+ALIOTH_PROBE_MAX_CALLS\s+(\d+)", src).group(1))
-        self.assertEqual(reserve, 3)
-        self.assertEqual(budget, 64)
-        self.assertGreaterEqual(reserve, 3)   # reopen + by_size + by_oops
+        self.assertEqual(budget, 512)
+        self.assertGreaterEqual(reserve, 1)   # the label reopen
         self.assertIn("opens + ALIOTH_PROBE_RESERVE >=", body)
         self.assertIn("ALIOTH_PROBE_MAX_CALLS", body)
-        # All three post-scan opens are counted against the same budget.
+        # Exactly one post-scan open path remains: the label reopen.
         self.assertEqual(
-            body.count("opens++ >= ALIOTH_PROBE_MAX_CALLS"), 3)
+            body.count("opens++ >= ALIOTH_PROBE_MAX_CALLS"), 1)
 
 
 if __name__ == "__main__":

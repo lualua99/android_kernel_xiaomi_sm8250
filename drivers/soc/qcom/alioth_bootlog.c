@@ -295,130 +295,54 @@ static DEFINE_MUTEX(alioth_target_lock);
  * blkdev_get_by_dev()/set_blocksize()/__getblk(); that remains a kernel-level
  * residual requiring fault-injection validation on the device. */
 #define ALIOTH_PROBE_BUDGET_MS	5000
-#define ALIOTH_PROBE_SCAN_MS	1000
+#define ALIOTH_PROBE_SCAN_MS	3000
 #define ALIOTH_PROBE_LOCK_MS	200
 #define ALIOTH_PROBE_READ_MS	100
 /* Bounded priority sampling, not a full partition enumeration: 64 opens
- * across two majors cover the low minor range (including minidump 259:26
- * and oops 8:15) while keeping discovery inside the deadline. */
-/* Keep three opens in reserve: one selected-target reopen plus the two
- * post-scan fallbacks.  Hitting the scan budget must never make those
- * already-discovered candidates unreachable. */
+ * across two majors cover the low minor range while keeping discovery
+ * inside the deadline.  The minor order is a heuristic: the merged driver
+ * tree shifted the block enumeration once already (see the note above
+ * alioth_part_label()), so the probe must never assume where minidump
+ * lives -- and when the label is not found, the census print says what
+ * the scan did see. */
+/* Keep opens in reserve for the selected-target reopen (the old code
+ * needed three for its size/content fallbacks; the extra headroom is
+ * harmless).  Hitting the scan budget must never make the already
+ * discovered target unreachable. */
 #define ALIOTH_PROBE_RESERVE	3
-#define ALIOTH_PROBE_MAX_CALLS	64
+/* 512 covers both majors' 0..255 minor range.  The merged driver tree
+ * shifted the dynamic block numbering once; a 64-minor window no longer
+ * reaches minidump. */
+#define ALIOTH_PROBE_MAX_CALLS	512
 static unsigned long alioth_probe_stop;
 
-/* minidump is GPT partition 26 (dynamic minor on BLOCK_EXT_MAJOR), oops is
- * sda15.  Visit the known minors first and interleave the two majors so a
- * global open budget cannot starve major 259.  Minors >= 64 are out of scope
- * for this probe; a real target outside that range needs a UUID/by-name
- * lookup instead of scanning. */
+/* minidump is a GPT partition on BLOCK_EXT_MAJOR with a dynamic minor.
+ * Visit the historically known minors first (26 = minidump, 15 = oops),
+ * then the rest of 0..255.  Interleave the two majors so a global open
+ * budget cannot starve major 259.  The old table stopped at 63; after the
+ * driver merge the dynamic numbering shifted and that was not enough. */
 static const unsigned int alioth_probe_minors[] = {
 	26, 15,
 	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19,
 	20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
 	37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
 	53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+	64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+	80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+	96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+	110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
+	124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137,
+	138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151,
+	152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165,
+	166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179,
+	180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193,
+	194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207,
+	208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221,
+	222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235,
+	236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
+	250, 251, 252, 253, 254, 255,
 };
 
-/*
- * Is this partition the log dump?
- *
- * Used only as the last fallback for the old "oops" partition, whose size and
- * contents are all we can go on: it holds a text kernel log, so count
- * printable bytes over its first 256 KiB.
- */
-#define ALIOTH_SCAN_BYTES	(256 * 1024)
-#define ALIOTH_SCAN_TEXT_MIN	8192
-
-/* __bread() waits on the buffer without a timeout.  Probe reads use an
- * explicit submit + bounded wait instead, so a UFS that never answers can
- * hold up discovery for at most ALIOTH_PROBE_READ_MS per block. */
-static struct buffer_head *alioth_probe_read(struct block_device *bdev,
-					     sector_t block,
-					     unsigned long deadline)
-{
-	struct buffer_head *bh;
-
-	if (time_after(jiffies, deadline))
-		return NULL;
-	bh = __getblk(bdev, block, ALIOTH_BLOCK_SIZE);
-	if (!bh)
-		return NULL;
-	if (buffer_uptodate(bh))
-		return bh;
-	if (!trylock_buffer(bh)) {
-		brelse(bh);
-		return NULL;
-	}
-	/* submit_bh_wbc() BUG_ONs on a NULL b_end_io, and submit_bh() does not
-	 * take a reference for the bio: hand it one, then keep our own until
-	 * the bounded wait ends.  A timed-out read still owns its reference
-	 * and will release it when the I/O eventually completes. */
-	get_bh(bh);
-	bh->b_end_io = end_buffer_read_sync;
-	submit_bh(REQ_OP_READ | REQ_SYNC, bh);
-	/* bh_waitq_head() is only declared in this tree, never defined, so
-	 * poll the buffer lock with a deadline instead (same shape as
-	 * alioth_sync_buffer_bounded()). */
-	{
-		unsigned long end = jiffies +
-				    msecs_to_jiffies(ALIOTH_PROBE_READ_MS);
-
-		while (buffer_locked(bh)) {
-			if (time_after(jiffies, end)) {
-				brelse(bh);
-				return NULL;
-			}
-			cpu_relax();
-			cond_resched();
-		}
-	}
-	if (!buffer_uptodate(bh)) {
-		brelse(bh);
-		return NULL;
-	}
-	return bh;
-}
-
-static bool alioth_looks_like_log(struct block_device *bdev)
-{
-	unsigned int text = 0;
-	sector_t i;
-	unsigned long deadline = jiffies + msecs_to_jiffies(ALIOTH_PROBE_SCAN_MS);
-	int err;
-
-	/* Without the right block size __bread() would scan 512-byte blocks
-	 * instead of 4 KiB ones, so a failed set must not be ignored. */
-	err = set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
-	if (err)
-		return false;
-
-	for (i = 0; i < ALIOTH_SCAN_BYTES / ALIOTH_BLOCK_SIZE; i++) {
-		struct buffer_head *bh;
-		int c;
-
-		if (time_after(jiffies, deadline))
-			break;
-		bh = alioth_probe_read(bdev, i, deadline);
-		if (!bh)
-			break;
-
-		for (c = 0; c < ALIOTH_BLOCK_SIZE; c++) {
-			char ch = bh->b_data[c];
-
-			if (ch == '\n' || ch == '\t' ||
-			    (ch >= 32 && ch < 127))
-				text++;
-		}
-		brelse(bh);
-
-		if (text >= ALIOTH_SCAN_TEXT_MIN)
-			return true;
-	}
-
-	return false;
-}
 
 /*
  * Write the log at a byte offset of a block device.
@@ -671,11 +595,19 @@ static const char *alioth_part_label(struct block_device *bdev)
  * that write fails with -EBUSY because block2mtd/mtdoops hold it exclusively
  * (measured: "write FAILED 8:15 ... ret=-16").
  *
- * Select by GPT label instead, which is stable across boots (disk letters and
+ * Select by GPT label only, which is stable across boots (disk letters and
  * minor numbers are not):
- *   1. "minidump"         - nothing writes it, so a panic dump survives;
- *   2. any 96 MiB partition (label missing but size still matches);
- *   3. a 16 MiB partition that already holds text (the old oops one).
+ *   "minidump" - nothing writes it, so a panic dump survives.
+ * There is deliberately NO size- or content-based fallback: the first boot
+ * of the merged driver tree (4d7473e61, 2026-12-18) shifted the block
+ * enumeration, the label probe missed, and the old "any 96 MiB partition"
+ * rule picked vendor_boot_a -- also exactly 96 MiB -- whose first ~20 MiB
+ * then held a kernel log instead of the stock image header.  ABL could no
+ * longer load it ("No Media"), the slot was marked unbootable, and the
+ * phone only booted again after vendor_boot was reflashed from the stock
+ * ROM.  A missing label now means no target at all: no partition is ever
+ * written unless its GPT name says "minidump", and a one-shot census print
+ * reports what the scan did see.
  */
 /* Fast path used by readers that must not scan or sleep. */
 static struct block_device *alioth_dump_target(void)
@@ -723,10 +655,17 @@ static void alioth_publish_target(struct block_device *bdev, u64 bytes,
 /* Called with alioth_target_lock held by alioth_target_ensure(). */
 static void alioth_target_probe(void)
 {
-	static const int majors[] = { 8, ALIOTH_EXT_MAJOR };
-	dev_t by_size = 0, by_oops = 0;
-	char by_oops_name[32] = "";
-	char size_name[32] = "";
+	static const int majors[] = { ALIOTH_EXT_MAJOR, 8 };
+	/* Census of what the scan did see, printed once when no "minidump"
+	 * label is found: the block enumeration already shifted under this
+	 * probe once, and the next dump has to show the new layout. */
+	struct {
+		dev_t dev;
+		u64 bytes;
+		char label[16];
+	} census[16];
+	unsigned int ncensus = 0;
+	bool deadline_hit = false;
 	struct block_device *bdev;
 	unsigned long deadline = jiffies + msecs_to_jiffies(ALIOTH_PROBE_SCAN_MS);
 	unsigned int opens = 0;
@@ -736,9 +675,10 @@ static void alioth_target_probe(void)
 	for (i = 0; i < ARRAY_SIZE(alioth_probe_minors); i++) {
 		minor = alioth_probe_minors[i];
 		for (ma = 0; ma < (int)ARRAY_SIZE(majors); ma++) {
-		/* The dump target is an early GPT partition; scanning all 1024
-		 * dynamic minors only widened the unbounded-open window. */
-		int max_minors = majors[ma] == 8 ? 256 : 64;
+		/* Scan the full 0..255 minor range on both majors.  The dump
+		 * target is an early GPT partition; scanning all 1024 dynamic
+		 * minors only widened the unbounded-open window. */
+		int max_minors = 256;
 
 		if (minor < max_minors) {
 			const char *label;
@@ -746,8 +686,10 @@ static void alioth_target_probe(void)
 
 			if (time_after(jiffies, deadline) ||
 			    opens + ALIOTH_PROBE_RESERVE >=
-			    ALIOTH_PROBE_MAX_CALLS)
+			    ALIOTH_PROBE_MAX_CALLS) {
+				deadline_hit = time_after(jiffies, deadline);
 				goto scan_done;
+			}
 			opens++;
 			bdev = blkdev_get_by_dev(dev, FMODE_READ, NULL);
 			if (IS_ERR(bdev))
@@ -759,6 +701,15 @@ static void alioth_target_probe(void)
 
 			alioth_parts_seen++;
 			label = alioth_part_label(bdev);
+
+			if (ncensus < ARRAY_SIZE(census)) {
+				census[ncensus].dev = dev;
+				census[ncensus].bytes = bdev_nr_bytes(bdev);
+				snprintf(census[ncensus].label,
+					 sizeof(census[ncensus].label), "%s",
+					 label ? label : "?");
+				ncensus++;
+			}
 
 			if (label && !strcmp(label, "minidump")) {
 				u64 part = bdev_nr_bytes(bdev);
@@ -794,74 +745,32 @@ static void alioth_target_probe(void)
 				return;
 			}
 
-			if (!by_size && bdev_nr_bytes(bdev) == ALIOTH_DUMP_BYTES) {
-				by_size = dev;
-				snprintf(size_name, sizeof(size_name), "%s",
-					 dev_name(&bdev->bd_device));
-			}
-
-			if (!by_oops && bdev_nr_bytes(bdev) == ALIOTH_OOPS_BYTES &&
-			    alioth_looks_like_log(bdev)) {
-				by_oops = dev;
-				snprintf(by_oops_name, sizeof(by_oops_name), "%s",
-					 dev_name(&bdev->bd_device));
-			}
-
 			blkdev_put(bdev, FMODE_READ);
 		}
 		}
 	}
 
 scan_done:
-	/* Fall through to the candidates found during the scan even when the
-	 * scan budget/deadline expired; a `return` here would discard them. */
+	/* Label-only targeting: if no partition named "minidump" was found,
+	 * publish NOTHING.  The size/content fallbacks that used to live
+	 * here wrote a kernel log over vendor_boot_a (also 96 MiB) and
+	 * unbricked nothing - see the comment above alioth_part_label().
+	 * Print the census once so the next dump shows the enumeration. */
+	{
+		static bool printed;
 
-	if (by_size) {
-		int err;
-
-		if (opens++ >= ALIOTH_PROBE_MAX_CALLS)
-			return;
-		bdev = blkdev_get_by_dev(by_size, FMODE_WRITE | FMODE_READ, NULL);
-		if (!IS_ERR(bdev)) {
-			err = set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
-			if (!err) {
-				alioth_publish_target(bdev, ALIOTH_DUMP_BYTES, 0,
-						      size_name[0] ? size_name :
-						      "96MiB", true);
-				return;
-			}
-			blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
-		} else {
-			err = PTR_ERR(bdev);
+		if (!printed) {
+			printed = true;
+			pr_warn("alioth: no minidump partition found, NOT writing anywhere (opens=%u parts=%u%s)\n",
+				opens, alioth_parts_seen,
+				deadline_hit ? ", scan deadline hit" : "");
+			for (i = 0; i < ncensus; i++)
+				pr_warn("alioth: census %u:%u label=%s %llu MiB\n",
+					MAJOR(census[i].dev),
+					MINOR(census[i].dev),
+					census[i].label,
+					(unsigned long long)(census[i].bytes >> 20));
 		}
-		pr_warn("alioth: cannot use 96 MiB fallback %s: %d\n",
-			size_name, err);
-	}
-
-	if (by_oops) {
-		int err;
-
-		if (opens++ >= ALIOTH_PROBE_MAX_CALLS)
-			return;
-		bdev = blkdev_get_by_dev(by_oops, FMODE_WRITE | FMODE_READ,
-					 NULL);
-		if (!IS_ERR(bdev)) {
-			err = set_blocksize(bdev, ALIOTH_BLOCK_SIZE);
-			if (!err) {
-				/* Only the live snapshot at 2 MiB is supported here: the
-				 * 16 MiB oops partition is clobbered by mtdoops and has no
-				 * room for the full 20.3125 MiB forensic layout. */
-				alioth_publish_target(bdev, ALIOTH_OOPS_BYTES,
-						      ALIOTH_OOPS_OFFSET,
-						      by_oops_name, false);
-				return;
-			}
-			blkdev_put(bdev, FMODE_WRITE | FMODE_READ);
-		} else {
-			err = PTR_ERR(bdev);
-		}
-		pr_warn("alioth: cannot use 16 MiB oops fallback %s: %d\n",
-			by_oops_name, err);
 	}
 }
 
@@ -1283,7 +1192,7 @@ static void alioth_screen_card(void)
  */
 static void alioth_block_map(void)
 {
-	static const int majors[] = { 8, ALIOTH_EXT_MAJOR };
+	static const int majors[] = { ALIOTH_EXT_MAJOR, 8 };
 	char line[ALIOTH_COLS + 1];
 	char name[16];
 	unsigned int row = 1;
@@ -4009,7 +3918,7 @@ static void alioth_dump_after_wait(void)
  */
 static void alioth_arm_dump(void)
 {
-	static const int majors[] = { 8, ALIOTH_EXT_MAJOR };
+	static const int majors[] = { ALIOTH_EXT_MAJOR, 8 };
 	char msg[96];
 	int ma, minor;
 
