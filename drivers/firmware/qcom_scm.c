@@ -17,6 +17,7 @@
 #include <linux/clk.h>
 #include <linux/reset-controller.h>
 #include <linux/arm-smccc.h>
+#include <soc/qcom/scm_pas.h>
 
 #include "qcom_scm.h"
 
@@ -40,6 +41,9 @@ struct qcom_scm {
 	int scm_vote_count;
 
 	u64 dload_mode_addr;
+
+	/* alioth: transport is the legacy scm_call2() stack, not smc/hvc */
+	bool legacy;
 };
 
 struct qcom_scm_current_perm_info {
@@ -165,6 +169,17 @@ static enum qcom_scm_convention __get_convention(void)
 		return qcom_scm_convention;
 
 	/*
+	 * alioth: the legacy QTI backend always speaks SMC64 over the vendor
+	 * ABI (that is what drivers/soc/qcom/scm.c issues), so do not probe the
+	 * monitor from here - the probe below goes through __scm_smc_call()
+	 * directly and would bypass the legacy transport.
+	 */
+	if (unlikely(__scm && __scm->legacy)) {
+		qcom_scm_convention = SMC_CONVENTION_ARM_64;
+		return qcom_scm_convention;
+	}
+
+	/*
 	 * Per the "SMC calling convention specification", the 64-bit calling
 	 * convention can only be used when the client is 64-bit, otherwise
 	 * system will encounter the undefined behaviour.
@@ -224,6 +239,12 @@ static int qcom_scm_call(struct device *dev, const struct qcom_scm_desc *desc,
 			 struct qcom_scm_res *res)
 {
 	might_sleep();
+
+	if (unlikely(__scm && __scm->legacy))
+		return scm_pas_legacy_smc(desc->svc, desc->cmd, desc->arginfo,
+					  desc->args,
+					  res ? res->result : NULL, false);
+
 	switch (__get_convention()) {
 	case SMC_CONVENTION_ARM_32:
 	case SMC_CONVENTION_ARM_64:
@@ -249,6 +270,11 @@ static int qcom_scm_call_atomic(struct device *dev,
 				const struct qcom_scm_desc *desc,
 				struct qcom_scm_res *res)
 {
+	if (unlikely(__scm && __scm->legacy))
+		return scm_pas_legacy_smc(desc->svc, desc->cmd, desc->arginfo,
+					  desc->args,
+					  res ? res->result : NULL, true);
+
 	switch (__get_convention()) {
 	case SMC_CONVENTION_ARM_32:
 	case SMC_CONVENTION_ARM_64:
@@ -1056,7 +1082,12 @@ int __weak alioth_crypto_ice_set_key(u32 index, const u8 *key, u32 key_size,
 
 bool qcom_scm_ice_available(void)
 {
-	if (unlikely(!__scm))
+	/*
+	 * alioth: with the legacy backend the upstream ICE descriptors are not
+	 * what this firmware expects; alioth_crypto_qti.c already programs the
+	 * key through the vendor ABI and must keep doing it.
+	 */
+	if (unlikely(!__scm || __scm->legacy))
 		return alioth_crypto_ice_available();
 	return __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
 					    QCOM_SCM_ES_INVALIDATE_ICE_KEY) &&
@@ -1079,7 +1110,7 @@ EXPORT_SYMBOL(qcom_scm_ice_available);
  */
 int qcom_scm_ice_invalidate_key(u32 index)
 {
-	if (unlikely(!__scm))
+	if (unlikely(!__scm || __scm->legacy))
 		return alioth_crypto_ice_invalidate_key(index);
 
 	struct qcom_scm_desc desc = {
@@ -1118,7 +1149,7 @@ EXPORT_SYMBOL(qcom_scm_ice_invalidate_key);
 int qcom_scm_ice_set_key(u32 index, const u8 *key, u32 key_size,
 			 enum qcom_scm_ice_cipher cipher, u32 data_unit_size)
 {
-	if (unlikely(!__scm))
+	if (unlikely(!__scm || __scm->legacy))
 		return alioth_crypto_ice_set_key(index, key, key_size,
 						 data_unit_size);
 
@@ -1357,6 +1388,39 @@ bool qcom_scm_is_available(void)
 	return !!__scm;
 }
 EXPORT_SYMBOL(qcom_scm_is_available);
+
+#ifdef CONFIG_QCOM_SCM_LEGACY_PAS
+/*
+ * alioth: the legacy QTI stack (drivers/soc/qcom/scm.c) has no device tree
+ * node, so it can never reach qcom_scm_probe().  It installs itself here
+ * instead: the upstream API then reports available and every descriptor goes
+ * out through scm_call2().  No clocks and no interconnect path exist on this
+ * board, which qcom_scm_clk_enable()/qcom_scm_bw_enable() already tolerate.
+ */
+static struct qcom_scm scm_legacy = {
+	.legacy = true,
+};
+
+int qcom_scm_set_legacy_backend(struct device *dev)
+{
+	if (!dev)
+		return -EINVAL;
+	if (__scm)
+		return -EBUSY;
+
+	mutex_init(&scm_legacy.scm_bw_lock);
+	scm_legacy.dev = dev;
+	__scm = &scm_legacy;
+
+	/* fixed SMC64/vendor ABI; print it like __get_convention() would */
+	qcom_scm_convention = SMC_CONVENTION_ARM_64;
+	pr_info("qcom_scm: convention: %s (legacy QTI transport)\n",
+		qcom_scm_convention_names[qcom_scm_convention]);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_set_legacy_backend);
+#endif /* CONFIG_QCOM_SCM_LEGACY_PAS */
 
 static int qcom_scm_probe(struct platform_device *pdev)
 {
