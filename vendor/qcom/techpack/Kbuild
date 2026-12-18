@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
 #
-# Vendor techpack (display / audio / camera) ported from the 4.19 tree (M5).
-# Kept empty on purpose in M2.
+# Vendor techpack (display / audio / camera) ported from the 4.19 tree.
 
-obj-$(CONFIG_VENDOR_QCOM) :=
+obj-$(CONFIG_VENDOR_QCOM) += audio/

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# techpack/audio stage 1 (see audio/Kconfig).
+#
+# File names are kept identical to the 4.19 techpack originals so that a diff
+# against alioth-4.19/techpack/audio stays readable.  None of them collide with
+# an upstream 6.1 file name.
+
+ccflags-y += -I$(srctree)/vendor/qcom/techpack/audio/include
+
+obj-$(CONFIG_VENDOR_QCOM_TECHPACK_AUDIO) += techpack-audio.o
+techpack-audio-y := msm-stub.o snd_event.o msm-cdc-supply.o msm-cdc-pinctrl.o
