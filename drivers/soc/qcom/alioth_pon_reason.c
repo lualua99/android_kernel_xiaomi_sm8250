@@ -83,6 +83,41 @@
 #define ALIOTH_PON_WD_S1_TIMER		0x54
 #define ALIOTH_PON_WD_S2_TIMER		0x55
 
+/*
+ * The rest of the PON block, copied from the vendor
+ * drivers/input/misc/qpnp-power-on.c.  These are the registers that decide
+ * what happens when the PMIC is asked to reset:
+ *
+ *  0x10 RT_STS          latched status: bit0 KPDPWR_N_SET, bit5 RESIN_BARK_N_SET
+ *  0x40/0x41 KPDPWR S1/S2 timer     the countdown the PMIC runs after
+ *  0x42/0x43 KPDPWR S2 CNT(L/L2)    the KPDPWR reset control
+ *  0x54/0x55 PMIC WD S1/S2 timer    the PMIC watchdog countdown
+ *  0x56/0x57 WD_RST_S2 CNT(L/L2)    bit7 WD_EN
+ *  0x5a/0x5b PS_HOLD_RST_CTL(L/L2)  which reset the PS_HOLD path performs
+ *  0x80 PON_TRIGGER_EN               which PON sources may trigger a reset
+ *
+ * The vendor's DT (vendor/qcom/pm8150.dtsi) configures KPDPWR with
+ * use-bark=1, support-reset=1, s1-timer=4480, s2-timer=2000 and
+ * s2-type=HARD_RESET, and the vendor's qpnp-power-on driver is what writes
+ * those.  This tree has the DT node but no driver, so none of it is
+ * programmed: reading the registers back tells us what the PMIC is
+ * actually set to.
+ */
+#define ALIOTH_PON_RT_STS		0x10
+#define ALIOTH_PON_KPDPWR_S1_TIMER	0x40
+#define ALIOTH_PON_KPDPWR_S2_TIMER	0x41
+#define ALIOTH_PON_KPDPWR_S2_CNTL	0x42
+#define ALIOTH_PON_KPDPWR_S2_CNTL2	0x43
+#define ALIOTH_PON_WD_RST_S2_CTL	0x56
+#define ALIOTH_PON_WD_RST_S2_CTL2	0x57
+#define ALIOTH_PON_PS_HOLD_RST_CTL	0x5a
+#define ALIOTH_PON_PS_HOLD_RST_CTL2	0x5b
+#define ALIOTH_PON_TRIGGER_EN		0x80
+
+/* RT_STS bits, vendor qpnp-power-on.c:113 and :117. */
+#define ALIOTH_PON_KPDPWR_N_SET	BIT(0)
+#define ALIOTH_PON_RESIN_BARK_N_SET	BIT(5)
+
 /* qpnp_pon_reason[], vendor qpnp-power-on.c:251-259 (PON_REASON1 bits). */
 static const char * const qpnp_pon_reason[] = {
 	[0] = "Hard Reset",
@@ -115,6 +150,8 @@ static void alioth_pon_bank(struct device *dev, struct regmap *regmap,
 			    u32 base, unsigned int subtype)
 {
 	unsigned int pbl, pon1, warm1, soft1, fault1, fault2, s3, wd1, wd2;
+	unsigned int rt_sts, kp_s1, kp_s2, kp_ctl, kp_ctl2;
+	unsigned int wd_ctl, wd_ctl2, psh_ctl, psh_ctl2, trig_en;
 	bool gen2 = (subtype == ALIOTH_PON_GEN2_PRIMARY ||
 		     subtype == ALIOTH_PON_GEN2_SECONDARY);
 	unsigned int pon_off = gen2 ? ALIOTH_PON_PON_REASON1_G2 :
@@ -144,6 +181,32 @@ static void alioth_pon_bank(struct device *dev, struct regmap *regmap,
 		dev_info(dev, "alioth: pon bank gen2 fault1=0x%02x fault2=0x%02x s3=0x%02x parent=%s\n",
 			 fault1, fault2, s3, dev_name(dev->parent));
 	}
+
+	/*
+	 * The reset path itself.  RT_STS is latched in the always-on PON
+	 * block, so it survives the power cut: if KPDPWR_N_SET is set, the
+	 * PMIC was asked to reset through KPDPWR (the secure side pulling
+	 * the keep-alive line), not by the AP.  The timers are what the
+	 * PMIC counts down before it acts.
+	 */
+	rt_sts = alioth_pon_rd(regmap, base + ALIOTH_PON_RT_STS);
+	kp_s1 = alioth_pon_rd(regmap, base + ALIOTH_PON_KPDPWR_S1_TIMER);
+	kp_s2 = alioth_pon_rd(regmap, base + ALIOTH_PON_KPDPWR_S2_TIMER);
+	kp_ctl = alioth_pon_rd(regmap, base + ALIOTH_PON_KPDPWR_S2_CNTL);
+	kp_ctl2 = alioth_pon_rd(regmap, base + ALIOTH_PON_KPDPWR_S2_CNTL2);
+	wd_ctl = alioth_pon_rd(regmap, base + ALIOTH_PON_WD_RST_S2_CTL);
+	wd_ctl2 = alioth_pon_rd(regmap, base + ALIOTH_PON_WD_RST_S2_CTL2);
+	psh_ctl = alioth_pon_rd(regmap, base + ALIOTH_PON_PS_HOLD_RST_CTL);
+	psh_ctl2 = alioth_pon_rd(regmap, base + ALIOTH_PON_PS_HOLD_RST_CTL2);
+	trig_en = alioth_pon_rd(regmap, base + ALIOTH_PON_TRIGGER_EN);
+
+	dev_info(dev, "alioth: pon reset rt_sts=0x%02x%s%s kpdpwr s1=0x%02x s2=0x%02x ctl=0x%02x ctl2=0x%02x "
+		     "wdctl=0x%02x wdctl2=0x%02x ps_hold_ctl=0x%02x ps_hold_ctl2=0x%02x trig_en=0x%02x parent=%s\n",
+		 rt_sts,
+		 (rt_sts & ALIOTH_PON_KPDPWR_N_SET) ? " KPDPWR_N_SET" : "",
+		 (rt_sts & ALIOTH_PON_RESIN_BARK_N_SET) ? " RESIN_BARK_N_SET" : "",
+		 kp_s1, kp_s2, kp_ctl, kp_ctl2, wd_ctl, wd_ctl2,
+		 psh_ctl, psh_ctl2, trig_en, dev_name(dev->parent));
 }
 
 /*

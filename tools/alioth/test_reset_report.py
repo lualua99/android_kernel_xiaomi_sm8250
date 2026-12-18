@@ -636,6 +636,34 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("compact record", out)
         self.assertIn("tick=0xff", out)
 
+    def test_pon_reset_path_kpdpwr(self):
+        # RT_STS with KPDPWR_N_SET latched: the PMIC was asked to reset
+        # through KPDPWR, not by the AP.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[    1.967834] alioth: pon reset rt_sts=0x21 "
+                b"KPDPWR_N_SET RESIN_BARK_N_SET kpdpwr s1=0x1f s2=0x01 "
+                b"ctl=0x00 ctl2=0x80 wdctl=0x00 wdctl2=0x00 "
+                b"ps_hold_ctl=0x00 ps_hold_ctl2=0x04 trig_en=0x02 "
+                b"parent=0-00\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("KPDPWR_N_SET", out)
+        self.assertTrue(re.search(r"PON reset source\s+KPDPWR", out))
+        self.assertIn("vendor DT asks for 4480/2000", out)
+
+    def test_pon_reset_path_no_trigger(self):
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[    1.967834] alioth: pon reset rt_sts=0x00 "
+                b"kpdpwr s1=0x1f s2=0x01 ctl=0x00 ctl2=0x00 "
+                b"wdctl=0x00 wdctl2=0x00 ps_hold_ctl=0x00 ps_hold_ctl2=0x00 "
+                b"trig_en=0x02 parent=0-00\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("no KPDPWR/RESIN trigger latched", out)
+        self.assertTrue(re.search(r"PON reset source\s+none", out))
+
     def test_pon_bank_latches_parsed(self):
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00001.200000] alioth: pon bank subtype=0x04 pbl=0x12 "

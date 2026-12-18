@@ -819,6 +819,46 @@ def main():
                     verdicts.append(("PON " + label.upper(), "MEASURED",
                                      "raw 0x%x %s" % (val, decoded)))
 
+    # The reset path itself: which PON source asked for the reset, and how
+    # the PMIC was configured to act on it.
+    hits = grep(lines, r"alioth: pon reset (.*)")
+    if not hits:
+        print("  missing: this build predates the PON reset-path read")
+    else:
+        for h in hits[:8]:
+            rest = re.search(r"alioth: pon reset (.*)", h).group(1)
+            print("  " + rest)
+            m = re.search(r"rt_sts=0x([0-9a-f]+)", rest)
+            if m:
+                rt = int(m.group(1), 16)
+                if rt & 0x1:
+                    print("     -> RT_STS: KPDPWR_N_SET -- the PMIC was "
+                          "asked to reset through KPDPWR")
+                    verdicts.append(("PON reset source", "KPDPWR",
+                                     "RT_STS=0x%x KPDPWR_N_SET" % rt))
+                elif rt & 0x20:
+                    print("     -> RT_STS: RESIN_BARK_N_SET")
+                    verdicts.append(("PON reset source", "RESIN",
+                                     "RT_STS=0x%x" % rt))
+                else:
+                    print("     -> RT_STS: no KPDPWR/RESIN trigger latched")
+                    verdicts.append(("PON reset source", "none",
+                                     "RT_STS=0x%x" % rt))
+            for label in ("kpdpwr", "wdctl", "ps_hold_ctl", "trig_en"):
+                m = re.search(label + r"=0x([0-9a-f]+)", rest)
+                if m:
+                    val = int(m.group(1), 16)
+                    if val != 0xff:
+                        print("     -> %s = 0x%02x (bits %s)" %
+                              (label, val,
+                               ",".join(str(b) for b in range(8)
+                                        if val & (1 << b)) or "none"))
+            m = re.search(r"kpdpwr s1=0x([0-9a-f]+) s2=0x([0-9a-f]+)", rest)
+            if m:
+                print("     -> KPDPWR timers: s1=0x%s s2=0x%s "
+                      "(vendor DT asks for 4480/2000)" %
+                      (m.group(1), m.group(2)))
+
     section("3  APSS watchdog (needs alioth.opt=0080)")
     hits = grep(lines, r"alioth: wdt regs")
     if hits:
