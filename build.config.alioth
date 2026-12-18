@@ -11,8 +11,11 @@ ARCH=arm64
 DEFCONFIG=alioth_defconfig
 
 # Non-GKI monolithic: vendor drivers are built in, not shipped as vendor_dlkm.
-BRANCH=alioth
-KMI_GENERATION=
+# Keep the ACK release/KMI suffix for `uname -r`: scripts/setlocalversion
+# strips "android14-6.1" down to android14 and appends the generation, giving
+# 6.1.193-android14-11-g<sha>.  build_kernel.sh passes these to make explicitly.
+BRANCH=android14-6.1
+KMI_GENERATION=11
 
 # Kernel image produced by arch/arm64/boot/Makefile
 KERNEL_BINARY=Image

@@ -48,6 +48,14 @@ KERNEL_DIR="$(pwd)"
 export ARCH=arm64
 export SUBARCH=arm64
 
+# ACK Android release/KMI version suffix (same values as build.config.alioth).
+# scripts/setlocalversion parses BRANCH="android14-6.1" as android_release=
+# android14 and prefixes -android14-11 to the git suffix, so the final release
+# is 6.1.193-android14-11-g<sha>.  Do not source build.config.alioth here: it
+# would override the DEFCONFIG selected on the command line.
+BRANCH="${BRANCH:-android14-6.1}"
+KMI_GENERATION="${KMI_GENERATION:-11}"
+
 # Packaging needs the device trees (and dtbo.img), so imply dtbs.
 if [ "${PACKAGE:-0}" = "1" ]; then
     WITH_DTBS=1
@@ -167,6 +175,8 @@ build_target() {
         O="${out_dir}"
         ARCH=arm64
         SUBARCH=arm64
+        BRANCH="${BRANCH}"
+        KMI_GENERATION="${KMI_GENERATION}"
         "${LINKER_ARGS[@]}"
         "${CCACHE_ARGS[@]}"
     )
