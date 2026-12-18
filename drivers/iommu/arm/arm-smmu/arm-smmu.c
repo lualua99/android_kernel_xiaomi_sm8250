@@ -688,6 +688,8 @@ static int arm_smmu_init_domain_context(struct iommu_domain *domain,
 		oas = smmu->ipa_size;
 		if (cfg->fmt == ARM_SMMU_CTX_FMT_AARCH64) {
 			fmt = ARM_64_LPAE_S1;
+			if (smmu->options & ARM_SMMU_OPT_3LVL_TABLES)
+				ias = min(ias, 39UL);
 		} else if (cfg->fmt == ARM_SMMU_CTX_FMT_AARCH32_L) {
 			fmt = ARM_32_LPAE_S1;
 			ias = min(ias, 32UL);
@@ -1611,14 +1613,28 @@ static void arm_smmu_device_reset(struct arm_smmu_device *smmu)
 	/*
 	 * Reset stream mapping groups: Initial values mark all SMRn as
 	 * invalid and all S2CRn as bypass unless overridden.
+	 *
+	 * With "qcom,skip-init" the firmware owns this state (its SMR/S2CR
+	 * entries and its context bank programming describe streams that are
+	 * live right now - the bootloader's UFS root filesystem, for one), so
+	 * leave all of it alone.  This mirrors the vendor driver, where the
+	 * same code plus arm_smmu_context_bank_reset() - the MMU-500 sACR and
+	 * per-CB ACTLR writes in arm_mmu500_reset() - sits inside one
+	 * ARM_SMMU_OPT_SKIP_INIT check.
 	 */
-	for (i = 0; i < smmu->num_mapping_groups; ++i)
-		arm_smmu_write_sme(smmu, i);
+	if (!(smmu->options & ARM_SMMU_OPT_SKIP_INIT)) {
+		for (i = 0; i < smmu->num_mapping_groups; ++i)
+			arm_smmu_write_sme(smmu, i);
 
-	/* Make sure all context banks are disabled and clear CB_FSR  */
-	for (i = 0; i < smmu->num_context_banks; ++i) {
-		arm_smmu_write_context_bank(smmu, i);
-		arm_smmu_cb_write(smmu, i, ARM_SMMU_CB_FSR, ARM_SMMU_FSR_FAULT);
+		/* Make sure all context banks are disabled and clear CB_FSR  */
+		for (i = 0; i < smmu->num_context_banks; ++i) {
+			arm_smmu_write_context_bank(smmu, i);
+			arm_smmu_cb_write(smmu, i, ARM_SMMU_CB_FSR,
+					  ARM_SMMU_FSR_FAULT);
+		}
+
+		if (smmu->impl && smmu->impl->reset)
+			smmu->impl->reset(smmu);
 	}
 
 	/* Invalidate the TLB, just in case */
@@ -1626,6 +1642,16 @@ static void arm_smmu_device_reset(struct arm_smmu_device *smmu)
 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_TLBIALLNSNH, QCOM_DUMMY_VAL);
 
 	reg = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_sCR0);
+
+	/*
+	 * Worth knowing on a board we cannot otherwise inspect: this is what the
+	 * firmware left the SMMU in before we enable fault reporting on it.
+	 */
+	if (smmu->options & ARM_SMMU_OPT_SKIP_INIT)
+		dev_info(smmu->dev,
+			 "skip-init: firmware left sCR0 = 0x%08x (CLIENTPD=%u USFCFG=%u)\n",
+			 reg, !!(reg & ARM_SMMU_sCR0_CLIENTPD),
+			 !!(reg & ARM_SMMU_sCR0_USFCFG));
 
 	/* Enable fault reporting */
 	reg |= (ARM_SMMU_sCR0_GFRE | ARM_SMMU_sCR0_GFIE |
@@ -1652,9 +1678,6 @@ static void arm_smmu_device_reset(struct arm_smmu_device *smmu)
 
 	if (smmu->features & ARM_SMMU_FEAT_EXIDS)
 		reg |= ARM_SMMU_sCR0_EXIDENABLE;
-
-	if (smmu->impl && smmu->impl->reset)
-		smmu->impl->reset(smmu);
 
 	/* Push the button */
 	arm_smmu_tlb_sync_global(smmu);
@@ -1979,6 +2002,35 @@ static inline int arm_smmu_device_acpi_probe(struct arm_smmu_device *smmu,
 }
 #endif
 
+/*
+ * Implementation options come from the DT.  These two are the vendor (msm-4.19)
+ * driver's properties and mean exactly what they mean there: "qcom,skip-init"
+ * says the firmware owns the stream table and the context bank programming, so the
+ * driver must not reset them, and "qcom,use-3-lvl-tables" says the walker is
+ * limited to three levels of stage-1 tables (39-bit VA) even when IDR2 advertises
+ * more.
+ */
+struct arm_smmu_option_prop {
+	u32 opt;
+	const char *prop;
+};
+
+static const struct arm_smmu_option_prop arm_smmu_options[] = {
+	{ ARM_SMMU_OPT_SKIP_INIT, "qcom,skip-init" },
+	{ ARM_SMMU_OPT_3LVL_TABLES, "qcom,use-3-lvl-tables" },
+	{ /* sentinel */ },
+};
+
+static void arm_smmu_parse_driver_options(struct arm_smmu_device *smmu)
+{
+	int i;
+
+	for (i = 0; arm_smmu_options[i].prop; i++)
+		if (of_property_read_bool(smmu->dev->of_node,
+					arm_smmu_options[i].prop))
+			smmu->options |= arm_smmu_options[i].opt;
+}
+
 static int arm_smmu_device_dt_probe(struct arm_smmu_device *smmu,
 				    u32 *global_irqs, u32 *pmu_irqs)
 {
@@ -2011,6 +2063,8 @@ static int arm_smmu_device_dt_probe(struct arm_smmu_device *smmu,
 
 	if (of_dma_is_coherent(dev->of_node))
 		smmu->features |= ARM_SMMU_FEAT_COHERENT_WALK;
+
+	arm_smmu_parse_driver_options(smmu);
 
 	return 0;
 }
@@ -2061,6 +2115,74 @@ static void arm_smmu_rmr_install_bypass_smr(struct arm_smmu_device *smmu)
 	dev_notice(smmu->dev, "\tpreserved %d boot mapping%s\n", cnt,
 		   cnt == 1 ? "" : "s");
 	iort_put_rmr_sids(dev_fwnode(smmu->dev), &rmr_list);
+}
+
+/*
+ * Ported from the vendor (msm-4.19) driver's arm_smmu_handoff_cbs(): on
+ * Qualcomm firmware some streams are already translated by the bootloader (and the
+ * hypervisor behind it) against context banks it programmed.  Those mappings must keep
+ * working while HLOS comes up, so record the stream table entries the firmware left
+ * behind and reserve their context banks: the driver then never hands one of those banks
+ * to a new domain, and (together with ARM_SMMU_OPT_SKIP_INIT) never
+ * rewrites the entries itself.
+ *
+ * Streams the firmware only set up in bypass are left as they are - bypass is
+ * exactly "no context bank", so there is nothing to reserve for them.
+ */
+static int arm_smmu_handoff_cbs(struct arm_smmu_device *smmu)
+{
+	struct arm_smmu_smr smr;
+	struct arm_smmu_s2cr s2cr;
+	u32 i, raw_smr, raw_s2cr;
+	int cnt = 0;
+
+	if (!smmu->smrs)
+		return 0;
+
+	for (i = 0; i < smmu->num_mapping_groups; i++) {
+		raw_smr = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_SMR(i));
+		if (!FIELD_GET(ARM_SMMU_SMR_VALID, raw_smr))
+			continue;
+
+		raw_s2cr = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_S2CR(i));
+
+		memset(&s2cr, 0, sizeof(s2cr));
+		s2cr.group = NULL;
+		s2cr.count = 1;
+		s2cr.type = FIELD_GET(ARM_SMMU_S2CR_TYPE, raw_s2cr);
+		s2cr.privcfg = FIELD_GET(ARM_SMMU_S2CR_PRIVCFG, raw_s2cr);
+		s2cr.cbndx = FIELD_GET(ARM_SMMU_S2CR_CBNDX, raw_s2cr);
+
+		if (s2cr.type != S2CR_TYPE_TRANS)
+			continue;
+
+		/* An entry pointing outside the banks we know is not ours */
+		if (s2cr.cbndx >= smmu->num_context_banks ||
+		    s2cr.cbndx >= ARM_SMMU_MAX_CBS)
+			continue;
+
+		/* Ignore the valid bit for the mask extraction */
+		raw_smr &= ~ARM_SMMU_SMR_VALID;
+
+		memset(&smr, 0, sizeof(smr));
+		smr.id = FIELD_GET(ARM_SMMU_SMR_ID, raw_smr);
+		smr.mask = FIELD_GET(ARM_SMMU_SMR_MASK, raw_smr);
+		smr.valid = true;
+
+		smmu->smrs[i] = smr;
+		smmu->s2crs[i] = s2cr;
+		set_bit(s2cr.cbndx, smmu->context_map);
+
+		dev_info(smmu->dev,
+			 "handoff SMR[%u]: SID 0x%x mask 0x%x -> CB%u\n",
+			 i, smr.id, smr.mask, s2cr.cbndx);
+		cnt++;
+	}
+
+	dev_info(smmu->dev, "inherited %d firmware stream mapping%s\n", cnt,
+		 cnt == 1 ? "" : "s");
+
+	return 0;
 }
 
 static int arm_smmu_device_probe(struct platform_device *pdev)
@@ -2138,6 +2260,16 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 
+	/*
+	 * Only with "qcom,skip-init" do the firmware's stream mappings have to
+	 * survive us, and only then is there anything to hand off.
+	 */
+	if (smmu->options & ARM_SMMU_OPT_SKIP_INIT) {
+		err = arm_smmu_handoff_cbs(smmu);
+		if (err)
+			return err;
+	}
+
 	if (smmu->version == ARM_SMMU_V2) {
 		if (smmu->num_context_banks > smmu->num_context_irqs) {
 			dev_err(dev,
@@ -2185,8 +2317,14 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, smmu);
 
-	/* Check for RMRs and install bypass SMRs if any */
-	arm_smmu_rmr_install_bypass_smr(smmu);
+	/*
+	 * Check for RMRs and install bypass SMRs if any.  Not with
+	 * "qcom,skip-init": that path first puts the whole SMMU into bypass
+	 * (sCR0.CLIENTPD), which would send every live stream around the
+	 * translations the firmware set up for the duration of the probe.
+	 */
+	if (!(smmu->options & ARM_SMMU_OPT_SKIP_INIT))
+		arm_smmu_rmr_install_bypass_smr(smmu);
 
 	arm_smmu_device_reset(smmu);
 	arm_smmu_test_smr_masks(smmu);
