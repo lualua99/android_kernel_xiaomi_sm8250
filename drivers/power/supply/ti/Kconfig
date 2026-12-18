@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Xiaomi/TI charge-pump (bq2597x) support, ported from the alioth 4.19 tree.
+# Only the non-project variant used by alioth is carried over; the _dagu /
+# _munch / _pipa / _poussin / _psyche copies belong to other boards.
+#
+menu "TI charge pump support"
+
+config BQ2597X_CHARGE_PUMP
+	tristate "BQ2597X power supply framework based driver"
+	depends on I2C
+	help
+	  Say Y to include support for the BQ2597X div2 charge pump, the
+	  charge pump alioth actually uses (drivers on "ti,bq2597x-standalone"
+	  at i2c address 0x66), plus the PD policy manager that drives it and
+	  the QC3 state machine for CP mode.
+
+endmenu

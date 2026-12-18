@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# USB Power Delivery driver configuration
+#
+# Ported from the alioth 4.19 vendor tree. Only the generic policy engine
+# (CONFIG_USB_PD_POLICY) is carried over: the per-project variants
+# (policy_engine_munch.c / policy_engine_dagu.c) belong to munch/dagu boards
+# and nothing selects them here.
+#
+menu "USB Power Delivery"
+
+config USB_PD_POLICY
+	tristate "USB Power Delivery Protocol and Policy Engine"
+	depends on EXTCON
+	depends on TYPEC
+	help
+	  Say Y here to enable the QTI USB PD protocol and policy engine.
+	  This driver implements the upper layers of the USB Power Delivery
+	  stack (PE state machines, VDM/SVDM handling, PPS). It requires a
+	  PD PHY driver (e.g. QPNP_USB_PDPHY) to transmit and receive PD
+	  messages on its behalf.
+
+config QPNP_USB_PDPHY
+	tristate "QPNP USB Power Delivery PHY"
+	depends on SPMI
+	help
+	  Say Y here to enable the QPNP USB PD PHY peripheral driver, which
+	  communicates over the SPMI bus (PM8150B sub-peripheral 0x1700).
+	  It handles the PHY layer (frame TX/RX, GoodCRC, hard reset) of the
+	  Power Delivery stack.
+
+endmenu
