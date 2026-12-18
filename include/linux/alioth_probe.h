@@ -113,6 +113,12 @@ struct task_struct;
  * worth knowing whether it is our traffic that upsets the PMIC.
  */
 #define ALIOTH_OPT_NO_SDAM		(1U << 17)
+/* Ported vendor watchdog (alioth_watchdog.c): arm the APSS watchdog and
+ * pet it from a dedicated thread, as the stock 4.19 kernel does.  Off by
+ * default because the vendor driver arms the dog unconditionally and a
+ * broken pet path would bite in ~11 s (bark_time).  Set this bit to A/B
+ * whether the missing watchdog is what ends the session ~40 s in. */
+#define ALIOTH_OPT_WDT_ENABLE	(1U << 18)
 
 /*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through

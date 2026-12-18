@@ -338,6 +338,21 @@ config ALIOTH_TZ_LOG
 	  no register writes, no shared memory, no encrypted log (this chip's
 	  TZ does not implement 0x3200010B, so the plain area is used).
 
+config ALIOTH_WATCHDOG
+	bool "alioth: ported vendor MSM watchdog (pet timer)"
+	depends on ARCH_QCOM || COMPILE_TEST
+	select QCOM_SCM_LEGACY
+	select ALIOTH_BOOTLOG		# provides alioth_opt()
+	help
+	  Port of the vendor 4.19 drivers/soc/qcom/watchdog_v2.c: binds
+	  qcom,wdt@17c10000, arms the APSS watchdog and pets it from a
+	  dedicated thread every pet_time (9360 ms on alioth).  The stock
+	  4.19 kernel runs this; our 6.1 tree had no driver bound to the
+	  node (en=0, sts=0).  The dog is only armed when alioth.opt bit18
+	  is set; by default the driver is inert (registers are read and
+	  printed only).  Say Y to be able to A/B the theory that the
+	  missing watchdog is what ends the session ~40 s in.
+
 source "drivers/soc/qcom/esoc/Kconfig"
 
 config ALIOTH_MSM_BUS_ICC
