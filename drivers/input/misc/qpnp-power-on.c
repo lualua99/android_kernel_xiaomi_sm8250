@@ -1510,7 +1510,34 @@ static int qpnp_pon_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id qpnp_pon_match_table[] = {
-	{ .compatible = "qcom,qpnp-power-on" },
+	/*
+	 * PORT: 4.19 matched "qcom,qpnp-power-on" on all five PON nodes.
+	 *
+	 * This tree has a second driver on that same compatible:
+	 * drivers/soc/qcom/alioth_pon_reason.c, a strictly read-only probe
+	 * that prints the POFF/PON/FAULT register bank of every PMIC and
+	 * exports alioth_pon_rt_sts() for the reboot investigation.  Two
+	 * platform drivers cannot own the same platform device, so exactly
+	 * one of them would win and the other would never probe -- which
+	 * one depends on link order, i.e. on drivers/Makefile.
+	 *
+	 * The tie is broken explicitly instead: this driver only binds the
+	 * dedicated "qcom,alioth-pon-modem" node (the modem PMIC, USID 8),
+	 * and drivers/soc/qcom/alioth_pon_reason.c keeps the five original
+	 * "qcom,qpnp-power-on" nodes.
+	 *
+	 * Why the split matters: 4.19's qpnp_config_reset() programs the
+	 * KPDPWR S2 reset of the PMIC it binds (0x43 S2_CNTL_EN, 0x40/0x41
+	 * timers, and 0x42 S2_CNTL type).  On this tree the primary PMIC
+	 * (USID 0) is the one under investigation, and its 0x42 currently
+	 * reads 0x08 while the DT says qcom,s2-type = HARD_RESET (0x07) --
+	 * i.e. the vendor driver would rewrite the reset semantics of the
+	 * very PMIC the reboot investigation is reading.  The dedicated
+	 * modem node has no qcom,pon-type children, so num_pon_config == 0
+	 * and this driver's probe writes nothing at all: it only reads the
+	 * PON block and registers modem_reset_dev.
+	 */
+	{ .compatible = "qcom,alioth-pon-modem" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, qpnp_pon_match_table);

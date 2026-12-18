@@ -120,14 +120,21 @@ static inline int sysmon_get_reason(esoc_ssr_desc_t *dest_desc, char *buf,
  * ---------------------------------------------------------------------------
  * SDX55M (alioth) has no reset GPIO at all: both power-on and warm reset go
  * through a PMIC S2 ("secondary reset") SPMI write, qpnp_pon_modem_pwr_off().
- * drivers/input/misc/qpnp-power-on.c does not exist in this tree and
- * drivers/input/ is out of scope for this port.
  *
- * Until that lands, sdx55m_pon_ops cannot power the modem and says so: ESOC
- * PWR_ON/soft-reset return -ENODEV and mdm4x_do_first_power_on() aborts
- * instead of driving a partial sequence.  This is the phase-1 gate: esoc
- * probes, parses DT, registers and serves read-only ioctls, but never touches
- * the modem's power state.
+ * drivers/input/misc/qpnp-power-on.c is the 4.19 port of that driver.  It
+ * binds the dedicated "qcom,alioth-pon-modem" node (the modem PMIC, USID 8)
+ * rather than the five "qcom,qpnp-power-on" nodes, because this tree's
+ * read-only PON probe (drivers/soc/qcom/alioth_pon_reason.c) owns those and
+ * the vendor driver would otherwise rewrite the KPDPWR reset semantics of the
+ * primary PMIC, which is under investigation.  See the PORT comment above
+ * qpnp_pon_match_table[] in that file.
+ *
+ * So qpnp_pon_modem_pwr_off() is real here: ESOC PWR_ON/soft-reset drive the
+ * modem PMIC S2 reset, and mdm4x_do_first_power_on() no longer aborts.
+ *
+ * If CONFIG_QPNP_PON is off (or the modem node fails to probe), the stub
+ * below still applies: ESOC PWR_ON/soft-reset return -ENODEV and
+ * mdm4x_do_first_power_on() aborts instead of driving a partial sequence.
  */
 #ifdef CONFIG_ESOC_MDM_PON_SPMI
 #include <linux/input/qpnp-power-on.h>
