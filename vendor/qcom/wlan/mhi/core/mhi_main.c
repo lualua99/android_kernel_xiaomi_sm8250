@@ -11,7 +11,7 @@
 #include <linux/module.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
-#include <mhi.h>
+#include "../include/wlan_mhi.h"
 #include "mhi_internal.h"
 
 static char *mhi_generic_sfr = "unknown reason";
@@ -19,7 +19,7 @@ static char *mhi_generic_sfr = "unknown reason";
 static void __mhi_unprepare_channel(struct mhi_controller *mhi_cntrl,
 				    struct mhi_chan *mhi_chan);
 
-int __must_check mhi_read_reg(struct mhi_controller *mhi_cntrl,
+int __must_check alioth_mhi_read_reg(struct mhi_controller *mhi_cntrl,
 			      void __iomem *base,
 			      u32 offset,
 			      u32 *out)
@@ -36,7 +36,7 @@ int __must_check mhi_read_reg(struct mhi_controller *mhi_cntrl,
 	return 0;
 }
 
-int __must_check mhi_read_reg_field(struct mhi_controller *mhi_cntrl,
+int __must_check alioth_mhi_read_reg_field(struct mhi_controller *mhi_cntrl,
 				    void __iomem *base,
 				    u32 offset,
 				    u32 mask,
@@ -46,7 +46,7 @@ int __must_check mhi_read_reg_field(struct mhi_controller *mhi_cntrl,
 	u32 tmp;
 	int ret;
 
-	ret = mhi_read_reg(mhi_cntrl, base, offset, &tmp);
+	ret = alioth_mhi_read_reg(mhi_cntrl, base, offset, &tmp);
 	if (ret)
 		return ret;
 
@@ -63,12 +63,12 @@ int mhi_get_capability_offset(struct mhi_controller *mhi_cntrl,
 	int ret;
 
 	/* get the 1st supported capability offset */
-	ret = mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, MISC_OFFSET,
+	ret = alioth_mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, MISC_OFFSET,
 				 MISC_CAP_MASK, MISC_CAP_SHIFT, offset);
 	if (ret)
 		return ret;
 	do {
-		ret = mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, *offset,
+		ret = alioth_mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, *offset,
 					 CAP_CAPID_MASK, CAP_CAPID_SHIFT,
 					 &cur_cap);
 		if (ret)
@@ -77,7 +77,7 @@ int mhi_get_capability_offset(struct mhi_controller *mhi_cntrl,
 		if (cur_cap == capability)
 			return 0;
 
-		ret = mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, *offset,
+		ret = alioth_mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, *offset,
 					 CAP_NEXT_CAP_MASK, CAP_NEXT_CAP_SHIFT,
 					 &next_offset);
 		if (ret)
@@ -144,7 +144,7 @@ void mhi_write_reg_offload(struct mhi_controller *mhi_cntrl,
 	queue_work(mhi_cntrl->offload_wq, &mhi_cntrl->reg_write_work);
 }
 
-void mhi_write_reg(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_write_reg(struct mhi_controller *mhi_cntrl,
 		   void __iomem *base,
 		   u32 offset,
 		   u32 val)
@@ -152,7 +152,7 @@ void mhi_write_reg(struct mhi_controller *mhi_cntrl,
 	writel_relaxed(val, base + offset);
 }
 
-void mhi_write_reg_field(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_write_reg_field(struct mhi_controller *mhi_cntrl,
 			 void __iomem *base,
 			 u32 offset,
 			 u32 mask,
@@ -162,7 +162,7 @@ void mhi_write_reg_field(struct mhi_controller *mhi_cntrl,
 	int ret;
 	u32 tmp;
 
-	ret = mhi_read_reg(mhi_cntrl, base, offset, &tmp);
+	ret = alioth_mhi_read_reg(mhi_cntrl, base, offset, &tmp);
 	if (ret)
 		return;
 
@@ -171,7 +171,7 @@ void mhi_write_reg_field(struct mhi_controller *mhi_cntrl,
 	mhi_cntrl->write_reg(mhi_cntrl, base, offset, tmp);
 }
 
-void mhi_write_db(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_write_db(struct mhi_controller *mhi_cntrl,
 		  void __iomem *db_addr,
 		  dma_addr_t wp)
 {
@@ -179,28 +179,28 @@ void mhi_write_db(struct mhi_controller *mhi_cntrl,
 	mhi_cntrl->write_reg(mhi_cntrl, db_addr, 0, lower_32_bits(wp));
 }
 
-void mhi_db_brstmode(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_db_brstmode(struct mhi_controller *mhi_cntrl,
 		     struct db_cfg *db_cfg,
 		     void __iomem *db_addr,
 		     dma_addr_t wp)
 {
 	if (db_cfg->db_mode) {
 		db_cfg->db_val = wp;
-		mhi_write_db(mhi_cntrl, db_addr, wp);
+		alioth_mhi_write_db(mhi_cntrl, db_addr, wp);
 		db_cfg->db_mode = false;
 	}
 }
 
-void mhi_db_brstmode_disable(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_db_brstmode_disable(struct mhi_controller *mhi_cntrl,
 			     struct db_cfg *db_cfg,
 			     void __iomem *db_addr,
 			     dma_addr_t wp)
 {
 	db_cfg->db_val = wp;
-	mhi_write_db(mhi_cntrl, db_addr, wp);
+	alioth_mhi_write_db(mhi_cntrl, db_addr, wp);
 }
 
-void mhi_ring_er_db(struct mhi_event *mhi_event)
+void alioth_mhi_ring_er_db(struct mhi_event *mhi_event)
 {
 	struct mhi_ring *ring = &mhi_event->ring;
 
@@ -208,17 +208,17 @@ void mhi_ring_er_db(struct mhi_event *mhi_event)
 				     ring->db_addr, *ring->ctxt_wp);
 }
 
-void mhi_ring_cmd_db(struct mhi_controller *mhi_cntrl, struct mhi_cmd *mhi_cmd)
+void alioth_mhi_ring_cmd_db(struct mhi_controller *mhi_cntrl, struct mhi_cmd *mhi_cmd)
 {
 	dma_addr_t db;
 	struct mhi_ring *ring = &mhi_cmd->ring;
 
 	db = ring->iommu_base + (ring->wp - ring->base);
 	*ring->ctxt_wp = db;
-	mhi_write_db(mhi_cntrl, ring->db_addr, db);
+	alioth_mhi_write_db(mhi_cntrl, ring->db_addr, db);
 }
 
-void mhi_ring_chan_db(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_ring_chan_db(struct mhi_controller *mhi_cntrl,
 		      struct mhi_chan *mhi_chan)
 {
 	struct mhi_ring *ring = &mhi_chan->tre_ring;
@@ -242,24 +242,24 @@ static enum mhi_ee mhi_translate_dev_ee(struct mhi_controller *mhi_cntrl,
 	return MHI_EE_NOT_SUPPORTED;
 }
 
-enum mhi_ee mhi_get_exec_env(struct mhi_controller *mhi_cntrl)
+enum mhi_ee alioth_mhi_get_exec_env(struct mhi_controller *mhi_cntrl)
 {
 	u32 exec;
-	int ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->bhi, BHI_EXECENV, &exec);
+	int ret = alioth_mhi_read_reg(mhi_cntrl, mhi_cntrl->bhi, BHI_EXECENV, &exec);
 
 	return (ret) ? MHI_EE_MAX : mhi_translate_dev_ee(mhi_cntrl, exec);
 }
-EXPORT_SYMBOL(mhi_get_exec_env);
+EXPORT_SYMBOL(alioth_mhi_get_exec_env);
 
-enum mhi_dev_state mhi_get_mhi_state(struct mhi_controller *mhi_cntrl)
+enum mhi_dev_state alioth_mhi_get_mhi_state(struct mhi_controller *mhi_cntrl)
 {
 	u32 state;
-	int ret = mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, MHISTATUS,
+	int ret = alioth_mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, MHISTATUS,
 				     MHISTATUS_MHISTATE_MASK,
 				     MHISTATUS_MHISTATE_SHIFT, &state);
 	return ret ? MHI_STATE_MAX : state;
 }
-EXPORT_SYMBOL(mhi_get_mhi_state);
+EXPORT_SYMBOL(alioth_mhi_get_mhi_state);
 
 int mhi_queue_sclist(struct mhi_device *mhi_dev,
 		     struct mhi_chan *mhi_chan,
@@ -383,7 +383,7 @@ static bool mhi_is_ring_full(struct mhi_controller *mhi_cntrl,
 	return (tmp == ring->rp);
 }
 
-int mhi_map_single_no_bb(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_map_single_no_bb(struct mhi_controller *mhi_cntrl,
 			 struct mhi_buf_info *buf_info)
 {
 	buf_info->p_addr = dma_map_single(mhi_cntrl->dev, buf_info->v_addr,
@@ -394,7 +394,7 @@ int mhi_map_single_no_bb(struct mhi_controller *mhi_cntrl,
 	return 0;
 }
 
-int mhi_map_single_use_bb(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_map_single_use_bb(struct mhi_controller *mhi_cntrl,
 			  struct mhi_buf_info *buf_info)
 {
 	void *buf = mhi_alloc_coherent(mhi_cntrl, buf_info->len,
@@ -411,14 +411,14 @@ int mhi_map_single_use_bb(struct mhi_controller *mhi_cntrl,
 	return 0;
 }
 
-void mhi_unmap_single_no_bb(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_unmap_single_no_bb(struct mhi_controller *mhi_cntrl,
 			    struct mhi_buf_info *buf_info)
 {
 	dma_unmap_single(mhi_cntrl->dev, buf_info->p_addr, buf_info->len,
 			 buf_info->dir);
 }
 
-void mhi_unmap_single_use_bb(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_unmap_single_use_bb(struct mhi_controller *mhi_cntrl,
 			    struct mhi_buf_info *buf_info)
 {
 	if (buf_info->dir == DMA_FROM_DEVICE)
@@ -428,7 +428,7 @@ void mhi_unmap_single_use_bb(struct mhi_controller *mhi_cntrl,
 			  buf_info->p_addr);
 }
 
-int mhi_queue_skb(struct mhi_device *mhi_dev,
+int alioth_mhi_queue_skb(struct mhi_device *mhi_dev,
 		  struct mhi_chan *mhi_chan,
 		  void *buf,
 		  size_t len,
@@ -448,7 +448,7 @@ int mhi_queue_skb(struct mhi_device *mhi_dev,
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (unlikely(MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))) {
 		MHI_VERB("MHI is not in activate state, pm_state:%s\n",
-			 to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			 alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		read_unlock_bh(&mhi_cntrl->pm_lock);
 
 		return -EIO;
@@ -491,7 +491,7 @@ int mhi_queue_skb(struct mhi_device *mhi_dev,
 
 	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl))) {
 		read_lock_bh(&mhi_chan->lock);
-		mhi_ring_chan_db(mhi_cntrl, mhi_chan);
+		alioth_mhi_ring_chan_db(mhi_cntrl, mhi_chan);
 		read_unlock_bh(&mhi_chan->lock);
 	}
 
@@ -505,7 +505,7 @@ map_error:
 	return ret;
 }
 
-int mhi_queue_dma(struct mhi_device *mhi_dev,
+int alioth_mhi_queue_dma(struct mhi_device *mhi_dev,
 		  struct mhi_chan *mhi_chan,
 		  void *buf,
 		  size_t len,
@@ -526,7 +526,7 @@ int mhi_queue_dma(struct mhi_device *mhi_dev,
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (unlikely(MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))) {
 		MHI_VERB("MHI is not in activate state, pm_state:%s\n",
-			 to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			 alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		read_unlock_bh(&mhi_cntrl->pm_lock);
 
 		return -EIO;
@@ -590,7 +590,7 @@ int mhi_queue_dma(struct mhi_device *mhi_dev,
 	}
 
 	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl)) && ring_db)
-		mhi_ring_chan_db(mhi_cntrl, mhi_chan);
+		alioth_mhi_ring_chan_db(mhi_cntrl, mhi_chan);
 
 	read_unlock_bh(&mhi_chan->lock);
 
@@ -599,7 +599,7 @@ int mhi_queue_dma(struct mhi_device *mhi_dev,
 	return 0;
 }
 
-int mhi_gen_tre(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_gen_tre(struct mhi_controller *mhi_cntrl,
 		struct mhi_chan *mhi_chan,
 		void *buf,
 		void *cb,
@@ -646,7 +646,7 @@ int mhi_gen_tre(struct mhi_controller *mhi_cntrl,
 	return 0;
 }
 
-int mhi_queue_buf(struct mhi_device *mhi_dev,
+int alioth_mhi_queue_buf(struct mhi_device *mhi_dev,
 		  struct mhi_chan *mhi_chan,
 		  void *buf,
 		  size_t len,
@@ -664,7 +664,7 @@ int mhi_queue_buf(struct mhi_device *mhi_dev,
 	 */
 	if (unlikely(MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))) {
 		MHI_VERB("MHI is not in active state, pm_state:%s\n",
-			 to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			 alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 
 		return -EIO;
 	}
@@ -693,7 +693,7 @@ int mhi_queue_buf(struct mhi_device *mhi_dev,
 		unsigned long flags;
 
 		read_lock_irqsave(&mhi_chan->lock, flags);
-		mhi_ring_chan_db(mhi_cntrl, mhi_chan);
+		alioth_mhi_ring_chan_db(mhi_cntrl, mhi_chan);
 		read_unlock_irqrestore(&mhi_chan->lock, flags);
 	}
 
@@ -703,12 +703,12 @@ int mhi_queue_buf(struct mhi_device *mhi_dev,
 }
 
 /* destroy specific device */
-int mhi_destroy_device(struct device *dev, void *data)
+int alioth_mhi_destroy_device(struct device *dev, void *data)
 {
 	struct mhi_device *mhi_dev;
 	struct mhi_controller *mhi_cntrl;
 
-	if (dev->bus != &mhi_bus_type)
+	if (dev->bus != &alioth_mhi_bus_type)
 		return 0;
 
 	mhi_dev = to_mhi_device(dev);
@@ -734,7 +734,7 @@ int mhi_early_notify_device(struct device *dev, void *data)
 	struct mhi_chan *mhi_chan;
 	int dir;
 
-	if (dev->bus != &mhi_bus_type)
+	if (dev->bus != &alioth_mhi_bus_type)
 		return 0;
 
 	mhi_dev = to_mhi_device(dev);
@@ -746,7 +746,7 @@ int mhi_early_notify_device(struct device *dev, void *data)
 
 	MHI_LOG("Early notification for dev:%s\n", mhi_dev->chan_name);
 
-	mhi_notify(mhi_dev, MHI_CB_FATAL_ERROR);
+	alioth_mhi_notify(mhi_dev, MHI_CB_FATAL_ERROR);
 
 	/* send completions to any critical channels waiting on them */
 	for (dir = 0; dir < 2; dir++) {
@@ -765,7 +765,7 @@ int mhi_early_notify_device(struct device *dev, void *data)
 	return 0;
 }
 
-void mhi_notify(struct mhi_device *mhi_dev, enum MHI_CB cb_reason)
+void alioth_mhi_notify(struct mhi_device *mhi_dev, enum MHI_CB cb_reason)
 {
 	struct mhi_driver *mhi_drv;
 
@@ -801,7 +801,7 @@ static void mhi_assign_of_node(struct mhi_controller *mhi_cntrl,
 }
 
 /* bind mhi channels into mhi devices */
-void mhi_create_devices(struct mhi_controller *mhi_cntrl)
+void alioth_mhi_create_devices(struct mhi_controller *mhi_cntrl)
 {
 	int i;
 	struct mhi_chan *mhi_chan;
@@ -813,7 +813,7 @@ void mhi_create_devices(struct mhi_controller *mhi_cntrl)
 		if (!mhi_chan->configured || mhi_chan->mhi_dev ||
 		    !(mhi_chan->ee_mask & BIT(mhi_cntrl->ee)))
 			continue;
-		mhi_dev = mhi_alloc_device(mhi_cntrl);
+		mhi_dev = alioth_mhi_alloc_device(mhi_cntrl);
 		if (!mhi_dev)
 			return;
 
@@ -977,7 +977,7 @@ static int parse_xfer_event(struct mhi_controller *mhi_cntrl,
 			 * dropping the packet
 			 */
 			if (mhi_chan->pre_alloc) {
-				if (mhi_queue_buf(mhi_chan->mhi_dev, mhi_chan,
+				if (alioth_mhi_queue_buf(mhi_chan->mhi_dev, mhi_chan,
 						  buf_info->cb_buf,
 						  buf_info->len, MHI_EOT)) {
 					MHI_ERR(
@@ -1011,7 +1011,7 @@ static int parse_xfer_event(struct mhi_controller *mhi_cntrl,
 		read_lock_irqsave(&mhi_cntrl->pm_lock, rflags);
 		if (tre_ring->wp != tre_ring->rp &&
 		    MHI_DB_ACCESS_VALID(mhi_cntrl) && ring_db)
-			mhi_ring_chan_db(mhi_cntrl, mhi_chan);
+			alioth_mhi_ring_chan_db(mhi_cntrl, mhi_chan);
 		read_unlock_irqrestore(&mhi_cntrl->pm_lock, rflags);
 		break;
 	case MHI_EV_CC_DB_MODE:
@@ -1022,7 +1022,7 @@ static int parse_xfer_event(struct mhi_controller *mhi_cntrl,
 		read_lock_irqsave(&mhi_cntrl->pm_lock, rflags);
 		if (tre_ring->wp != tre_ring->rp &&
 		    MHI_DB_ACCESS_VALID(mhi_cntrl))
-			mhi_ring_chan_db(mhi_cntrl, mhi_chan);
+			alioth_mhi_ring_chan_db(mhi_cntrl, mhi_chan);
 
 		read_unlock_irqrestore(&mhi_cntrl->pm_lock, rflags);
 		break;
@@ -1155,7 +1155,7 @@ static void mhi_process_cmd_completion(struct mhi_controller *mhi_cntrl,
 	mhi_del_ring_element(mhi_cntrl, mhi_ring);
 }
 
-int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 			     struct mhi_event *mhi_event,
 			     u32 event_quota)
 {
@@ -1172,7 +1172,7 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 	 */
 	if (unlikely(MHI_EVENT_ACCESS_INVALID(mhi_cntrl->pm_state))) {
 		MHI_ERR("No EV access, PM_STATE:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		return -EIO;
 	}
 
@@ -1197,13 +1197,13 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 
 			switch (new_state) {
 			case MHI_STATE_M0:
-				mhi_pm_m0_transition(mhi_cntrl);
+				alioth_mhi_pm_m0_transition(mhi_cntrl);
 				break;
 			case MHI_STATE_M1:
-				mhi_pm_m1_transition(mhi_cntrl);
+				alioth_mhi_pm_m1_transition(mhi_cntrl);
 				break;
 			case MHI_STATE_M3:
-				mhi_pm_m3_transition(mhi_cntrl);
+				alioth_mhi_pm_m3_transition(mhi_cntrl);
 				break;
 			case MHI_STATE_SYS_ERR:
 			{
@@ -1220,7 +1220,7 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 					write_unlock_irq(&mhi_cntrl->pm_lock);
 					break;
 				}
-				new_state = mhi_tryset_pm_state(mhi_cntrl,
+				new_state = alioth_mhi_tryset_pm_state(mhi_cntrl,
 							MHI_PM_SYS_ERR_DETECT);
 				write_unlock_irq(&mhi_cntrl->pm_lock);
 
@@ -1284,7 +1284,7 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 					TO_MHI_EXEC_STR(event));
 			}
 			if (st != MHI_ST_TRANSITION_MAX)
-				mhi_queue_state_transition(mhi_cntrl, st);
+				alioth_mhi_queue_state_transition(mhi_cntrl, st);
 
 			break;
 		}
@@ -1301,7 +1301,7 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl)))
-		mhi_ring_er_db(mhi_event);
+		alioth_mhi_ring_er_db(mhi_event);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
 	MHI_VERB("exit er_index:%u\n", mhi_event->er_index);
@@ -1309,7 +1309,7 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 	return count;
 }
 
-int mhi_process_data_event_ring(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_process_data_event_ring(struct mhi_controller *mhi_cntrl,
 				struct mhi_event *mhi_event,
 				u32 event_quota)
 {
@@ -1323,7 +1323,7 @@ int mhi_process_data_event_ring(struct mhi_controller *mhi_cntrl,
 
 	if (unlikely(MHI_EVENT_ACCESS_INVALID(mhi_cntrl->pm_state))) {
 		MHI_LOG("No EV access, PM_STATE:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		return -EIO;
 	}
 
@@ -1364,7 +1364,7 @@ next_er_element:
 	}
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl)))
-		mhi_ring_er_db(mhi_event);
+		alioth_mhi_ring_er_db(mhi_event);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
 	MHI_VERB("exit er_index:%u\n", mhi_event->er_index);
@@ -1422,7 +1422,7 @@ int mhi_process_tsync_ev_ring(struct mhi_controller *mhi_cntrl,
 
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl)))
-		mhi_ring_er_db(mhi_event);
+		alioth_mhi_ring_er_db(mhi_event);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 	spin_unlock_bh(&mhi_event->lock);
 
@@ -1432,7 +1432,7 @@ int mhi_process_tsync_ev_ring(struct mhi_controller *mhi_cntrl,
 		MHI_ASSERT(1, "Unexpected response:0x%x Expected:0x%x\n",
 			   (u32)sequence, mhi_tsync->int_sequence);
 
-		mhi_device_put(mhi_cntrl->mhi_dev,
+		alioth_mhi_device_put(mhi_cntrl->mhi_dev,
 			       MHI_VOTE_DEVICE | MHI_VOTE_BUS);
 
 		mutex_unlock(&mhi_cntrl->tsync_mutex);
@@ -1463,7 +1463,7 @@ int mhi_process_tsync_ev_ring(struct mhi_controller *mhi_cntrl,
 	mhi_tsync->remote_time = remote_time;
 	complete(&mhi_tsync->db_completion);
 
-	mhi_device_put(mhi_cntrl->mhi_dev, MHI_VOTE_DEVICE | MHI_VOTE_BUS);
+	alioth_mhi_device_put(mhi_cntrl->mhi_dev, MHI_VOTE_DEVICE | MHI_VOTE_BUS);
 
 	mutex_unlock(&mhi_cntrl->tsync_mutex);
 
@@ -1525,11 +1525,11 @@ int mhi_process_bw_scale_ev_ring(struct mhi_controller *mhi_cntrl,
 
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl)))
-		mhi_ring_er_db(mhi_event);
+		alioth_mhi_ring_er_db(mhi_event);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 	spin_unlock_bh(&mhi_event->lock);
 
-	ret = mhi_device_get_sync(mhi_cntrl->mhi_dev,
+	ret = alioth_mhi_device_get_sync(mhi_cntrl->mhi_dev,
 				  MHI_VOTE_DEVICE | MHI_VOTE_BUS);
 	if (ret)
 		goto exit_bw_scale_process;
@@ -1549,7 +1549,7 @@ int mhi_process_bw_scale_ev_ring(struct mhi_controller *mhi_cntrl,
 				     link_info.sequence_num));
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
-	mhi_device_put(mhi_cntrl->mhi_dev, MHI_VOTE_DEVICE | MHI_VOTE_BUS);
+	alioth_mhi_device_put(mhi_cntrl->mhi_dev, MHI_VOTE_DEVICE | MHI_VOTE_BUS);
 
 	mutex_unlock(&mhi_cntrl->pm_mutex);
 
@@ -1559,7 +1559,7 @@ exit_bw_scale_process:
 	return ret;
 }
 
-void mhi_ev_task(unsigned long data)
+void alioth_mhi_ev_task(unsigned long data)
 {
 	struct mhi_event *mhi_event = (struct mhi_event *)data;
 	struct mhi_controller *mhi_cntrl = mhi_event->mhi_cntrl;
@@ -1572,7 +1572,7 @@ void mhi_ev_task(unsigned long data)
 	spin_unlock_bh(&mhi_event->lock);
 }
 
-void mhi_ctrl_ev_task(unsigned long data)
+void alioth_mhi_ctrl_ev_task(unsigned long data)
 {
 	struct mhi_event *mhi_event = (struct mhi_event *)data;
 	struct mhi_controller *mhi_cntrl = mhi_event->mhi_cntrl;
@@ -1606,10 +1606,10 @@ void mhi_ctrl_ev_task(unsigned long data)
 	 */
 	if (!ret) {
 		write_lock_irq(&mhi_cntrl->pm_lock);
-		state = mhi_get_mhi_state(mhi_cntrl);
+		state = alioth_mhi_get_mhi_state(mhi_cntrl);
 		if (state == MHI_STATE_SYS_ERR) {
 			MHI_ERR("MHI system error detected\n");
-			pm_state = mhi_tryset_pm_state(mhi_cntrl,
+			pm_state = alioth_mhi_tryset_pm_state(mhi_cntrl,
 						       MHI_PM_SYS_ERR_DETECT);
 		}
 		write_unlock_irq(&mhi_cntrl->pm_lock);
@@ -1666,8 +1666,8 @@ irqreturn_t mhi_intvec_threaded_handlr(int irq_number, void *dev)
 		goto exit_intvec;
 	}
 
-	state = mhi_get_mhi_state(mhi_cntrl);
-	ee = mhi_get_exec_env(mhi_cntrl);
+	state = alioth_mhi_get_mhi_state(mhi_cntrl);
+	ee = alioth_mhi_get_exec_env(mhi_cntrl);
 	MHI_LOG("local ee:%s device ee:%s dev_state:%s\n",
 		TO_MHI_EXEC_STR(mhi_cntrl->ee),
 		TO_MHI_EXEC_STR(ee),
@@ -1675,7 +1675,7 @@ irqreturn_t mhi_intvec_threaded_handlr(int irq_number, void *dev)
 
 	if (state == MHI_STATE_SYS_ERR) {
 		MHI_ERR("MHI system error detected\n");
-		pm_state = mhi_tryset_pm_state(mhi_cntrl,
+		pm_state = alioth_mhi_tryset_pm_state(mhi_cntrl,
 					       MHI_PM_SYS_ERR_DETECT);
 	}
 
@@ -1735,7 +1735,7 @@ irqreturn_t mhi_intvec_handlr(int irq_number, void *dev)
 	/* wake up any events waiting for state change */
 	MHI_VERB("Enter\n");
 	if (unlikely(mhi_cntrl->initiate_mhi_reset)) {
-		(void)mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, MHICTRL,
+		(void)alioth_mhi_read_reg_field(mhi_cntrl, mhi_cntrl->regs, MHICTRL,
 					 MHICTRL_RESET_MASK, MHICTRL_RESET_SHIFT,
 					 &in_reset);
 		mhi_cntrl->initiate_mhi_reset = !!in_reset;
@@ -1749,7 +1749,7 @@ irqreturn_t mhi_intvec_handlr(int irq_number, void *dev)
 	return IRQ_WAKE_THREAD;
 }
 
-int mhi_send_cmd(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_send_cmd(struct mhi_controller *mhi_cntrl,
 		 struct mhi_chan *mhi_chan,
 		 enum MHI_CMD cmd)
 {
@@ -1761,7 +1761,7 @@ int mhi_send_cmd(struct mhi_controller *mhi_cntrl,
 	bool cmd_db_not_set = false;
 
 	MHI_VERB("Entered, MHI pm_state:%s dev_state:%s ee:%s\n",
-		 to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		 alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		 TO_MHI_STATE_STR(mhi_cntrl->dev_state),
 		 TO_MHI_EXEC_STR(mhi_cntrl->ee));
 
@@ -1817,7 +1817,7 @@ int mhi_send_cmd(struct mhi_controller *mhi_cntrl,
 	 * the apps to have the opportunity to resume so it can write the DB.
 	 */
 	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl)))
-		mhi_ring_cmd_db(mhi_cntrl, mhi_cmd);
+		alioth_mhi_ring_cmd_db(mhi_cntrl, mhi_cmd);
 	else
 		cmd_db_not_set = true;
 	read_unlock_bh(&mhi_cntrl->pm_lock);
@@ -1832,7 +1832,7 @@ int mhi_send_cmd(struct mhi_controller *mhi_cntrl,
 			MHI_ERR(
 				"Did not enter M0, cur_state:%s pm_state:%s\n",
 				TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-				to_mhi_pm_state_str(mhi_cntrl->pm_state));
+				alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 			return -EIO;
 		}
 	}
@@ -1840,7 +1840,7 @@ int mhi_send_cmd(struct mhi_controller *mhi_cntrl,
 	return 0;
 }
 
-int mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
 			struct mhi_chan *mhi_chan)
 {
 	int ret = 0;
@@ -1867,7 +1867,7 @@ int mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
 
 	/* client manages channel context for offload channels */
 	if (!mhi_chan->offload_ch) {
-		ret = mhi_init_chan_ctxt(mhi_cntrl, mhi_chan);
+		ret = alioth_mhi_init_chan_ctxt(mhi_cntrl, mhi_chan);
 		if (ret) {
 			MHI_ERR("Error with init chan\n");
 			goto error_init_chan;
@@ -1894,7 +1894,7 @@ int mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
 		mhi_trigger_resume(mhi_cntrl);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
-	ret = mhi_send_cmd(mhi_cntrl, mhi_chan, MHI_CMD_START_CHAN);
+	ret = alioth_mhi_send_cmd(mhi_cntrl, mhi_chan, MHI_CMD_START_CHAN);
 	if (ret) {
 		MHI_ERR("Failed to send start chan cmd\n");
 		goto error_dec_pendpkt;
@@ -1945,7 +1945,7 @@ int mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
 		read_lock_bh(&mhi_cntrl->pm_lock);
 		if (MHI_DB_ACCESS_VALID(mhi_cntrl)) {
 			read_lock_irq(&mhi_chan->lock);
-			mhi_ring_chan_db(mhi_cntrl, mhi_chan);
+			alioth_mhi_ring_chan_db(mhi_cntrl, mhi_chan);
 			read_unlock_irq(&mhi_chan->lock);
 		}
 		read_unlock_bh(&mhi_cntrl->pm_lock);
@@ -1962,7 +1962,7 @@ error_dec_pendpkt:
 		atomic_dec(&mhi_cntrl->pending_pkts);
 error_pm_state:
 	if (!mhi_chan->offload_ch)
-		mhi_deinit_chan_ctxt(mhi_cntrl, mhi_chan);
+		alioth_mhi_deinit_chan_ctxt(mhi_cntrl, mhi_chan);
 
 error_init_chan:
 	mutex_unlock(&mhi_chan->mutex);
@@ -2065,7 +2065,7 @@ static void mhi_reset_rsc_chan(struct mhi_controller *mhi_cntrl,
 	}
 }
 
-void mhi_reset_chan(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan)
+void alioth_mhi_reset_chan(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan)
 {
 
 	struct mhi_event *mhi_event;
@@ -2133,7 +2133,7 @@ static void __mhi_unprepare_channel(struct mhi_controller *mhi_cntrl,
 		mhi_trigger_resume(mhi_cntrl);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
-	ret = mhi_send_cmd(mhi_cntrl, mhi_chan, MHI_CMD_RESET_CHAN);
+	ret = alioth_mhi_send_cmd(mhi_cntrl, mhi_chan, MHI_CMD_RESET_CHAN);
 	if (ret) {
 		MHI_ERR("Failed to send reset chan cmd\n");
 		goto error_dec_pendpkt;
@@ -2150,8 +2150,8 @@ error_dec_pendpkt:
 		atomic_dec(&mhi_cntrl->pending_pkts);
 error_invalid_state:
 	if (!mhi_chan->offload_ch) {
-		mhi_reset_chan(mhi_cntrl, mhi_chan);
-		mhi_deinit_chan_ctxt(mhi_cntrl, mhi_chan);
+		alioth_mhi_reset_chan(mhi_cntrl, mhi_chan);
+		alioth_mhi_deinit_chan_ctxt(mhi_cntrl, mhi_chan);
 
 		/* notify waiters to proceed with unbinding channel */
 		if (notify)
@@ -2197,12 +2197,12 @@ int mhi_debugfs_mhi_regdump_show(struct seq_file *m, void *d)
 		return -EIO;
 
 	seq_printf(m, "host pm_state:%s dev_state:%s ee:%s\n",
-		   to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		   alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		   TO_MHI_STATE_STR(mhi_cntrl->dev_state),
 		   TO_MHI_EXEC_STR(mhi_cntrl->ee));
 
-	state = mhi_get_mhi_state(mhi_cntrl);
-	ee = mhi_get_exec_env(mhi_cntrl);
+	state = alioth_mhi_get_mhi_state(mhi_cntrl);
+	ee = alioth_mhi_get_exec_env(mhi_cntrl);
 
 	seq_printf(m, "device ee:%s dev_state:%s\n", TO_MHI_EXEC_STR(ee),
 		   TO_MHI_STATE_STR(state));
@@ -2210,7 +2210,7 @@ int mhi_debugfs_mhi_regdump_show(struct seq_file *m, void *d)
 	for (i = 0; debug_reg[i].name; i++) {
 		if (!debug_reg[i].base)
 			continue;
-		ret = mhi_read_reg(mhi_cntrl, debug_reg[i].base,
+		ret = alioth_mhi_read_reg(mhi_cntrl, debug_reg[i].base,
 				   debug_reg[i].offset, &val);
 		seq_printf(m, "reg:%s val:0x%x, ret:%d\n", debug_reg[i].name,
 			   val, ret);
@@ -2227,7 +2227,7 @@ int mhi_debugfs_mhi_states_show(struct seq_file *m, void *d)
 	seq_printf(m,
 		   "[%llu ns]: pm_state:%s dev_state:%s EE:%s M0:%u M2:%u M3:%u M3_Fast:%u wake:%d ignore_override:%d dev_wake:%u alloc_size:%u pending_pkts:%u last_requested_bw:GEN%dx%d\n",
 		   sched_clock(),
-		   to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		   alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		   TO_MHI_STATE_STR(mhi_cntrl->dev_state),
 		   TO_MHI_EXEC_STR(mhi_cntrl->ee),
 		   mhi_cntrl->M0, mhi_cntrl->M2, mhi_cntrl->M3,
@@ -2326,7 +2326,7 @@ int mhi_device_vote_show(struct device *dev, void *data)
 	struct mhi_device *mhi_dev;
 	struct mhi_controller *mhi_cntrl;
 
-	if (dev->bus != &mhi_bus_type)
+	if (dev->bus != &alioth_mhi_bus_type)
 		return 0;
 
 	mhi_dev = to_mhi_device(dev);
@@ -2364,7 +2364,7 @@ int mhi_debugfs_mhi_vote_show(struct seq_file *m, void *d)
 }
 
 /* move channel to start state */
-int mhi_prepare_for_transfer(struct mhi_device *mhi_dev)
+int alioth_mhi_prepare_for_transfer(struct mhi_device *mhi_dev)
 {
 	int ret, dir;
 	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
@@ -2376,7 +2376,7 @@ int mhi_prepare_for_transfer(struct mhi_device *mhi_dev)
 		if (!mhi_chan)
 			continue;
 
-		ret = mhi_prepare_channel(mhi_cntrl, mhi_chan);
+		ret = alioth_mhi_prepare_channel(mhi_cntrl, mhi_chan);
 		if (ret) {
 			MHI_ERR("Error moving chan %s,%d to START state\n",
 				mhi_chan->name, mhi_chan->chan);
@@ -2398,9 +2398,9 @@ error_open_chan:
 
 	return ret;
 }
-EXPORT_SYMBOL(mhi_prepare_for_transfer);
+EXPORT_SYMBOL(alioth_mhi_prepare_for_transfer);
 
-void mhi_unprepare_from_transfer(struct mhi_device *mhi_dev)
+void alioth_mhi_unprepare_from_transfer(struct mhi_device *mhi_dev)
 {
 	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
 	struct mhi_chan *mhi_chan;
@@ -2415,7 +2415,7 @@ void mhi_unprepare_from_transfer(struct mhi_device *mhi_dev)
 		__mhi_unprepare_channel(mhi_cntrl, mhi_chan);
 	}
 }
-EXPORT_SYMBOL(mhi_unprepare_from_transfer);
+EXPORT_SYMBOL(alioth_mhi_unprepare_from_transfer);
 
 static int mhi_update_channel_state(struct mhi_controller *mhi_cntrl,
 				    struct mhi_chan *mhi_chan,
@@ -2457,7 +2457,7 @@ static int mhi_update_channel_state(struct mhi_controller *mhi_cntrl,
 		mhi_trigger_resume(mhi_cntrl);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
-	ret = mhi_send_cmd(mhi_cntrl, mhi_chan, cmd);
+	ret = alioth_mhi_send_cmd(mhi_cntrl, mhi_chan, cmd);
 	if (ret) {
 		MHI_ERR("Failed to send start chan cmd\n");
 		goto error_dec_pendpkt;
@@ -2581,7 +2581,7 @@ struct mhi_controller *mhi_bdf_to_controller(u32 domain,
 	tmp.slot = slot;
 	tmp.dev_id = dev_id;
 
-	dev = bus_find_device(&mhi_bus_type, NULL, &tmp,
+	dev = bus_find_device(&alioth_mhi_bus_type, NULL, &tmp,
 			      __mhi_bdf_to_controller);
 	if (!dev)
 		return NULL;
@@ -2592,7 +2592,7 @@ struct mhi_controller *mhi_bdf_to_controller(u32 domain,
 }
 EXPORT_SYMBOL(mhi_bdf_to_controller);
 
-int mhi_poll(struct mhi_device *mhi_dev,
+int alioth_mhi_poll(struct mhi_device *mhi_dev,
 	     u32 budget)
 {
 	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
@@ -2606,7 +2606,7 @@ int mhi_poll(struct mhi_device *mhi_dev,
 
 	return ret;
 }
-EXPORT_SYMBOL(mhi_poll);
+EXPORT_SYMBOL(alioth_mhi_poll);
 
 int mhi_get_remote_time_sync(struct mhi_device *mhi_dev,
 			     u64 *t_host,
@@ -2623,7 +2623,7 @@ int mhi_get_remote_time_sync(struct mhi_device *mhi_dev,
 
 	if (unlikely(MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))) {
 		MHI_ERR("MHI is not in active state, pm_state:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		return -EIO;
 	}
 
@@ -2648,14 +2648,14 @@ int mhi_get_remote_time_sync(struct mhi_device *mhi_dev,
 	}
 
 	/* bring to M0 state */
-	ret = __mhi_device_get_sync(mhi_cntrl);
+	ret = alioth___mhi_device_get_sync(mhi_cntrl);
 	if (ret)
 		goto error_unlock;
 
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (unlikely(MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))) {
 		MHI_ERR("MHI is not in active state, pm_state:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		ret = -EIO;
 		goto error_invalid_state;
 	}
@@ -2722,7 +2722,7 @@ int mhi_get_remote_time(struct mhi_device *mhi_dev,
 
 	mutex_lock(&mhi_cntrl->tsync_mutex);
 
-	ret = mhi_device_get_sync(mhi_cntrl->mhi_dev,
+	ret = alioth_mhi_device_get_sync(mhi_cntrl->mhi_dev,
 				  MHI_VOTE_DEVICE | MHI_VOTE_BUS);
 	if (ret)
 		goto error_unlock;
@@ -2730,7 +2730,7 @@ int mhi_get_remote_time(struct mhi_device *mhi_dev,
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (unlikely(MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))) {
 		MHI_ERR("MHI is not in active state, pm_state:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		ret = -EIO;
 		read_unlock_bh(&mhi_cntrl->pm_lock);
 		goto error_no_mem;
@@ -2738,7 +2738,7 @@ int mhi_get_remote_time(struct mhi_device *mhi_dev,
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
 	MHI_LOG("Enter with pm_state:%s MHI_STATE:%s\n",
-		 to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		 alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		 TO_MHI_STATE_STR(mhi_cntrl->dev_state));
 
 	/*
@@ -2756,7 +2756,7 @@ int mhi_get_remote_time(struct mhi_device *mhi_dev,
 	tsync_node->mhi_dev = mhi_dev;
 
 	if (mhi_tsync->db_response_pending) {
-		mhi_device_put(mhi_cntrl->mhi_dev,
+		alioth_mhi_device_put(mhi_cntrl->mhi_dev,
 			       MHI_VOTE_DEVICE | MHI_VOTE_BUS);
 		goto skip_tsync_db;
 	}
@@ -2808,7 +2808,7 @@ skip_tsync_db:
 error_invalid_state:
 	kfree(tsync_node);
 error_no_mem:
-	mhi_device_put(mhi_cntrl->mhi_dev, MHI_VOTE_DEVICE | MHI_VOTE_BUS);
+	alioth_mhi_device_put(mhi_cntrl->mhi_dev, MHI_VOTE_DEVICE | MHI_VOTE_BUS);
 error_unlock:
 	mutex_unlock(&mhi_cntrl->tsync_mutex);
 	return ret;
@@ -2847,12 +2847,12 @@ void mhi_debug_reg_dump(struct mhi_controller *mhi_cntrl)
 	};
 
 	MHI_LOG("host pm_state:%s dev_state:%s ee:%s\n",
-		to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		TO_MHI_STATE_STR(mhi_cntrl->dev_state),
 		TO_MHI_EXEC_STR(mhi_cntrl->ee));
 
-	state = mhi_get_mhi_state(mhi_cntrl);
-	ee = mhi_get_exec_env(mhi_cntrl);
+	state = alioth_mhi_get_mhi_state(mhi_cntrl);
+	ee = alioth_mhi_get_exec_env(mhi_cntrl);
 
 	MHI_LOG("device ee:%s dev_state:%s\n", TO_MHI_EXEC_STR(ee),
 		TO_MHI_STATE_STR(state));
@@ -2860,7 +2860,7 @@ void mhi_debug_reg_dump(struct mhi_controller *mhi_cntrl)
 	for (i = 0; debug_reg[i].name; i++) {
 		if (!debug_reg[i].base)
 			continue;
-		ret = mhi_read_reg(mhi_cntrl, debug_reg[i].base,
+		ret = alioth_mhi_read_reg(mhi_cntrl, debug_reg[i].base,
 				   debug_reg[i].offset, &val);
 		MHI_LOG("reg:%s val:0x%x, ret:%d\n", debug_reg[i].name, val,
 			ret);

@@ -16,7 +16,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/suspend.h>
-#include <mhi.h>
+#include "../include/wlan_mhi.h"
 #include "mhi_qcom.h"
 
 struct arch_info {
@@ -279,7 +279,7 @@ static void mhi_arch_esoc_ops_power_off(void *priv, unsigned int flags)
 	pm_runtime_put_noidle(&pci_dev->dev);
 
 	MHI_CNTRL_LOG("Triggering shutdown process\n");
-	mhi_power_down(mhi_cntrl, !mdm_state);
+	alioth_mhi_power_down(mhi_cntrl, !mdm_state);
 
 	/* turn the link off */
 	mhi_deinit_pci_dev(mhi_cntrl);
@@ -352,7 +352,7 @@ void mhi_arch_mission_mode_enter(struct mhi_controller *mhi_cntrl)
 
 	/* disable boot logger channel */
 	if (boot_dev)
-		mhi_unprepare_from_transfer(boot_dev);
+		alioth_mhi_unprepare_from_transfer(boot_dev);
 
 	if (!mhi_dev->drv_supported || arch_info->drv_connected)
 		pm_runtime_allow(&mhi_dev->pci_dev->dev);

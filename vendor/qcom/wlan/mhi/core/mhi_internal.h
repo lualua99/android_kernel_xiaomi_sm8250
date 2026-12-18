@@ -4,7 +4,7 @@
 #ifndef _MHI_INT_H
 #define _MHI_INT_H
 
-extern struct bus_type mhi_bus_type;
+extern struct bus_type alioth_mhi_bus_type;
 
 /* MHI mmio register mapping */
 #define PCI_INVALID_READ(val) (val == U32_MAX)
@@ -422,9 +422,9 @@ enum MHI_BRSTMODE {
 #define MHI_INVALID_BRSTMODE(mode) (mode != MHI_BRSTMODE_DISABLE && \
 				    mode != MHI_BRSTMODE_ENABLE)
 
-extern const char * const mhi_ee_str[MHI_EE_MAX];
+extern const char * const alioth_mhi_ee_str[MHI_EE_MAX];
 #define TO_MHI_EXEC_STR(ee) (((ee) >= MHI_EE_MAX) ? \
-			     "INVALID_EE" : mhi_ee_str[ee])
+			     "INVALID_EE" : alioth_mhi_ee_str[ee])
 
 #define MHI_IN_PBL(ee) (ee == MHI_EE_PBL || ee == MHI_EE_PTHRU || \
 			ee == MHI_EE_EDL)
@@ -770,36 +770,36 @@ void mhi_deinit_debugfs(struct mhi_controller *mhi_cntrl);
 void mhi_init_debugfs(struct mhi_controller *mhi_cntrl);
 
 /* power management apis */
-enum MHI_PM_STATE __must_check mhi_tryset_pm_state(
+enum MHI_PM_STATE __must_check alioth_mhi_tryset_pm_state(
 					struct mhi_controller *mhi_cntrl,
 					enum MHI_PM_STATE state);
-const char *to_mhi_pm_state_str(enum MHI_PM_STATE state);
-void mhi_reset_chan(struct mhi_controller *mhi_cntrl,
+const char *alioth_to_mhi_pm_state_str(enum MHI_PM_STATE state);
+void alioth_mhi_reset_chan(struct mhi_controller *mhi_cntrl,
 		    struct mhi_chan *mhi_chan);
-enum mhi_ee mhi_get_exec_env(struct mhi_controller *mhi_cntrl);
-int mhi_queue_state_transition(struct mhi_controller *mhi_cntrl,
+enum mhi_ee alioth_mhi_get_exec_env(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_queue_state_transition(struct mhi_controller *mhi_cntrl,
 			       enum MHI_ST_TRANSITION state);
-void mhi_pm_st_worker(struct work_struct *work);
+void alioth_mhi_pm_st_worker(struct work_struct *work);
 void mhi_fw_load_worker(struct work_struct *work);
 void mhi_special_purpose_work(struct work_struct *work);
 void mhi_process_sys_err(struct mhi_controller *mhi_cntrl);
-int mhi_ready_state_transition(struct mhi_controller *mhi_cntrl);
-void mhi_ctrl_ev_task(unsigned long data);
-int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl);
-void mhi_pm_m1_transition(struct mhi_controller *mhi_cntrl);
-int mhi_pm_m3_transition(struct mhi_controller *mhi_cntrl);
-void mhi_notify(struct mhi_device *mhi_dev, enum MHI_CB cb_reason);
-int mhi_process_data_event_ring(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_ready_state_transition(struct mhi_controller *mhi_cntrl);
+void alioth_mhi_ctrl_ev_task(unsigned long data);
+int alioth_mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl);
+void alioth_mhi_pm_m1_transition(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_pm_m3_transition(struct mhi_controller *mhi_cntrl);
+void alioth_mhi_notify(struct mhi_device *mhi_dev, enum MHI_CB cb_reason);
+int alioth_mhi_process_data_event_ring(struct mhi_controller *mhi_cntrl,
 				struct mhi_event *mhi_event, u32 event_quota);
-int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 			     struct mhi_event *mhi_event, u32 event_quota);
 int mhi_process_tsync_ev_ring(struct mhi_controller *mhi_cntrl,
 			      struct mhi_event *mhi_event, u32 event_quota);
 int mhi_process_bw_scale_ev_ring(struct mhi_controller *mhi_cntrl,
 				 struct mhi_event *mhi_event, u32 event_quota);
-int mhi_send_cmd(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
+int alioth_mhi_send_cmd(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
 		 enum MHI_CMD cmd);
-int __mhi_device_get_sync(struct mhi_controller *mhi_cntrl);
+int alioth___mhi_device_get_sync(struct mhi_controller *mhi_cntrl);
 
 static inline void mhi_trigger_resume(struct mhi_controller *mhi_cntrl)
 {
@@ -815,39 +815,39 @@ static inline bool is_valid_ring_ptr(struct mhi_ring *ring, dma_addr_t addr)
 }
 
 /* queue transfer buffer */
-int mhi_gen_tre(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
+int alioth_mhi_gen_tre(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
 		void *buf, void *cb, size_t buf_len, enum MHI_FLAGS flags);
-int mhi_queue_buf(struct mhi_device *mhi_dev, struct mhi_chan *mhi_chan,
+int alioth_mhi_queue_buf(struct mhi_device *mhi_dev, struct mhi_chan *mhi_chan,
 		  void *buf, size_t len, enum MHI_FLAGS mflags);
-int mhi_queue_skb(struct mhi_device *mhi_dev, struct mhi_chan *mhi_chan,
+int alioth_mhi_queue_skb(struct mhi_device *mhi_dev, struct mhi_chan *mhi_chan,
 		  void *buf, size_t len, enum MHI_FLAGS mflags);
 int mhi_queue_sclist(struct mhi_device *mhi_dev, struct mhi_chan *mhi_chan,
 		  void *buf, size_t len, enum MHI_FLAGS mflags);
 int mhi_queue_nop(struct mhi_device *mhi_dev, struct mhi_chan *mhi_chan,
 		  void *buf, size_t len, enum MHI_FLAGS mflags);
-int mhi_queue_dma(struct mhi_device *mhi_dev, struct mhi_chan *mhi_chan,
+int alioth_mhi_queue_dma(struct mhi_device *mhi_dev, struct mhi_chan *mhi_chan,
 		  void *buf, size_t len, enum MHI_FLAGS mflags);
 
 /* register access methods */
-void mhi_db_brstmode(struct mhi_controller *mhi_cntrl, struct db_cfg *db_cfg,
+void alioth_mhi_db_brstmode(struct mhi_controller *mhi_cntrl, struct db_cfg *db_cfg,
 		     void __iomem *db_addr, dma_addr_t wp);
-void mhi_db_brstmode_disable(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_db_brstmode_disable(struct mhi_controller *mhi_cntrl,
 			     struct db_cfg *db_mode, void __iomem *db_addr,
 			     dma_addr_t wp);
-int __must_check mhi_read_reg(struct mhi_controller *mhi_cntrl,
+int __must_check alioth_mhi_read_reg(struct mhi_controller *mhi_cntrl,
 			      void __iomem *base, u32 offset, u32 *out);
-int __must_check mhi_read_reg_field(struct mhi_controller *mhi_cntrl,
+int __must_check alioth_mhi_read_reg_field(struct mhi_controller *mhi_cntrl,
 				    void __iomem *base, u32 offset, u32 mask,
 				    u32 shift, u32 *out);
-void mhi_write_reg(struct mhi_controller *mhi_cntrl, void __iomem *base,
+void alioth_mhi_write_reg(struct mhi_controller *mhi_cntrl, void __iomem *base,
 		   u32 offset, u32 val);
-void mhi_write_reg_field(struct mhi_controller *mhi_cntrl, void __iomem *base,
+void alioth_mhi_write_reg_field(struct mhi_controller *mhi_cntrl, void __iomem *base,
 			 u32 offset, u32 mask, u32 shift, u32 val);
-void mhi_ring_er_db(struct mhi_event *mhi_event);
-void mhi_write_db(struct mhi_controller *mhi_cntrl, void __iomem *db_addr,
+void alioth_mhi_ring_er_db(struct mhi_event *mhi_event);
+void alioth_mhi_write_db(struct mhi_controller *mhi_cntrl, void __iomem *db_addr,
 		  dma_addr_t wp);
-void mhi_ring_cmd_db(struct mhi_controller *mhi_cntrl, struct mhi_cmd *mhi_cmd);
-void mhi_ring_chan_db(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_ring_cmd_db(struct mhi_controller *mhi_cntrl, struct mhi_cmd *mhi_cmd);
+void alioth_mhi_ring_chan_db(struct mhi_controller *mhi_cntrl,
 		      struct mhi_chan *mhi_chan);
 int mhi_get_capability_offset(struct mhi_controller *mhi_cntrl, u32 capability,
 			      u32 *offset);
@@ -942,43 +942,43 @@ static inline void mhi_free_contig_coherent(
 					DMA_ATTR_FORCE_CONTIGUOUS);
 }
 
-struct mhi_device *mhi_alloc_device(struct mhi_controller *mhi_cntrl);
+struct mhi_device *alioth_mhi_alloc_device(struct mhi_controller *mhi_cntrl);
 static inline void mhi_dealloc_device(struct mhi_controller *mhi_cntrl,
 				      struct mhi_device *mhi_dev)
 {
 	kfree(mhi_dev);
 }
-int mhi_destroy_device(struct device *dev, void *data);
-void mhi_create_devices(struct mhi_controller *mhi_cntrl);
-int mhi_alloc_bhie_table(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_destroy_device(struct device *dev, void *data);
+void alioth_mhi_create_devices(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_alloc_bhie_table(struct mhi_controller *mhi_cntrl,
 			 struct image_info **image_info, size_t alloc_size);
-void mhi_free_bhie_table(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_free_bhie_table(struct mhi_controller *mhi_cntrl,
 			 struct image_info **image_info);
 
-int mhi_map_single_no_bb(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_map_single_no_bb(struct mhi_controller *mhi_cntrl,
 			 struct mhi_buf_info *buf_info);
-int mhi_map_single_use_bb(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_map_single_use_bb(struct mhi_controller *mhi_cntrl,
 			  struct mhi_buf_info *buf_info);
-void mhi_unmap_single_no_bb(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_unmap_single_no_bb(struct mhi_controller *mhi_cntrl,
 			    struct mhi_buf_info *buf_info);
-void mhi_unmap_single_use_bb(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_unmap_single_use_bb(struct mhi_controller *mhi_cntrl,
 			     struct mhi_buf_info *buf_info);
 
 /* initialization methods */
-int mhi_init_chan_ctxt(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_init_chan_ctxt(struct mhi_controller *mhi_cntrl,
 		       struct mhi_chan *mhi_chan);
-void mhi_deinit_chan_ctxt(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_deinit_chan_ctxt(struct mhi_controller *mhi_cntrl,
 			  struct mhi_chan *mhi_chan);
-int mhi_init_mmio(struct mhi_controller *mhi_cntrl);
-int mhi_init_dev_ctxt(struct mhi_controller *mhi_cntrl);
-void mhi_deinit_dev_ctxt(struct mhi_controller *mhi_cntrl);
-int mhi_init_irq_setup(struct mhi_controller *mhi_cntrl);
-void mhi_deinit_free_irq(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_init_mmio(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_init_dev_ctxt(struct mhi_controller *mhi_cntrl);
+void alioth_mhi_deinit_dev_ctxt(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_init_irq_setup(struct mhi_controller *mhi_cntrl);
+void alioth_mhi_deinit_free_irq(struct mhi_controller *mhi_cntrl);
 int mhi_dtr_init(void);
-void mhi_rddm_prepare(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_rddm_prepare(struct mhi_controller *mhi_cntrl,
 		      struct image_info *img_info);
-void mhi_fw_load_handler(struct mhi_controller *mhi_cntrl);
-int mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_fw_load_handler(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
 			struct mhi_chan *mhi_chan);
 void mhi_reset_reg_write_q(struct mhi_controller *mhi_cntrl);
 void mhi_force_reg_write(struct mhi_controller *mhi_cntrl);
@@ -988,7 +988,7 @@ void mhi_perform_soc_reset(struct mhi_controller *mhi_cntrl);
 irqreturn_t mhi_msi_handlr(int irq_number, void *dev);
 irqreturn_t mhi_intvec_threaded_handlr(int irq_number, void *dev);
 irqreturn_t mhi_intvec_handlr(int irq_number, void *dev);
-void mhi_ev_task(unsigned long data);
+void alioth_mhi_ev_task(unsigned long data);
 
 /* panic() used to be called with fmt only, dropping the varargs (4.19 had
  * no -Wformat check on panic); forward them so the message is complete. */

@@ -12,7 +12,7 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/wait.h>
-#include <mhi.h>
+#include "../include/wlan_mhi.h"
 #include "mhi_internal.h"
 
 static void mhi_special_events_pending(struct mhi_controller *mhi_cntrl);
@@ -126,7 +126,7 @@ static struct mhi_pm_transitions const mhi_state_transitions[] = {
 	},
 };
 
-enum MHI_PM_STATE __must_check mhi_tryset_pm_state(
+enum MHI_PM_STATE __must_check alioth_mhi_tryset_pm_state(
 				struct mhi_controller *mhi_cntrl,
 				enum MHI_PM_STATE state)
 {
@@ -135,14 +135,14 @@ enum MHI_PM_STATE __must_check mhi_tryset_pm_state(
 
 	if (unlikely(index >= ARRAY_SIZE(mhi_state_transitions))) {
 		MHI_CRITICAL("cur_state:%s is not a valid pm_state\n",
-			     to_mhi_pm_state_str(cur_state));
+			     alioth_to_mhi_pm_state_str(cur_state));
 		return cur_state;
 	}
 
 	if (unlikely(mhi_state_transitions[index].from_state != cur_state)) {
 		MHI_ERR("index:%u cur_state:%s != actual_state: %s\n",
-			index, to_mhi_pm_state_str(cur_state),
-			to_mhi_pm_state_str
+			index, alioth_to_mhi_pm_state_str(cur_state),
+			alioth_to_mhi_pm_state_str
 			(mhi_state_transitions[index].from_state));
 		return cur_state;
 	}
@@ -150,23 +150,23 @@ enum MHI_PM_STATE __must_check mhi_tryset_pm_state(
 	if (unlikely(!(mhi_state_transitions[index].to_states & state))) {
 		MHI_LOG(
 			"Not allowing pm state transition from:%s to:%s state\n",
-			to_mhi_pm_state_str(cur_state),
-			to_mhi_pm_state_str(state));
+			alioth_to_mhi_pm_state_str(cur_state),
+			alioth_to_mhi_pm_state_str(state));
 		return cur_state;
 	}
 
 	MHI_VERB("Transition to pm state from:%s to:%s\n",
-		 to_mhi_pm_state_str(cur_state), to_mhi_pm_state_str(state));
+		 alioth_to_mhi_pm_state_str(cur_state), alioth_to_mhi_pm_state_str(state));
 
 	mhi_cntrl->pm_state = state;
 	return mhi_cntrl->pm_state;
 }
 
-void mhi_set_mhi_state(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_set_mhi_state(struct mhi_controller *mhi_cntrl,
 		       enum mhi_dev_state state)
 {
 	if (state == MHI_STATE_RESET) {
-		mhi_write_reg_field(mhi_cntrl, mhi_cntrl->regs, MHICTRL,
+		alioth_mhi_write_reg_field(mhi_cntrl, mhi_cntrl->regs, MHICTRL,
 				    MHICTRL_RESET_MASK, MHICTRL_RESET_SHIFT, 1);
 		mhi_cntrl->initiate_mhi_reset = true;
 	} else {
@@ -197,7 +197,7 @@ void mhi_assert_dev_wake(struct mhi_controller *mhi_cntrl, bool force)
 		atomic_inc(&mhi_cntrl->dev_wake);
 		if (MHI_WAKE_DB_FORCE_SET_VALID(mhi_cntrl->pm_state) &&
 		    !mhi_cntrl->wake_set) {
-			mhi_write_db(mhi_cntrl, mhi_cntrl->wake_db, 1);
+			alioth_mhi_write_db(mhi_cntrl, mhi_cntrl->wake_db, 1);
 			mhi_cntrl->wake_set = true;
 		}
 		spin_unlock_irqrestore(&mhi_cntrl->wlock, flags);
@@ -212,7 +212,7 @@ void mhi_assert_dev_wake(struct mhi_controller *mhi_cntrl, bool force)
 		if ((atomic_inc_return(&mhi_cntrl->dev_wake) == 1) &&
 		    MHI_WAKE_DB_SET_VALID(mhi_cntrl->pm_state) &&
 		    !mhi_cntrl->wake_set) {
-			mhi_write_db(mhi_cntrl, mhi_cntrl->wake_db, 1);
+			alioth_mhi_write_db(mhi_cntrl, mhi_cntrl->wake_db, 1);
 			mhi_cntrl->wake_set = true;
 		}
 		spin_unlock_irqrestore(&mhi_cntrl->wlock, flags);
@@ -239,14 +239,14 @@ void mhi_deassert_dev_wake(struct mhi_controller *mhi_cntrl, bool override)
 	if ((atomic_dec_return(&mhi_cntrl->dev_wake) == 0) &&
 	    MHI_WAKE_DB_CLEAR_VALID(mhi_cntrl->pm_state) && (!override ||
 	    mhi_cntrl->ignore_override) && mhi_cntrl->wake_set) {
-		mhi_write_db(mhi_cntrl, mhi_cntrl->wake_db, 0);
+		alioth_mhi_write_db(mhi_cntrl, mhi_cntrl->wake_db, 0);
 		mhi_cntrl->wake_set = false;
 		mhi_cntrl->ignore_override = false;
 	}
 	spin_unlock_irqrestore(&mhi_cntrl->wlock, flags);
 }
 
-int mhi_ready_state_transition(struct mhi_controller *mhi_cntrl)
+int alioth_mhi_ready_state_transition(struct mhi_controller *mhi_cntrl)
 {
 	void __iomem *base = mhi_cntrl->regs;
 	u32 reset = 1, ready = 0;
@@ -259,10 +259,10 @@ int mhi_ready_state_transition(struct mhi_controller *mhi_cntrl)
 	/* wait for RESET to be cleared and READY bit to be set */
 	wait_event_timeout(mhi_cntrl->state_event,
 			   MHI_PM_IN_FATAL_STATE(mhi_cntrl->pm_state) ||
-			   mhi_read_reg_field(mhi_cntrl, base, MHICTRL,
+			   alioth_mhi_read_reg_field(mhi_cntrl, base, MHICTRL,
 					      MHICTRL_RESET_MASK,
 					      MHICTRL_RESET_SHIFT, &reset) ||
-			   mhi_read_reg_field(mhi_cntrl, base, MHISTATUS,
+			   alioth_mhi_read_reg_field(mhi_cntrl, base, MHISTATUS,
 					      MHISTATUS_READY_MASK,
 					      MHISTATUS_READY_SHIFT, &ready) ||
 			   (!reset && ready),
@@ -280,21 +280,21 @@ int mhi_ready_state_transition(struct mhi_controller *mhi_cntrl)
 
 	MHI_CNTRL_LOG("Device in READY State\n");
 	write_lock_irq(&mhi_cntrl->pm_lock);
-	cur_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_POR);
+	cur_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_POR);
 	mhi_cntrl->dev_state = MHI_STATE_READY;
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 
 	if (cur_state != MHI_PM_POR) {
 		MHI_CNTRL_ERR("Error moving to state %s from %s\n",
-				to_mhi_pm_state_str(MHI_PM_POR),
-				to_mhi_pm_state_str(cur_state));
+				alioth_to_mhi_pm_state_str(MHI_PM_POR),
+				alioth_to_mhi_pm_state_str(cur_state));
 		goto error_ready;
 	}
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	if (!MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state))
 		goto error_mmio;
 
-	ret = mhi_init_mmio(mhi_cntrl);
+	ret = alioth_mhi_init_mmio(mhi_cntrl);
 	if (ret) {
 		MHI_CNTRL_ERR("Error programming mmio registers\n");
 		ret = -EIO;
@@ -316,12 +316,12 @@ int mhi_ready_state_transition(struct mhi_controller *mhi_cntrl)
 
 		/* ring the db for event rings */
 		spin_lock_irq(&mhi_event->lock);
-		mhi_ring_er_db(mhi_event);
+		alioth_mhi_ring_er_db(mhi_event);
 		spin_unlock_irq(&mhi_event->lock);
 	}
 
 	/* set device into M0 state */
-	mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M0);
+	alioth_mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M0);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 
 	return 0;
@@ -336,7 +336,7 @@ error_ready:
 	return ret;
 }
 
-int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
+int alioth_mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
 {
 	enum MHI_PM_STATE cur_state;
 	struct mhi_chan *mhi_chan;
@@ -344,16 +344,16 @@ int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
 
 	MHI_LOG("Entered With State:%s PM_STATE:%s\n",
 		TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-		to_mhi_pm_state_str(mhi_cntrl->pm_state));
+		alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 
 	write_lock_irq(&mhi_cntrl->pm_lock);
 	mhi_cntrl->dev_state = MHI_STATE_M0;
-	cur_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0);
+	cur_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0);
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 	if (unlikely(cur_state != MHI_PM_M0)) {
 		MHI_ERR("Failed to transition to state %s from %s\n",
-			to_mhi_pm_state_str(MHI_PM_M0),
-			to_mhi_pm_state_str(cur_state));
+			alioth_to_mhi_pm_state_str(MHI_PM_M0),
+			alioth_to_mhi_pm_state_str(cur_state));
 		return -EIO;
 	}
 	mhi_cntrl->M0++;
@@ -371,14 +371,14 @@ int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
 				continue;
 
 			spin_lock_irq(&mhi_event->lock);
-			mhi_ring_er_db(mhi_event);
+			alioth_mhi_ring_er_db(mhi_event);
 			spin_unlock_irq(&mhi_event->lock);
 		}
 
 		/* only ring primary cmd ring */
 		spin_lock_irq(&mhi_cmd->lock);
 		if (mhi_cmd->ring.rp != mhi_cmd->ring.wp)
-			mhi_ring_cmd_db(mhi_cntrl, mhi_cmd);
+			alioth_mhi_ring_cmd_db(mhi_cntrl, mhi_cmd);
 		spin_unlock_irq(&mhi_cmd->lock);
 	}
 
@@ -397,7 +397,7 @@ int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
 		/* only ring DB if ring is not empty */
 		if (tre_ring->base && tre_ring->wp  != tre_ring->rp &&
 		    mhi_chan->ch_state == MHI_CH_STATE_ENABLED)
-			mhi_ring_chan_db(mhi_cntrl, mhi_chan);
+			alioth_mhi_ring_chan_db(mhi_cntrl, mhi_chan);
 		read_unlock_irq(&mhi_chan->lock);
 	}
 
@@ -409,7 +409,7 @@ int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
 	return 0;
 }
 
-void mhi_pm_m1_transition(struct mhi_controller *mhi_cntrl)
+void alioth_mhi_pm_m1_transition(struct mhi_controller *mhi_cntrl)
 {
 	enum MHI_PM_STATE state;
 
@@ -420,7 +420,7 @@ void mhi_pm_m1_transition(struct mhi_controller *mhi_cntrl)
 			 atomic_read(&mhi_cntrl->dev_wake));
 
 	/* if it fails, means we transition to M3 */
-	state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M2);
+	state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M2);
 	if (state != MHI_PM_M2) {
 		/* Nothing to be done, handle M3 transition later */
 		write_unlock_irq(&mhi_cntrl->pm_lock);
@@ -428,7 +428,7 @@ void mhi_pm_m1_transition(struct mhi_controller *mhi_cntrl)
 	}
 
 	MHI_VERB("Entered M2 State\n");
-	mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M2);
+	alioth_mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M2);
 	mhi_cntrl->dev_state = MHI_STATE_M2;
 	mhi_cntrl->M2++;
 
@@ -452,18 +452,18 @@ void mhi_pm_m1_transition(struct mhi_controller *mhi_cntrl)
 	mhi_cntrl->status_cb(mhi_cntrl, mhi_cntrl->priv_data, MHI_CB_IDLE);
 }
 
-int mhi_pm_m3_transition(struct mhi_controller *mhi_cntrl)
+int alioth_mhi_pm_m3_transition(struct mhi_controller *mhi_cntrl)
 {
 	enum MHI_PM_STATE state;
 
 	write_lock_irq(&mhi_cntrl->pm_lock);
 	mhi_cntrl->dev_state = MHI_STATE_M3;
-	state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3);
+	state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3);
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 	if (state != MHI_PM_M3) {
 		MHI_ERR("Failed to transition to state %s from %s\n",
-			to_mhi_pm_state_str(MHI_PM_M3),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(MHI_PM_M3),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		return -EIO;
 	}
 	wake_up_all(&mhi_cntrl->state_event);
@@ -471,7 +471,7 @@ int mhi_pm_m3_transition(struct mhi_controller *mhi_cntrl)
 
 	MHI_LOG("Entered mhi_state:%s pm_state:%s\n",
 		TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-		to_mhi_pm_state_str(mhi_cntrl->pm_state));
+		alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 	return 0;
 }
 
@@ -485,7 +485,7 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 
 	write_lock_irq(&mhi_cntrl->pm_lock);
 	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state))
-		ee = mhi_get_exec_env(mhi_cntrl);
+		ee = alioth_mhi_get_exec_env(mhi_cntrl);
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 
 	if (!MHI_IN_MISSION_MODE(ee)) {
@@ -508,7 +508,7 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 	}
 
 	/* force MHI to be in M0 state before continuing */
-	ret = __mhi_device_get_sync(mhi_cntrl);
+	ret = alioth___mhi_device_get_sync(mhi_cntrl);
 	if (ret)
 		return ret;
 
@@ -534,7 +534,7 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 
 		spin_lock_irq(&mhi_event->lock);
 		if (MHI_DB_ACCESS_VALID(mhi_cntrl))
-			mhi_ring_er_db(mhi_event);
+			alioth_mhi_ring_er_db(mhi_event);
 		spin_unlock_irq(&mhi_event->lock);
 
 	}
@@ -555,7 +555,7 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 	MHI_CNTRL_LOG("Adding new devices\n");
 
 	/* add supported devices */
-	mhi_create_devices(mhi_cntrl);
+	alioth_mhi_create_devices(mhi_cntrl);
 
 	read_lock_bh(&mhi_cntrl->pm_lock);
 
@@ -582,12 +582,12 @@ static void mhi_pm_disable_transition(struct mhi_controller *mhi_cntrl,
 
 	MHI_CNTRL_LOG(
 		"Enter with from pm_state:%s MHI_STATE:%s to pm_state:%s\n",
-		to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-		to_mhi_pm_state_str(transition_state));
+		alioth_to_mhi_pm_state_str(transition_state));
 
 	/* restore async write call back */
-	mhi_cntrl->write_reg = mhi_write_reg;
+	mhi_cntrl->write_reg = alioth_mhi_write_reg;
 
 	if (mhi_cntrl->offload_wq)
 		mhi_reset_reg_write_q(mhi_cntrl);
@@ -600,7 +600,7 @@ static void mhi_pm_disable_transition(struct mhi_controller *mhi_cntrl,
 	mutex_lock(&mhi_cntrl->pm_mutex);
 	write_lock_irq(&mhi_cntrl->pm_lock);
 	prev_state = mhi_cntrl->pm_state;
-	cur_state = mhi_tryset_pm_state(mhi_cntrl, transition_state);
+	cur_state = alioth_mhi_tryset_pm_state(mhi_cntrl, transition_state);
 	if (cur_state == transition_state) {
 		mhi_cntrl->ee = MHI_EE_DISABLE_TRANSITION;
 		mhi_cntrl->dev_state = MHI_STATE_RESET;
@@ -625,7 +625,7 @@ static void mhi_pm_disable_transition(struct mhi_controller *mhi_cntrl,
 		MHI_CNTRL_LOG("Trigger device into MHI_RESET\n");
 
 		write_lock_irq(&mhi_cntrl->pm_lock);
-		mhi_set_mhi_state(mhi_cntrl, MHI_STATE_RESET);
+		alioth_mhi_set_mhi_state(mhi_cntrl, MHI_STATE_RESET);
 		write_unlock_irq(&mhi_cntrl->pm_lock);
 
 		/* wait for reset to be cleared */
@@ -660,7 +660,7 @@ static void mhi_pm_disable_transition(struct mhi_controller *mhi_cntrl,
 	mutex_unlock(&mhi_cntrl->pm_mutex);
 
 	MHI_CNTRL_LOG("Reset all active channels and remove mhi devices\n");
-	device_for_each_child(mhi_cntrl->dev, NULL, mhi_destroy_device);
+	device_for_each_child(mhi_cntrl->dev, NULL, alioth_mhi_destroy_device);
 
 	MHI_LOG("Finish resetting channels\n");
 
@@ -712,21 +712,21 @@ static void mhi_pm_disable_transition(struct mhi_controller *mhi_cntrl,
 	}
 
 	if (cur_state == MHI_PM_SYS_ERR_PROCESS) {
-		mhi_ready_state_transition(mhi_cntrl);
+		alioth_mhi_ready_state_transition(mhi_cntrl);
 	} else {
 		/* move to disable state */
 		write_lock_irq(&mhi_cntrl->pm_lock);
-		cur_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_DISABLE);
+		cur_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_DISABLE);
 		write_unlock_irq(&mhi_cntrl->pm_lock);
 		if (unlikely(cur_state != MHI_PM_DISABLE))
 			MHI_CNTRL_ERR(
 				"Error moving from pm state:%s to state:%s\n",
-				to_mhi_pm_state_str(cur_state),
-				to_mhi_pm_state_str(MHI_PM_DISABLE));
+				alioth_to_mhi_pm_state_str(cur_state),
+				alioth_to_mhi_pm_state_str(MHI_PM_DISABLE));
 	}
 
 	MHI_CNTRL_LOG("Exit with pm_state:%s mhi_state:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state));
 
 	mutex_unlock(&mhi_cntrl->pm_mutex);
@@ -764,12 +764,12 @@ int mhi_debugfs_trigger_reset(void *data, u64 val)
 		MHI_CNTRL_ERR(
 			"Did not enter M0 state, cur_state:%s pm_state:%s\n",
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		return -EIO;
 	}
 
 	write_lock_irq(&mhi_cntrl->pm_lock);
-	cur_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_SYS_ERR_DETECT);
+	cur_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_SYS_ERR_DETECT);
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 
 	if (cur_state == MHI_PM_SYS_ERR_DETECT)
@@ -800,7 +800,7 @@ int mhi_queue_disable_transition(struct mhi_controller *mhi_cntrl,
 }
 
 /* queue a new work item and scheduler work */
-int mhi_queue_state_transition(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_queue_state_transition(struct mhi_controller *mhi_cntrl,
 			       enum MHI_ST_TRANSITION state)
 {
 	struct state_transition *item = kmalloc(sizeof(*item), GFP_ATOMIC);
@@ -846,7 +846,7 @@ void mhi_special_purpose_work(struct work_struct *work)
 	struct mhi_event *mhi_event;
 
 	MHI_VERB("Enter with pm_state:%s MHI_STATE:%s ee:%s\n",
-		 to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		 alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		 TO_MHI_STATE_STR(mhi_cntrl->dev_state),
 		 TO_MHI_EXEC_STR(mhi_cntrl->ee));
 
@@ -877,7 +877,7 @@ void mhi_process_sys_err(struct mhi_controller *mhi_cntrl)
 	mhi_queue_disable_transition(mhi_cntrl, MHI_PM_SYS_ERR_PROCESS);
 }
 
-void mhi_pm_st_worker(struct work_struct *work)
+void alioth_mhi_pm_st_worker(struct work_struct *work)
 {
 	struct state_transition *itr, *tmp;
 	LIST_HEAD(head);
@@ -897,18 +897,18 @@ void mhi_pm_st_worker(struct work_struct *work)
 		case MHI_ST_TRANSITION_PBL:
 			write_lock_irq(&mhi_cntrl->pm_lock);
 			if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state))
-				mhi_cntrl->ee = mhi_get_exec_env(mhi_cntrl);
+				mhi_cntrl->ee = alioth_mhi_get_exec_env(mhi_cntrl);
 			write_unlock_irq(&mhi_cntrl->pm_lock);
-			mhi_fw_load_handler(mhi_cntrl);
+			alioth_mhi_fw_load_handler(mhi_cntrl);
 			break;
 		case MHI_ST_TRANSITION_SBL:
-			mhi_create_devices(mhi_cntrl);
+			alioth_mhi_create_devices(mhi_cntrl);
 			break;
 		case MHI_ST_TRANSITION_MISSION_MODE:
 			mhi_pm_mission_mode_transition(mhi_cntrl);
 			break;
 		case MHI_ST_TRANSITION_READY:
-			mhi_ready_state_transition(mhi_cntrl);
+			alioth_mhi_ready_state_transition(mhi_cntrl);
 			break;
 		case MHI_ST_TRANSITION_DISABLE:
 			mhi_pm_disable_transition(mhi_cntrl, itr->pm_state);
@@ -920,7 +920,7 @@ void mhi_pm_st_worker(struct work_struct *work)
 	}
 }
 
-int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
+int alioth_mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 {
 	int ret;
 	u32 val;
@@ -951,14 +951,14 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 
 	if (!mhi_cntrl->pre_init) {
 		/* setup device context */
-		ret = mhi_init_dev_ctxt(mhi_cntrl);
+		ret = alioth_mhi_init_dev_ctxt(mhi_cntrl);
 		if (ret) {
 			MHI_CNTRL_ERR("Error setting dev_context\n");
 			goto error_dev_ctxt;
 		}
 	}
 
-	ret = mhi_init_irq_setup(mhi_cntrl);
+	ret = alioth_mhi_init_irq_setup(mhi_cntrl);
 	if (ret) {
 		MHI_CNTRL_ERR("Error setting up irq\n");
 		goto error_setup_irq;
@@ -966,7 +966,7 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 
 	/* setup bhi offset & intvec */
 	write_lock_irq(&mhi_cntrl->pm_lock);
-	ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, BHIOFF, &val);
+	ret = alioth_mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, BHIOFF, &val);
 	if (ret) {
 		write_unlock_irq(&mhi_cntrl->pm_lock);
 		MHI_ERR("Error getting bhi offset\n");
@@ -984,7 +984,7 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 
 	/* setup bhie offset if not set */
 	if (mhi_cntrl->fbc_download && !mhi_cntrl->bhie) {
-		ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, BHIEOFF, &val);
+		ret = alioth_mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, BHIEOFF, &val);
 		if (ret) {
 			write_unlock_irq(&mhi_cntrl->pm_lock);
 			MHI_CNTRL_ERR("Error getting bhie offset\n");
@@ -1005,7 +1005,7 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 	mhi_cntrl->power_down = false;
 	mhi_cntrl->pm_state = MHI_PM_POR;
 	mhi_cntrl->ee = MHI_EE_MAX;
-	current_ee = mhi_get_exec_env(mhi_cntrl);
+	current_ee = alioth_mhi_get_exec_env(mhi_cntrl);
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 
 	/* confirm device is in valid exec env */
@@ -1020,7 +1020,7 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 	next_state = MHI_IN_PBL(current_ee) ?
 		MHI_ST_TRANSITION_PBL : MHI_ST_TRANSITION_READY;
 
-	mhi_queue_state_transition(mhi_cntrl, next_state);
+	alioth_mhi_queue_state_transition(mhi_cntrl, next_state);
 
 	mhi_init_debugfs(mhi_cntrl);
 
@@ -1032,18 +1032,18 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 
 error_bhi_offset:
 	mhi_cntrl->power_down = true;
-	mhi_deinit_free_irq(mhi_cntrl);
+	alioth_mhi_deinit_free_irq(mhi_cntrl);
 
 error_setup_irq:
 	if (!mhi_cntrl->pre_init)
-		mhi_deinit_dev_ctxt(mhi_cntrl);
+		alioth_mhi_deinit_dev_ctxt(mhi_cntrl);
 
 error_dev_ctxt:
 	mutex_unlock(&mhi_cntrl->pm_mutex);
 
 	return ret;
 }
-EXPORT_SYMBOL(mhi_async_power_up);
+EXPORT_SYMBOL(alioth_mhi_async_power_up);
 
 /* Transition MHI into error state and notify critical clients */
 void mhi_control_error(struct mhi_controller *mhi_cntrl)
@@ -1052,7 +1052,7 @@ void mhi_control_error(struct mhi_controller *mhi_cntrl)
 	struct mhi_sfr_info *sfr_info = mhi_cntrl->mhi_sfr;
 
 	MHI_CNTRL_LOG("Enter with pm_state:%s MHI_STATE:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state));
 
 	/* copy subsystem failure reason string if supported */
@@ -1067,14 +1067,14 @@ void mhi_control_error(struct mhi_controller *mhi_cntrl)
 		MHI_PM_DEVICE_ERR_DETECT : MHI_PM_LD_ERR_FATAL_DETECT;
 
 	write_lock_irq(&mhi_cntrl->pm_lock);
-	cur_state = mhi_tryset_pm_state(mhi_cntrl, transition_state);
+	cur_state = alioth_mhi_tryset_pm_state(mhi_cntrl, transition_state);
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 
 	/* proceed if we move to device error or are already in error state */
 	if (!MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
 		MHI_CNTRL_ERR("Failed to transition to state:%s from:%s\n",
-				to_mhi_pm_state_str(transition_state),
-				to_mhi_pm_state_str(cur_state));
+				alioth_to_mhi_pm_state_str(transition_state),
+				alioth_to_mhi_pm_state_str(cur_state));
 		goto exit_control_error;
 	}
 
@@ -1088,12 +1088,12 @@ void mhi_control_error(struct mhi_controller *mhi_cntrl)
 
 exit_control_error:
 	MHI_CNTRL_LOG("Exit with pm_state:%s MHI_STATE:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state));
 }
 EXPORT_SYMBOL(mhi_control_error);
 
-void mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful)
+void alioth_mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful)
 {
 	enum MHI_PM_STATE cur_state;
 	enum MHI_PM_STATE transition_state = MHI_PM_SHUTDOWN_PROCESS;
@@ -1104,12 +1104,12 @@ void mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful)
 	mhi_cntrl->power_down = true;
 	/* if it's not graceful shutdown, force MHI to a linkdown state */
 	if (!graceful) {
-		cur_state = mhi_tryset_pm_state(mhi_cntrl,
+		cur_state = alioth_mhi_tryset_pm_state(mhi_cntrl,
 						MHI_PM_LD_ERR_FATAL_DETECT);
 		if (cur_state != MHI_PM_LD_ERR_FATAL_DETECT)
 			MHI_CNTRL_ERR("Failed to move to state:%s from:%s\n",
-				to_mhi_pm_state_str(MHI_PM_LD_ERR_FATAL_DETECT),
-				to_mhi_pm_state_str(mhi_cntrl->pm_state));
+				alioth_to_mhi_pm_state_str(MHI_PM_LD_ERR_FATAL_DETECT),
+				alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		transition_state = MHI_PM_SHUTDOWN_NO_ACCESS;
 	}
 	write_unlock_irq(&mhi_cntrl->pm_lock);
@@ -1123,21 +1123,21 @@ void mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful)
 
 	mhi_deinit_debugfs(mhi_cntrl);
 
-	mhi_deinit_free_irq(mhi_cntrl);
+	alioth_mhi_deinit_free_irq(mhi_cntrl);
 
 	if (!mhi_cntrl->pre_init) {
 		/* free all allocated resources */
 		if (mhi_cntrl->fbc_image)
-			mhi_free_bhie_table(mhi_cntrl, &mhi_cntrl->fbc_image);
+			alioth_mhi_free_bhie_table(mhi_cntrl, &mhi_cntrl->fbc_image);
 
-		mhi_deinit_dev_ctxt(mhi_cntrl);
+		alioth_mhi_deinit_dev_ctxt(mhi_cntrl);
 	}
 }
-EXPORT_SYMBOL(mhi_power_down);
+EXPORT_SYMBOL(alioth_mhi_power_down);
 
-int mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
+int alioth_mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
 {
-	int ret = mhi_async_power_up(mhi_cntrl);
+	int ret = alioth_mhi_async_power_up(mhi_cntrl);
 
 	if (ret)
 		return ret;
@@ -1156,9 +1156,9 @@ int mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
 			     MHI_CB_BOOTUP_TIMEOUT);
 	return -ETIMEDOUT;
 }
-EXPORT_SYMBOL(mhi_sync_power_up);
+EXPORT_SYMBOL(alioth_mhi_sync_power_up);
 
-int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
+int alioth_mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
 {
 	int ret;
 	enum MHI_PM_STATE new_state;
@@ -1194,7 +1194,7 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
 		MHI_ERR(
 			"Did not enter M0||M1 state, cur_state:%s pm_state:%s\n",
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		ret = -EIO;
 		goto error_m0_entry;
 	}
@@ -1216,19 +1216,19 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
 
 	/* anytime after this, we will resume thru runtime pm framework */
 	MHI_LOG("Allowing M3 transition\n");
-	new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_ENTER);
+	new_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_ENTER);
 	if (new_state != MHI_PM_M3_ENTER) {
 		write_unlock_irq(&mhi_cntrl->pm_lock);
 		MHI_ERR("Error setting to pm_state:%s from pm_state:%s\n",
-			to_mhi_pm_state_str(MHI_PM_M3_ENTER),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(MHI_PM_M3_ENTER),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 
 		ret = -EIO;
 		goto error_m0_entry;
 	}
 
 	/* set dev to M3 and wait for completion */
-	mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M3);
+	alioth_mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M3);
 	mhi_cntrl->wake_put(mhi_cntrl, false);
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 	MHI_LOG("Wait for M3 completion\n");
@@ -1244,14 +1244,14 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
 	if (!ret || MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
 		MHI_ERR("Did not enter M3 state, cur_state:%s pm_state:%s\n",
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		return -EIO;
 	}
 
 	/* notify any clients we enter lpm */
 	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
 		if (itr->mhi_dev)
-			mhi_notify(itr->mhi_dev, MHI_CB_LPM_ENTER);
+			alioth_mhi_notify(itr->mhi_dev, MHI_CB_LPM_ENTER);
 	}
 
 	return 0;
@@ -1263,7 +1263,7 @@ error_m0_entry:
 
 	return ret;
 }
-EXPORT_SYMBOL(mhi_pm_suspend);
+EXPORT_SYMBOL(alioth_mhi_pm_suspend);
 
 /**
  * mhi_pm_fast_suspend - Faster suspend path where we transition host to
@@ -1332,31 +1332,31 @@ int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl, bool notify_client)
 
 	/* If we're in M2, we need to switch back to M0 first */
 	if (mhi_cntrl->pm_state == MHI_PM_M2) {
-		new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0);
+		new_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0);
 		if (new_state != MHI_PM_M0) {
 			MHI_ERR("Error set pm_state to:%s from pm_state:%s\n",
-				to_mhi_pm_state_str(MHI_PM_M0),
-				to_mhi_pm_state_str(mhi_cntrl->pm_state));
+				alioth_to_mhi_pm_state_str(MHI_PM_M0),
+				alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 			ret = -EIO;
 			goto error_suspend;
 		}
 	}
 
-	new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_ENTER);
+	new_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_ENTER);
 	if (new_state != MHI_PM_M3_ENTER) {
 		MHI_ERR("Error setting to pm_state:%s from pm_state:%s\n",
-			to_mhi_pm_state_str(MHI_PM_M3_ENTER),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(MHI_PM_M3_ENTER),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		ret = -EIO;
 		goto error_suspend;
 	}
 
 	/* set dev to M3_FAST and host to M3 */
-	new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3);
+	new_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3);
 	if (new_state != MHI_PM_M3) {
 		MHI_ERR("Error setting to pm_state:%s from pm_state:%s\n",
-			to_mhi_pm_state_str(MHI_PM_M3),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(MHI_PM_M3),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		ret = -EIO;
 		goto error_suspend;
 	}
@@ -1378,7 +1378,7 @@ int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl, bool notify_client)
 	/* notify any clients we enter lpm */
 	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
 		if (itr->mhi_dev)
-			mhi_notify(itr->mhi_dev, MHI_CB_LPM_ENTER);
+			alioth_mhi_notify(itr->mhi_dev, MHI_CB_LPM_ENTER);
 	}
 
 	return 0;
@@ -1394,14 +1394,14 @@ error_suspend:
 }
 EXPORT_SYMBOL(mhi_pm_fast_suspend);
 
-int mhi_pm_resume(struct mhi_controller *mhi_cntrl)
+int alioth_mhi_pm_resume(struct mhi_controller *mhi_cntrl)
 {
 	enum MHI_PM_STATE cur_state;
 	int ret;
 	struct mhi_chan *itr, *tmp;
 
 	MHI_LOG("Entered with pm_state:%s dev_state:%s\n",
-		to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		TO_MHI_STATE_STR(mhi_cntrl->dev_state));
 
 	if (mhi_cntrl->pm_state == MHI_PM_DISABLE)
@@ -1415,22 +1415,22 @@ int mhi_pm_resume(struct mhi_controller *mhi_cntrl)
 	/* notify any clients we enter lpm */
 	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
 		if (itr->mhi_dev)
-			mhi_notify(itr->mhi_dev, MHI_CB_LPM_EXIT);
+			alioth_mhi_notify(itr->mhi_dev, MHI_CB_LPM_EXIT);
 	}
 
 	write_lock_irq(&mhi_cntrl->pm_lock);
-	cur_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_EXIT);
+	cur_state = alioth_mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_EXIT);
 	if (cur_state != MHI_PM_M3_EXIT) {
 		write_unlock_irq(&mhi_cntrl->pm_lock);
 		MHI_ERR("Error setting to pm_state:%s from pm_state:%s\n",
-			to_mhi_pm_state_str(MHI_PM_M3_EXIT),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(MHI_PM_M3_EXIT),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		return -EIO;
 	}
 
 	/* set dev to M0 and wait for completion */
 	mhi_cntrl->wake_get(mhi_cntrl, true);
-	mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M0);
+	alioth_mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M0);
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 
 	ret = wait_event_timeout(mhi_cntrl->state_event,
@@ -1445,7 +1445,7 @@ int mhi_pm_resume(struct mhi_controller *mhi_cntrl)
 	if (!ret || MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
 		MHI_ERR("Did not enter M0 state, cur_state:%s pm_state:%s\n",
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 
 		/*
 		 * It's possible device already in error state and we didn't
@@ -1474,7 +1474,7 @@ int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl, bool notify_client)
 
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	MHI_LOG("Entered with pm_state:%s dev_state:%s\n",
-		to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		TO_MHI_STATE_STR(mhi_cntrl->dev_state));
 
 	if (mhi_cntrl->pm_state == MHI_PM_DISABLE) {
@@ -1495,7 +1495,7 @@ int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl, bool notify_client)
 		list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans,
 					 node) {
 			if (itr->mhi_dev)
-				mhi_notify(itr->mhi_dev, MHI_CB_LPM_EXIT);
+				alioth_mhi_notify(itr->mhi_dev, MHI_CB_LPM_EXIT);
 		}
 	}
 
@@ -1521,7 +1521,7 @@ int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl, bool notify_client)
 			return -ETIMEDOUT;
 		}
 
-		if (mhi_get_exec_env(mhi_cntrl) == MHI_EE_RDDM &&
+		if (alioth_mhi_get_exec_env(mhi_cntrl) == MHI_EE_RDDM &&
 		    !mhi_cntrl->power_down) {
 			mhi_cntrl->ee = MHI_EE_RDDM;
 			write_unlock_irq(&mhi_cntrl->pm_lock);
@@ -1548,7 +1548,7 @@ int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl, bool notify_client)
 
 	switch (mhi_cntrl->pm_state) {
 	case MHI_PM_M0:
-		mhi_pm_m0_transition(mhi_cntrl);
+		alioth_mhi_pm_m0_transition(mhi_cntrl);
 		break;
 	case MHI_PM_M2:
 		read_lock_bh(&mhi_cntrl->pm_lock);
@@ -1558,7 +1558,7 @@ int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl, bool notify_client)
 		break;
 	default:
 		MHI_ERR("Unexpected PM state:%s after restore\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		tasklet_enable(&mhi_cntrl->mhi_event->task);
 		return -EIO;
 	}
@@ -1585,13 +1585,13 @@ int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl, bool notify_client)
 
 exit_pm_fast_resume:
 	MHI_LOG("Exit with pm_state:%s dev_state:%s\n",
-		to_mhi_pm_state_str(mhi_cntrl->pm_state),
+		alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		TO_MHI_STATE_STR(mhi_cntrl->dev_state));
 
 	return 0;
 }
 
-int __mhi_device_get_sync(struct mhi_controller *mhi_cntrl)
+int alioth___mhi_device_get_sync(struct mhi_controller *mhi_cntrl)
 {
 	int ret;
 
@@ -1617,7 +1617,7 @@ int __mhi_device_get_sync(struct mhi_controller *mhi_cntrl)
 	if (!ret || MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
 		MHI_ERR("Did not enter M0 state, cur_state:%s pm_state:%s\n",
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		read_lock_bh(&mhi_cntrl->pm_lock);
 		mhi_cntrl->wake_put(mhi_cntrl, false);
 		read_unlock_bh(&mhi_cntrl->pm_lock);
@@ -1629,7 +1629,7 @@ int __mhi_device_get_sync(struct mhi_controller *mhi_cntrl)
 	return 0;
 }
 
-void mhi_device_get(struct mhi_device *mhi_dev, int vote)
+void alioth_mhi_device_get(struct mhi_device *mhi_dev, int vote)
 {
 	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
 
@@ -1647,9 +1647,9 @@ void mhi_device_get(struct mhi_device *mhi_dev, int vote)
 		atomic_inc(&mhi_dev->bus_vote);
 	}
 }
-EXPORT_SYMBOL(mhi_device_get);
+EXPORT_SYMBOL(alioth_mhi_device_get);
 
-int mhi_device_get_sync(struct mhi_device *mhi_dev, int vote)
+int alioth_mhi_device_get_sync(struct mhi_device *mhi_dev, int vote)
 {
 	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
 	int ret;
@@ -1658,7 +1658,7 @@ int mhi_device_get_sync(struct mhi_device *mhi_dev, int vote)
 	 * regardless of any vote we will bring device out lpm and assert
 	 * device wake
 	 */
-	ret = __mhi_device_get_sync(mhi_cntrl);
+	ret = alioth___mhi_device_get_sync(mhi_cntrl);
 	if (ret)
 		return ret;
 
@@ -1678,7 +1678,7 @@ int mhi_device_get_sync(struct mhi_device *mhi_dev, int vote)
 
 	return 0;
 }
-EXPORT_SYMBOL(mhi_device_get_sync);
+EXPORT_SYMBOL(alioth_mhi_device_get_sync);
 
 int mhi_device_get_sync_atomic(struct mhi_device *mhi_dev, int timeout_us,
 			       bool in_panic)
@@ -1708,7 +1708,7 @@ int mhi_device_get_sync_atomic(struct mhi_device *mhi_dev, int timeout_us,
 	}
 
 	if (in_panic) {
-		while (mhi_get_mhi_state(mhi_cntrl) != MHI_STATE_M0 &&
+		while (alioth_mhi_get_mhi_state(mhi_cntrl) != MHI_STATE_M0 &&
 		       !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) &&
 		       timeout_us > 0) {
 			udelay(MHI_FORCE_WAKE_DELAY_US);
@@ -1726,7 +1726,7 @@ int mhi_device_get_sync_atomic(struct mhi_device *mhi_dev, int timeout_us,
 	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) || timeout_us <= 0) {
 		MHI_ERR("Did not enter M0 state, cur_state:%s pm_state:%s\n",
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state),
-			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		read_lock_bh(&mhi_cntrl->pm_lock);
 		mhi_cntrl->wake_put(mhi_cntrl, false);
 		read_unlock_bh(&mhi_cntrl->pm_lock);
@@ -1741,7 +1741,7 @@ int mhi_device_get_sync_atomic(struct mhi_device *mhi_dev, int timeout_us,
 }
 EXPORT_SYMBOL(mhi_device_get_sync_atomic);
 
-void mhi_device_put(struct mhi_device *mhi_dev, int vote)
+void alioth_mhi_device_put(struct mhi_device *mhi_dev, int vote)
 {
 	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
 
@@ -1767,14 +1767,14 @@ void mhi_device_put(struct mhi_device *mhi_dev, int vote)
 					     MHI_CB_IDLE);
 	}
 }
-EXPORT_SYMBOL(mhi_device_put);
+EXPORT_SYMBOL(alioth_mhi_device_put);
 
-int mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl)
+int alioth_mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl)
 {
 	int ret;
 
 	MHI_CNTRL_LOG("Enter with pm_state:%s ee:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 			TO_MHI_EXEC_STR(mhi_cntrl->ee));
 
 	/* device does not support RDDM */
@@ -1786,7 +1786,7 @@ int mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl)
 		return 0;
 
 	MHI_CNTRL_LOG("Triggering SYS_ERR to force rddm state\n");
-	mhi_set_mhi_state(mhi_cntrl, MHI_STATE_SYS_ERR);
+	alioth_mhi_set_mhi_state(mhi_cntrl, MHI_STATE_SYS_ERR);
 
 	/* wait for rddm event */
 	MHI_CNTRL_LOG("Waiting for device to enter RDDM state\n");
@@ -1796,9 +1796,9 @@ int mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl)
 	ret = ret ? 0 : -EIO;
 
 	MHI_CNTRL_LOG("Exiting with pm_state:%s ee:%s ret:%d\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 			TO_MHI_EXEC_STR(mhi_cntrl->ee), ret);
 
 	return ret;
 }
-EXPORT_SYMBOL(mhi_force_rddm_mode);
+EXPORT_SYMBOL(alioth_mhi_force_rddm_mode);

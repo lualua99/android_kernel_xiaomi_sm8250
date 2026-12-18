@@ -32,8 +32,8 @@
 
 #define MHI_MAX_SFR_LEN (256)
 
-extern const char * const mhi_ee_str[MHI_EE_MAX];
-#define TO_MHI_EXEC_STR(ee) (ee >= MHI_EE_MAX ? "INVALID_EE" : mhi_ee_str[ee])
+extern const char * const alioth_mhi_ee_str[MHI_EE_MAX];
+#define TO_MHI_EXEC_STR(ee) (ee >= MHI_EE_MAX ? "INVALID_EE" : alioth_mhi_ee_str[ee])
 
 enum mhi_debug_mode {
 	MHI_DEBUG_MODE_OFF,

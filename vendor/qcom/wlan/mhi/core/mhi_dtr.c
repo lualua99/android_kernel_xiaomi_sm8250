@@ -12,7 +12,7 @@
 #include <linux/slab.h>
 #include <linux/termios.h>
 #include <linux/wait.h>
-#include <mhi.h>
+#include "../include/wlan_mhi.h"
 #include "mhi_internal.h"
 
 struct __packed dtr_ctrl_msg {
@@ -166,7 +166,7 @@ static void mhi_dtr_dl_xfer_cb(struct mhi_device *mhi_dev,
 	spin_unlock_irq(res_lock);
 
 	/* Notify the update */
-	mhi_notify(mhi_dev, MHI_CB_DTR_SIGNAL);
+	alioth_mhi_notify(mhi_dev, MHI_CB_DTR_SIGNAL);
 }
 
 static void mhi_dtr_ul_xfer_cb(struct mhi_device *mhi_dev,
@@ -195,7 +195,7 @@ static int mhi_dtr_probe(struct mhi_device *mhi_dev,
 
 	MHI_LOG("Enter for DTR control channel\n");
 
-	ret = mhi_prepare_for_transfer(mhi_dev);
+	ret = alioth_mhi_prepare_for_transfer(mhi_dev);
 	if (!ret)
 		mhi_cntrl->dtr_dev = mhi_dev;
 

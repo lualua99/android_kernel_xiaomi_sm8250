@@ -5,7 +5,7 @@
 #define _CNSS_PCI_H
 
 #include <linux/iommu.h>
-#include <mhi.h>
+#include "../mhi/include/wlan_mhi.h"
 #include <linux/msm_pcie.h>
 #include <linux/pci.h>
 

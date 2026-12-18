@@ -9,6 +9,11 @@
  * is reached only when the firmware reports board_id == 0xFF).  6.1's
  * socinfo.c has none of these helpers, so they report "unknown" and cnss2
  * falls back to the generic bdwlan.bin/bdwlan.elf name.
+ *
+ * get_hw_country_version() is deliberately NOT stubbed here: the tree's
+ * drivers/soc/qcom/socinfo.c already exports the real one (copied verbatim
+ * from 4.19), and a second definition would be a duplicate symbol at link
+ * time.
  */
 #include <linux/types.h>
 #include <soc/qcom/socinfo.h>
@@ -16,11 +21,6 @@
 uint32_t get_hw_version_platform(void)
 {
 	return HARDWARE_PLATFORM_UNKNOWN;
-}
-
-uint32_t get_hw_country_version(void)
-{
-	return INVALID;
 }
 
 uint32_t get_hw_version_major(void)

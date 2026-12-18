@@ -1174,14 +1174,14 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *pci_priv,
 
 	switch (mhi_state) {
 	case CNSS_MHI_INIT:
-		ret = mhi_prepare_for_power_up(pci_priv->mhi_ctrl);
+		ret = alioth_mhi_prepare_for_power_up(pci_priv->mhi_ctrl);
 		break;
 	case CNSS_MHI_DEINIT:
-		mhi_unprepare_after_power_down(pci_priv->mhi_ctrl);
+		alioth_mhi_unprepare_after_power_down(pci_priv->mhi_ctrl);
 		ret = 0;
 		break;
 	case CNSS_MHI_POWER_ON:
-		ret = mhi_sync_power_up(pci_priv->mhi_ctrl);
+		ret = alioth_mhi_sync_power_up(pci_priv->mhi_ctrl);
 		/* Only set img_pre_alloc when power up succeeds */
 		if (!ret && !pci_priv->mhi_ctrl->img_pre_alloc) {
 			cnss_pr_dbg("Notify MHI to use already allocated images\n");
@@ -1194,11 +1194,11 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *pci_priv,
 			ret = 0;
 		break;
 	case CNSS_MHI_POWER_OFF:
-		mhi_power_down(pci_priv->mhi_ctrl, true);
+		alioth_mhi_power_down(pci_priv->mhi_ctrl, true);
 		ret = 0;
 		break;
 	case CNSS_MHI_FORCE_POWER_OFF:
-		mhi_power_down(pci_priv->mhi_ctrl, false);
+		alioth_mhi_power_down(pci_priv->mhi_ctrl, false);
 		ret = 0;
 		break;
 	case CNSS_MHI_SUSPEND:
@@ -1206,7 +1206,7 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *pci_priv,
 		if (pci_priv->drv_connected_last) {
 			ret = mhi_pm_fast_suspend(pci_priv->mhi_ctrl, true);
 		} else {
-			ret = mhi_pm_suspend(pci_priv->mhi_ctrl);
+			ret = alioth_mhi_pm_suspend(pci_priv->mhi_ctrl);
 			/* in some corner case, when cnss try to suspend,
 			 * there is still packets pending in mhi layer,
 			 * so retry suspend to save roll back effort.
@@ -1215,7 +1215,7 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *pci_priv,
 				usleep_range(5000, 6000);
 				retry++;
 				cnss_pr_err("mhi is busy, retry #%u", retry);
-				ret = mhi_pm_suspend(pci_priv->mhi_ctrl);
+				ret = alioth_mhi_pm_suspend(pci_priv->mhi_ctrl);
 			}
 		}
 		mutex_unlock(&pci_priv->mhi_ctrl->pm_mutex);
@@ -1227,12 +1227,12 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *pci_priv,
 			ret = mhi_pm_fast_resume(pci_priv->mhi_ctrl, true);
 			cnss_pci_allow_l1(&pci_priv->pci_dev->dev);
 		} else {
-			ret = mhi_pm_resume(pci_priv->mhi_ctrl);
+			ret = alioth_mhi_pm_resume(pci_priv->mhi_ctrl);
 		}
 		mutex_unlock(&pci_priv->mhi_ctrl->pm_mutex);
 		break;
 	case CNSS_MHI_TRIGGER_RDDM:
-		ret = mhi_force_rddm_mode(pci_priv->mhi_ctrl);
+		ret = alioth_mhi_force_rddm_mode(pci_priv->mhi_ctrl);
 		break;
 	case CNSS_MHI_RDDM_DONE:
 		break;
@@ -3268,7 +3268,7 @@ int cnss_pci_force_wake_request_sync(struct device *dev, int timeout_us)
 						  timeout_us, false);
 	} else {
 		/* Sleep wait for mhi_ctrl->timeout_ms */
-		return mhi_device_get_sync(mhi_ctrl->mhi_dev, MHI_VOTE_DEVICE);
+		return alioth_mhi_device_get_sync(mhi_ctrl->mhi_dev, MHI_VOTE_DEVICE);
 	}
 }
 EXPORT_SYMBOL(cnss_pci_force_wake_request_sync);
@@ -3298,7 +3298,7 @@ int cnss_pci_force_wake_request(struct device *dev)
 	if (test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
 		return -EAGAIN;
 
-	mhi_device_get(mhi_ctrl->mhi_dev, MHI_VOTE_DEVICE);
+	alioth_mhi_device_get(mhi_ctrl->mhi_dev, MHI_VOTE_DEVICE);
 
 	return 0;
 }
@@ -3350,7 +3350,7 @@ int cnss_pci_force_wake_release(struct device *dev)
 	if (test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
 		return -EAGAIN;
 
-	mhi_device_put(mhi_ctrl->mhi_dev, MHI_VOTE_DEVICE);
+	alioth_mhi_device_put(mhi_ctrl->mhi_dev, MHI_VOTE_DEVICE);
 
 	return 0;
 }
@@ -4620,7 +4620,7 @@ static void cnss_dev_rddm_timeout_hdlr(struct timer_list *t)
 	mhi_ctrl = pci_priv->mhi_ctrl;
 	cnss_fatal_err("Timeout waiting for RDDM notification\n");
 
-	if (mhi_get_exec_env(mhi_ctrl) == MHI_EE_PBL)
+	if (alioth_mhi_get_exec_env(mhi_ctrl) == MHI_EE_PBL)
 		cnss_pr_err("Unable to collect ramdumps due to abrupt reset\n");
 
 	mhi_debug_reg_dump(mhi_ctrl);
@@ -4764,7 +4764,7 @@ static int cnss_pci_register_mhi(struct cnss_pci_data *pci_priv)
 	struct pci_dev *pci_dev = pci_priv->pci_dev;
 	struct mhi_controller *mhi_ctrl;
 
-	mhi_ctrl = mhi_alloc_controller(0);
+	mhi_ctrl = alioth_mhi_alloc_controller(0);
 	if (!mhi_ctrl) {
 		cnss_pr_err("Invalid MHI controller context\n");
 		return -EINVAL;

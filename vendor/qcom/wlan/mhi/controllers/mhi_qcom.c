@@ -14,7 +14,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
-#include <mhi.h>
+#include "../include/wlan_mhi.h"
 #include "mhi_qcom.h"
 
 struct firmware_info {
@@ -214,7 +214,7 @@ static int mhi_runtime_suspend(struct device *dev)
 		ret = mhi_pm_fast_suspend(mhi_cntrl, true);
 		mhi_dev->suspend_mode = MHI_FAST_LINK_OFF;
 	} else {
-		ret = mhi_pm_suspend(mhi_cntrl);
+		ret = alioth_mhi_pm_suspend(mhi_cntrl);
 		mhi_dev->suspend_mode = MHI_DEFAULT_SUSPEND;
 
 		/* regular suspend failed, probably a client has a vote */
@@ -236,7 +236,7 @@ static int mhi_runtime_suspend(struct device *dev)
 	if (ret) {
 		MHI_LOG("Failed to suspend link, abort suspend\n");
 		if (mhi_dev->suspend_mode == MHI_DEFAULT_SUSPEND)
-			mhi_pm_resume(mhi_cntrl);
+			alioth_mhi_pm_resume(mhi_cntrl);
 		else
 			mhi_pm_fast_resume(mhi_cntrl,
 				mhi_dev->suspend_mode == MHI_FAST_LINK_OFF);
@@ -296,7 +296,7 @@ static int mhi_runtime_resume(struct device *dev)
 
 	/* transition to M0 state */
 	if (mhi_dev->suspend_mode == MHI_DEFAULT_SUSPEND)
-		ret = mhi_pm_resume(mhi_cntrl);
+		ret = alioth_mhi_pm_resume(mhi_cntrl);
 	else
 		ret = mhi_pm_fast_resume(mhi_cntrl,
 				mhi_dev->suspend_mode == MHI_FAST_LINK_OFF);
@@ -352,7 +352,7 @@ int mhi_system_suspend(struct device *dev)
 		} else {
 			/* try normal suspend */
 			mhi_dev->suspend_mode = MHI_DEFAULT_SUSPEND;
-			ret = mhi_pm_suspend(mhi_cntrl);
+			ret = alioth_mhi_pm_suspend(mhi_cntrl);
 
 			/*
 			 * normal suspend failed because we're busy, try
@@ -380,7 +380,7 @@ int mhi_system_suspend(struct device *dev)
 	if (ret) {
 		MHI_LOG("Failed to suspend link, abort suspend\n");
 		if (mhi_dev->suspend_mode == MHI_DEFAULT_SUSPEND)
-			mhi_pm_resume(mhi_cntrl);
+			alioth_mhi_pm_resume(mhi_cntrl);
 		else
 			mhi_pm_fast_resume(mhi_cntrl,
 				mhi_dev->suspend_mode == MHI_FAST_LINK_OFF);
@@ -420,7 +420,7 @@ static int mhi_force_suspend(struct mhi_controller *mhi_cntrl)
 		 * channels while we trying to suspend the link. So, we need to
 		 * re-try if MHI is busy
 		 */
-		ret = mhi_pm_suspend(mhi_cntrl);
+		ret = alioth_mhi_pm_suspend(mhi_cntrl);
 		if (!ret || ret != -EBUSY)
 			break;
 
@@ -482,7 +482,7 @@ void mhi_qcom_store_hwinfo(struct mhi_controller *mhi_cntrl)
 
 static int mhi_qcom_power_up(struct mhi_controller *mhi_cntrl)
 {
-	enum mhi_dev_state dev_state = mhi_get_mhi_state(mhi_cntrl);
+	enum mhi_dev_state dev_state = alioth_mhi_get_mhi_state(mhi_cntrl);
 	const u32 delayus = 10;
 	int itr = DIV_ROUND_UP(mhi_cntrl->timeout_ms * 1000, delayus);
 	int ret;
@@ -494,9 +494,9 @@ static int mhi_qcom_power_up(struct mhi_controller *mhi_cntrl)
 	 * up
 	 */
 	if (dev_state == MHI_STATE_SYS_ERR) {
-		mhi_set_mhi_state(mhi_cntrl, MHI_STATE_RESET);
+		alioth_mhi_set_mhi_state(mhi_cntrl, MHI_STATE_RESET);
 		while (itr--) {
-			dev_state = mhi_get_mhi_state(mhi_cntrl);
+			dev_state = alioth_mhi_get_mhi_state(mhi_cntrl);
 			if (dev_state != MHI_STATE_SYS_ERR)
 				break;
 			usleep_range(delayus, delayus << 1);
@@ -510,7 +510,7 @@ static int mhi_qcom_power_up(struct mhi_controller *mhi_cntrl)
 	mhi_cntrl->ee = 0;
 	mhi_cntrl->power_down = false;
 
-	ret = mhi_async_power_up(mhi_cntrl);
+	ret = alioth_mhi_async_power_up(mhi_cntrl);
 
 	/* Update modem serial Info */
 	if (!ret)
@@ -688,7 +688,7 @@ static struct mhi_controller *mhi_register_controller(struct pci_dev *pci_dev)
 	if (!of_node)
 		return ERR_PTR(-ENODEV);
 
-	mhi_cntrl = mhi_alloc_controller(sizeof(*mhi_dev));
+	mhi_cntrl = alioth_mhi_alloc_controller(sizeof(*mhi_dev));
 	if (!mhi_cntrl)
 		return ERR_PTR(-ENOMEM);
 

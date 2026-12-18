@@ -14,7 +14,7 @@
 #include <linux/random.h>
 #include <linux/slab.h>
 #include <linux/wait.h>
-#include <mhi.h>
+#include "../include/wlan_mhi.h"
 #include "mhi_internal.h"
 
 static void mhi_process_sfr(struct mhi_controller *mhi_cntrl,
@@ -138,7 +138,7 @@ void mhi_dump_sfr(struct mhi_controller *mhi_cntrl)
 EXPORT_SYMBOL(mhi_dump_sfr);
 
 /* setup rddm vector table for rddm transfer and program rxvec */
-void mhi_rddm_prepare(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_rddm_prepare(struct mhi_controller *mhi_cntrl,
 			     struct image_info *img_info)
 {
 	struct mhi_buf *mhi_buf = img_info->mhi_buf;
@@ -169,7 +169,7 @@ void mhi_rddm_prepare(struct mhi_controller *mhi_cntrl,
 	if (unlikely(!sequence_id))
 		sequence_id = 1;
 
-	mhi_write_reg_field(mhi_cntrl, base, BHIE_RXVECDB_OFFS,
+	alioth_mhi_write_reg_field(mhi_cntrl, base, BHIE_RXVECDB_OFFS,
 			    BHIE_RXVECDB_SEQNUM_BMSK, BHIE_RXVECDB_SEQNUM_SHFT,
 			    sequence_id);
 
@@ -190,7 +190,7 @@ static int __mhi_download_rddm_in_panic(struct mhi_controller *mhi_cntrl)
 	void __iomem *base = mhi_cntrl->bhie;
 
 	MHI_CNTRL_LOG("Entered with pm_state:%s dev_state:%s ee:%s\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state),
 			TO_MHI_EXEC_STR(mhi_cntrl->ee));
 
@@ -214,15 +214,15 @@ static int __mhi_download_rddm_in_panic(struct mhi_controller *mhi_cntrl)
 	 * already be in RDDM. Do not trigger SYS ERR again and proceed with
 	 * waiting for image download completion.
 	 */
-	ee = mhi_get_exec_env(mhi_cntrl);
+	ee = alioth_mhi_get_exec_env(mhi_cntrl);
 	if (ee != MHI_EE_RDDM) {
 
 		MHI_CNTRL_LOG("Trigger device into RDDM mode using SYSERR\n");
-		mhi_set_mhi_state(mhi_cntrl, MHI_STATE_SYS_ERR);
+		alioth_mhi_set_mhi_state(mhi_cntrl, MHI_STATE_SYS_ERR);
 
 		MHI_CNTRL_LOG("Waiting for device to enter RDDM\n");
 		while (rddm_retry--) {
-			ee = mhi_get_exec_env(mhi_cntrl);
+			ee = alioth_mhi_get_exec_env(mhi_cntrl);
 			if (ee == MHI_EE_RDDM)
 				break;
 
@@ -239,13 +239,13 @@ static int __mhi_download_rddm_in_panic(struct mhi_controller *mhi_cntrl)
 			udelay(delayus);
 		}
 
-		ee = mhi_get_exec_env(mhi_cntrl);
+		ee = alioth_mhi_get_exec_env(mhi_cntrl);
 	}
 
 	MHI_CNTRL_LOG("Waiting for image download completion, current EE:%s\n",
 			TO_MHI_EXEC_STR(ee));
 	while (retry--) {
-		ret = mhi_read_reg_field(mhi_cntrl, base, BHIE_RXVECSTATUS_OFFS,
+		ret = alioth_mhi_read_reg_field(mhi_cntrl, base, BHIE_RXVECSTATUS_OFFS,
 					 BHIE_RXVECSTATUS_STATUS_BMSK,
 					 BHIE_RXVECSTATUS_STATUS_SHFT,
 					 &rx_status);
@@ -260,8 +260,8 @@ static int __mhi_download_rddm_in_panic(struct mhi_controller *mhi_cntrl)
 		udelay(delayus);
 	}
 
-	ee = mhi_get_exec_env(mhi_cntrl);
-	ret = mhi_read_reg(mhi_cntrl, base, BHIE_RXVECSTATUS_OFFS, &rx_status);
+	ee = alioth_mhi_get_exec_env(mhi_cntrl);
+	ret = alioth_mhi_read_reg(mhi_cntrl, base, BHIE_RXVECSTATUS_OFFS, &rx_status);
 
 	MHI_CNTRL_ERR("Did not complete RDDM transfer\n");
 	MHI_CNTRL_ERR("Current EE:%s\n", TO_MHI_EXEC_STR(ee));
@@ -287,7 +287,7 @@ int mhi_download_rddm_img(struct mhi_controller *mhi_cntrl, bool in_panic)
 
 	/* waiting for image download completion */
 	wait_event_timeout(mhi_cntrl->state_event,
-			   mhi_read_reg_field(mhi_cntrl, base,
+			   alioth_mhi_read_reg_field(mhi_cntrl, base,
 					      BHIE_RXVECSTATUS_OFFS,
 					      BHIE_RXVECSTATUS_STATUS_BMSK,
 					      BHIE_RXVECSTATUS_STATUS_SHFT,
@@ -326,7 +326,7 @@ static int mhi_fw_load_amss(struct mhi_controller *mhi_cntrl,
 	if (unlikely(!mhi_cntrl->sequence_id))
 		mhi_cntrl->sequence_id = 1;
 
-	mhi_write_reg_field(mhi_cntrl, base, BHIE_TXVECDB_OFFS,
+	alioth_mhi_write_reg_field(mhi_cntrl, base, BHIE_TXVECDB_OFFS,
 			    BHIE_TXVECDB_SEQNUM_BMSK, BHIE_TXVECDB_SEQNUM_SHFT,
 			    mhi_cntrl->sequence_id);
 	read_unlock_bh(pm_lock);
@@ -340,7 +340,7 @@ static int mhi_fw_load_amss(struct mhi_controller *mhi_cntrl,
 	/* waiting for image download completion */
 	wait_event_timeout(mhi_cntrl->state_event,
 			   MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) ||
-			   mhi_read_reg_field(mhi_cntrl, base,
+			   alioth_mhi_read_reg_field(mhi_cntrl, base,
 					      BHIE_TXVECSTATUS_OFFS,
 					      BHIE_TXVECSTATUS_STATUS_BMSK,
 					      BHIE_TXVECSTATUS_STATUS_SHFT,
@@ -400,7 +400,7 @@ static int mhi_fw_load_sbl(struct mhi_controller *mhi_cntrl,
 	/* waiting for image download completion */
 	wait_event_timeout(mhi_cntrl->state_event,
 			   MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) ||
-			   mhi_read_reg_field(mhi_cntrl, base, BHI_STATUS,
+			   alioth_mhi_read_reg_field(mhi_cntrl, base, BHI_STATUS,
 					      BHI_STATUS_MASK, BHI_STATUS_SHIFT,
 					      &tx_status) || tx_status,
 			   msecs_to_jiffies(mhi_cntrl->timeout_ms));
@@ -412,7 +412,7 @@ static int mhi_fw_load_sbl(struct mhi_controller *mhi_cntrl,
 		read_lock_bh(pm_lock);
 		if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
 			for (i = 0; error_reg[i].name; i++) {
-				ret = mhi_read_reg(mhi_cntrl, base,
+				ret = alioth_mhi_read_reg(mhi_cntrl, base,
 						   error_reg[i].offset, &val);
 				if (ret)
 					break;
@@ -431,7 +431,7 @@ invalid_pm_state:
 	return -EIO;
 }
 
-void mhi_free_bhie_table(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_free_bhie_table(struct mhi_controller *mhi_cntrl,
 			 struct image_info **image_info)
 {
 	int i;
@@ -450,7 +450,7 @@ void mhi_free_bhie_table(struct mhi_controller *mhi_cntrl,
 	*image_info = NULL;
 }
 
-int mhi_alloc_bhie_table(struct mhi_controller *mhi_cntrl,
+int alioth_mhi_alloc_bhie_table(struct mhi_controller *mhi_cntrl,
 			 struct image_info **image_info,
 			 size_t alloc_size)
 {
@@ -544,7 +544,7 @@ static void mhi_firmware_copy(struct mhi_controller *mhi_cntrl,
 	}
 }
 
-void mhi_fw_load_handler(struct mhi_controller *mhi_cntrl)
+void alioth_mhi_fw_load_handler(struct mhi_controller *mhi_cntrl)
 {
 	int ret;
 	const char *fw_name;
@@ -625,7 +625,7 @@ void mhi_fw_load_handler(struct mhi_controller *mhi_cntrl)
 	 * device transitioning into MHI READY state
 	 */
 	if (mhi_cntrl->fbc_download) {
-		ret = mhi_alloc_bhie_table(mhi_cntrl, &mhi_cntrl->fbc_image,
+		ret = alioth_mhi_alloc_bhie_table(mhi_cntrl, &mhi_cntrl->fbc_image,
 					   firmware->size);
 		if (ret) {
 			MHI_CNTRL_ERR("Error alloc size:%zu\n", firmware->size);
@@ -640,10 +640,10 @@ void mhi_fw_load_handler(struct mhi_controller *mhi_cntrl)
 
 fw_load_ee_pthru:
 	/* transitioning into MHI RESET->READY state */
-	ret = mhi_ready_state_transition(mhi_cntrl);
+	ret = alioth_mhi_ready_state_transition(mhi_cntrl);
 
 	MHI_CNTRL_LOG("To Reset->Ready PM_STATE:%s MHI_STATE:%s EE:%s ret:%d\n",
-			to_mhi_pm_state_str(mhi_cntrl->pm_state),
+			alioth_to_mhi_pm_state_str(mhi_cntrl->pm_state),
 			TO_MHI_STATE_STR(mhi_cntrl->dev_state),
 			TO_MHI_EXEC_STR(mhi_cntrl->ee), ret);
 
@@ -686,7 +686,7 @@ fw_load_ee_pthru:
 	return;
 
 error_read:
-	mhi_free_bhie_table(mhi_cntrl, &mhi_cntrl->fbc_image);
+	alioth_mhi_free_bhie_table(mhi_cntrl, &mhi_cntrl->fbc_image);
 
 release_fw:
 	release_firmware(firmware);

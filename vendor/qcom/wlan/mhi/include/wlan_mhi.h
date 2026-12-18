@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Copyright (c) 2018-2020, The Linux Foundation. All rights reserved. */
 
-#ifndef _MHI_H_
-#define _MHI_H_
+#ifndef _WLAN_MHI_H_
+#define _WLAN_MHI_H_
 
 struct mhi_chan;
 struct mhi_event;
@@ -574,10 +574,10 @@ static inline void mhi_free_controller(struct mhi_controller *mhi_cntrl)
 int mhi_driver_register(struct mhi_driver *mhi_drv);
 
 /**
- * mhi_driver_unregister - Unregister a driver for mhi_devices
+ * alioth_mhi_driver_unregister - Unregister a driver for mhi_devices
  * @mhi_drv: mhi_driver structure
  */
-void mhi_driver_unregister(struct mhi_driver *mhi_drv);
+void alioth_mhi_driver_unregister(struct mhi_driver *mhi_drv);
 
 /**
  * mhi_device_configure - configure ECA or CCA context
@@ -595,22 +595,22 @@ int mhi_device_configure(struct mhi_device *mhi_div,
 			 int elements);
 
 /**
- * mhi_device_get - disable low power modes
+ * alioth_mhi_device_get - disable low power modes
  * Only disables lpm, does not immediately exit low power mode
  * if controller already in a low power mode
  * @mhi_dev: Device associated with the channels
  * @vote: requested vote (bus, device or both)
  */
-void mhi_device_get(struct mhi_device *mhi_dev, int vote);
+void alioth_mhi_device_get(struct mhi_device *mhi_dev, int vote);
 
 /**
- * mhi_device_get_sync - disable low power modes
+ * alioth_mhi_device_get_sync - disable low power modes
  * Synchronously disable device & or bus low power, exit low power mode if
  * controller already in a low power state
  * @mhi_dev: Device associated with the channels
  * @vote: requested vote (bus, device or both)
  */
-int mhi_device_get_sync(struct mhi_device *mhi_dev, int vote);
+int alioth_mhi_device_get_sync(struct mhi_device *mhi_dev, int vote);
 
 /**
  * mhi_device_get_sync_atomic - Asserts device_wait and moves device to M0
@@ -642,25 +642,25 @@ int mhi_device_get_sync_atomic(struct mhi_device *mhi_dev,
 			       bool in_panic);
 
 /**
- * mhi_device_put - re-enable low power modes
+ * alioth_mhi_device_put - re-enable low power modes
  * @mhi_dev: Device associated with the channels
  * @vote: vote to remove
  */
-void mhi_device_put(struct mhi_device *mhi_dev, int vote);
+void alioth_mhi_device_put(struct mhi_device *mhi_dev, int vote);
 
 /**
- * mhi_prepare_for_transfer - setup channel for data transfer
+ * alioth_mhi_prepare_for_transfer - setup channel for data transfer
  * Moves both UL and DL channel from RESET to START state
  * @mhi_dev: Device associated with the channels
  */
-int mhi_prepare_for_transfer(struct mhi_device *mhi_dev);
+int alioth_mhi_prepare_for_transfer(struct mhi_device *mhi_dev);
 
 /**
- * mhi_unprepare_from_transfer -unprepare the channels
+ * alioth_mhi_unprepare_from_transfer -unprepare the channels
  * Moves both UL and DL channels to RESET state
  * @mhi_dev: Device associated with the channels
  */
-void mhi_unprepare_from_transfer(struct mhi_device *mhi_dev);
+void alioth_mhi_unprepare_from_transfer(struct mhi_device *mhi_dev);
 
 /**
  * mhi_pause_transfer - Pause the current transfe
@@ -688,12 +688,12 @@ int mhi_get_no_free_descriptors(struct mhi_device *mhi_dev,
 				enum dma_data_direction dir);
 
 /**
- * mhi_poll - poll for any available data to consume
+ * alioth_mhi_poll - poll for any available data to consume
  * This is only applicable for DL direction
  * @mhi_dev: Device associated with the channels
  * @budget: In descriptors to service before returning
  */
-int mhi_poll(struct mhi_device *mhi_dev, u32 budget);
+int alioth_mhi_poll(struct mhi_device *mhi_dev, u32 budget);
 
 /**
  * mhi_ioctl - user space IOCTL support for MHI channels
@@ -705,13 +705,13 @@ int mhi_poll(struct mhi_device *mhi_dev, u32 budget);
 long mhi_ioctl(struct mhi_device *mhi_dev, unsigned int cmd, unsigned long arg);
 
 /**
- * mhi_alloc_controller - Allocate mhi_controller structure
+ * alioth_mhi_alloc_controller - Allocate mhi_controller structure
  * Allocate controller structure and additional data for controller
  * private data. You may get the private data pointer by calling
  * mhi_controller_get_devdata
  * @size: # of additional bytes to allocate
  */
-struct mhi_controller *mhi_alloc_controller(size_t size);
+struct mhi_controller *alioth_mhi_alloc_controller(size_t size);
 
 /**
  * of_register_mhi_controller - Register MHI controller
@@ -734,41 +734,41 @@ struct mhi_controller *mhi_bdf_to_controller(u32 domain, u32 bus, u32 slot,
 					     u32 dev_id);
 
 /**
- * mhi_prepare_for_power_up - Do pre-initialization before power up
+ * alioth_mhi_prepare_for_power_up - Do pre-initialization before power up
  * This is optional, call this before power up if controller do not
  * want bus framework to automatically free any allocated memory during shutdown
  * process.
  * @mhi_cntrl: MHI controller
  */
-int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl);
 
 /**
- * mhi_async_power_up - Starts MHI power up sequence
+ * alioth_mhi_async_power_up - Starts MHI power up sequence
  * @mhi_cntrl: MHI controller
  */
-int mhi_async_power_up(struct mhi_controller *mhi_cntrl);
-int mhi_sync_power_up(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_async_power_up(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_sync_power_up(struct mhi_controller *mhi_cntrl);
 
 /**
- * mhi_power_down - Start MHI power down sequence
+ * alioth_mhi_power_down - Start MHI power down sequence
  * @mhi_cntrl: MHI controller
  * @graceful: link is still accessible, do a graceful shutdown process otherwise
  * we will shutdown host w/o putting device into RESET state
  */
-void mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful);
+void alioth_mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful);
 
 /**
  * mhi_unprepare_after_powre_down - free any allocated memory for power up
  * @mhi_cntrl: MHI controller
  */
-void mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl);
+void alioth_mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl);
 
 /**
- * mhi_pm_suspend - Move MHI into a suspended state
+ * alioth_mhi_pm_suspend - Move MHI into a suspended state
  * Transition to MHI state M3 state from M0||M1||M2 state
  * @mhi_cntrl: MHI controller
  */
-int mhi_pm_suspend(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_pm_suspend(struct mhi_controller *mhi_cntrl);
 
 /**
  * mhi_pm_fast_suspend - Move host into suspend state while keeping
@@ -779,11 +779,11 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl);
 int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl, bool notify_client);
 
 /**
- * mhi_pm_resume - Resume MHI from suspended state
+ * alioth_mhi_pm_resume - Resume MHI from suspended state
  * Transition to MHI state M0 state from M3 state
  * @mhi_cntrl: MHI controller
  */
-int mhi_pm_resume(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_pm_resume(struct mhi_controller *mhi_cntrl);
 
 /**
  * mhi_pm_fast_resume - Move host into resume state from fast suspend state
@@ -801,12 +801,12 @@ int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl, bool notify_client);
 int mhi_download_rddm_img(struct mhi_controller *mhi_cntrl, bool in_panic);
 
 /**
- * mhi_force_rddm_mode - Force external device into rddm mode
+ * alioth_mhi_force_rddm_mode - Force external device into rddm mode
  * to collect device ramdump. This is useful if host driver assert
  * and we need to see device state as well.
  * @mhi_cntrl: MHI controller
  */
-int mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl);
+int alioth_mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl);
 
 /**
  * mhi_dump_sfr - Print SFR string from RDDM table.
@@ -843,23 +843,23 @@ int mhi_get_remote_time_sync(struct mhi_device *mhi_dev,
 			     u64 *t_dev);
 
 /**
- * mhi_get_exec_env - Return execution environment of the device
+ * alioth_mhi_get_exec_env - Return execution environment of the device
  * @mhi_cntrl: MHI controller
  */
-enum mhi_ee mhi_get_exec_env(struct mhi_controller *mhi_cntrl);
+enum mhi_ee alioth_mhi_get_exec_env(struct mhi_controller *mhi_cntrl);
 
 /**
- * mhi_get_mhi_state - Return MHI state of device
+ * alioth_mhi_get_mhi_state - Return MHI state of device
  * @mhi_cntrl: MHI controller
  */
-enum mhi_dev_state mhi_get_mhi_state(struct mhi_controller *mhi_cntrl);
+enum mhi_dev_state alioth_mhi_get_mhi_state(struct mhi_controller *mhi_cntrl);
 
 /**
- * mhi_set_mhi_state - Set device state
+ * alioth_mhi_set_mhi_state - Set device state
  * @mhi_cntrl: MHI controller
  * @state: state to set
  */
-void mhi_set_mhi_state(struct mhi_controller *mhi_cntrl,
+void alioth_mhi_set_mhi_state(struct mhi_controller *mhi_cntrl,
 		       enum mhi_dev_state state);
 
 
@@ -1004,4 +1004,4 @@ char *mhi_get_restart_reason(const char *name);
 
 #endif
 
-#endif /* _MHI_H_ */
+#endif /* _WLAN_MHI_H_ */
