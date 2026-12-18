@@ -76,6 +76,7 @@ config ESOC_MDM_SYSMON
 config ESOC_MDM_PON_SPMI
 	bool
 	depends on QPNP_PON
+	default y
 	help
 	  Internal, not user selectable.  Set when drivers/input/misc/
 	  qpnp-power-on.c provides qpnp_pon_modem_pwr_off().
