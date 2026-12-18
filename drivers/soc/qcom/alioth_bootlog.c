@@ -153,7 +153,7 @@
  */
 void alioth_probe_reset(void);
 void alioth_probe_paint_reset(void);
-void alioth_probe_paint_band(u32 color, unsigned int bytes);
+void __init alioth_probe_paint_band(u32 color, unsigned int bytes);
 /* Defined beside the SDAM code: the hang thread mirrors its own progress
  * there, so the post-heartbeat window survives PS_HOLD too. */
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
@@ -3733,7 +3733,7 @@ static void alioth_paint(u32 color)
 extern void __iomem *early_ioremap(resource_size_t phys, unsigned long size);
 extern void early_iounmap(void __iomem *addr, unsigned long size);
 
-void alioth_probe_paint_band(u32 color, unsigned int bytes)
+void __init alioth_probe_paint_band(u32 color, unsigned int bytes)
 {
 	unsigned int done = 0;
 
