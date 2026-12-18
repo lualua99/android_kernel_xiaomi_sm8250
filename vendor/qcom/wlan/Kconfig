@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Qualcomm WLAN stack carried over from the 4.19 alioth tree:
+# cnss2 (platform/QMI/MHI glue) + qca-wifi-host-cmn + qcacld-3.0.
+#
+# Everything the 4.19 tree kept in core locations (include/net/cnss*.h,
+# include/linux/{ipc_logging,esoc_client,msm_pcie}.h, kernel/trace/ipc_logging.c,
+# drivers/bus/mhi, drivers/soc/qcom/qmi_interface.c) is vendored under this
+# directory instead, so nothing upstream has to be patched for WLAN.
+
+comment "Qualcomm WLAN stack (cnss2 + qcacld-3.0, ported from 4.19)"
+
+config WCNSS_MEM_PRE_ALLOC
+	tristate "WCNSS pre-alloc memory support"
+	help
+	  Pre-allocate memory for the WLAN driver module.
+	  This feature enables cld wlan driver to use pre allocated memory
+	  for its internal usage and release it back to the pre allocated
+	  pool.
+
+config IPC_LOGGING
+	bool "Qualcomm IPC logging (vendor, from 4.19 kernel/trace)"
+	help
+	  Vendor IPC logging framework (logging of large debug buffers into
+	  debugfs).  Upstream removed it after 5.4, so the 4.19 implementation
+	  from kernel/trace/ipc_logging.c is vendored here.  cnss2, the vendor
+	  MHI stack and qca-wifi-host-cmn log through it.
+
+config QCOM_WLAN_VENDOR_MHI
+	tristate "Vendor MHI stack for QCA6390 (from 4.19 drivers/bus/mhi)"
+	depends on PCI
+	select IPC_LOGGING
+	help
+	  The 4.19 vendor MHI implementation (core + QCOM controller) that
+	  cnss2 and the WLAN firmware download path are written against.
+	  Upstream 6.1 MHI is a different API (no mhi_pm_fast_suspend,
+	  mhi_control_error, mhi_dump_sfr, ...), so the vendor stack is kept
+	  next to cnss2 instead of being adapted.
+
+source "vendor/qcom/wlan/cnss_utils/Kconfig"
+source "vendor/qcom/wlan/cnss_genl/Kconfig"
+source "vendor/qcom/wlan/cnss2/Kconfig"
+source "vendor/qcom/wlan/qcacld-3.0/Kconfig"

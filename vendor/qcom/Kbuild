@@ -2,3 +2,4 @@
 
 obj-$(CONFIG_VENDOR_QCOM) += drivers/
 obj-$(CONFIG_VENDOR_QCOM) += techpack/
+obj-$(CONFIG_VENDOR_QCOM) += wlan/
