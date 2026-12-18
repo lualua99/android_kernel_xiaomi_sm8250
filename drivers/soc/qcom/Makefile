@@ -39,3 +39,5 @@ obj-$(CONFIG_ALIOTH_TZ_LOG)	+= alioth_tz_log.o
 obj-$(CONFIG_ESOC)		+= esoc/
 obj-$(CONFIG_ALIOTH_MSM_BUS_ICC)	+= alioth_msm_bus.o
 obj-$(CONFIG_ALIOTH_PAS_LEGACY)	+= alioth_pas_legacy.o
+obj-$(CONFIG_QPNP_REVID)	+= qpnp-revid.o
+obj-$(CONFIG_QPNP_PBS)	+= qpnp-pbs.o
