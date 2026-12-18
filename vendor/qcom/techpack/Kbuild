@@ -3,3 +3,8 @@
 # Vendor techpack (display / audio / camera) ported from the 4.19 tree.
 
 obj-$(CONFIG_VENDOR_QCOM) += audio/
+#
+# Each techpack lives on its own branch (wt/audio, wt/cam, ...) so this file
+# only lists what has been merged into this tree so far.
+
+obj-$(CONFIG_VENDOR_QCOM) += camera/

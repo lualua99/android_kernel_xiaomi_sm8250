@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Build order follows the 4.19 tree and the phase-1 dependency order:
+# cam_utils (cam_io/cam_debug/cam_soc_util) -> cam_core (context/node/subdev)
+# -> cam_sync -> cam_smmu -> cam_cpas -> cam_cdm -> cam_req_mgr (media node).
+#
+# cam_req_mgr is kept last because it links against every layer below it.
+
+# The 4.19 tree injected these two paths from techpack/camera/Makefile via
+# LINUXINCLUDE, so every module could write both <media/cam_defs.h> and
+# <uapi/media/cam_defs.h>.  subdir-ccflags-y reproduces that globally instead
+# of repeating the two -I flags in each of the nine per-module Kbuild files.
+subdir-ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/include
+subdir-ccflags-y += -I$(srctree)/vendor/qcom/techpack/camera/include/uapi
+
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_utils/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_core/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_sync/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_smmu/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_cpas/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_cdm/
+obj-$(CONFIG_SPECTRA_CAMERA) += cam_req_mgr/

@@ -1695,3 +1695,4 @@ CONFIG_QPNP_PON=y
 # CONFIG_MHI_BUS_PCI_GENERIC=y are set up above, next to the other PCIe
 # options, so the modem's MHI transport is built in (boot.img is built-in
 # only, no insmod).
+CONFIG_SPECTRA_CAMERA=y

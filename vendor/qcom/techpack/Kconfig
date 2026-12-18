@@ -5,3 +5,4 @@
 comment "Qualcomm vendor techpack (alioth)"
 
 source "vendor/qcom/techpack/audio/Kconfig"
+source "vendor/qcom/techpack/camera/Kconfig"

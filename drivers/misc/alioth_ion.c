@@ -45,6 +45,7 @@
 #include <linux/of_device.h>
 #include <linux/ion.h>
 #include <linux/msm_ion.h>
+#include <linux/alioth_ion.h>
 #include <linux/namei.h>
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
@@ -494,26 +495,51 @@ static const struct dma_buf_ops alioth_ion_dmabuf_ops = {
 	.get_flags = alioth_ion_dmabuf_get_flags,
 };
 
-static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags,
-			       u64 align)
+/*
+ * Export an allocated buffer as a dma_buf.  The caller owns the returned
+ * reference; on failure the buffer is freed here.
+ */
+static struct dma_buf *alioth_ion_export_buffer(struct alioth_ion_buffer *buf)
+{
+	struct dma_buf *dmabuf;
+	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
+
+	exp_info.ops = &alioth_ion_dmabuf_ops;
+	exp_info.size = buf->size;
+	exp_info.flags = O_RDWR;
+	exp_info.priv = buf;
+	exp_info.exp_name = "alioth-ion";
+
+	dmabuf = dma_buf_export(&exp_info);
+	if (IS_ERR(dmabuf)) {
+		alioth_ion_free_buffer(buf);
+		pr_err_ratelimited("dma_buf_export failed: %ld\n", PTR_ERR(dmabuf));
+		return dmabuf;
+	}
+	buf->dmabuf = dmabuf;
+
+	return dmabuf;
+}
+
+/*
+ * Pick the first heap of heap_mask that can serve the request and allocate
+ * len bytes from it.  Secure heaps are refused: without hyp_assign and
+ * secure CMA the memory would be plain HLOS memory that the secure world
+ * refuses (or, worse, silently runs unprotected).
+ */
+static struct alioth_ion_buffer *alioth_ion_alloc_from_mask(size_t len,
+							     u32 heap_mask,
+							     u32 flags)
 {
 	struct alioth_ion_buffer *buf = NULL;
 	struct alioth_ion_heap *heap;
-	struct dma_buf *dmabuf;
-	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
-	int fd = -ENOMEM;
+	int err = -ENOMEM;
 	int i;
 
 	if (flags & (ION_FLAG_SECURE | ION_FLAGS_CP_MASK)) {
 		pr_err_ratelimited("secure allocation rejected (mask=%#x flags=%#x, %s:%d)\n",
 				   heap_mask, flags, current->comm, current->pid);
-		return -EINVAL;
-	}
-
-	if (align > PAGE_SIZE) {
-		if (!is_power_of_2(align))
-			return -EINVAL;
-		len = round_up(len, align);
+		return ERR_PTR(-EINVAL);
 	}
 
 	/* Same heap selection as the vendor ion: first heap of the mask that
@@ -526,35 +552,65 @@ static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags,
 			pr_err_ratelimited("heap %u (%s) is secure, not supported (%s:%d)\n",
 					   heap->id, heap->name, current->comm,
 					   current->pid);
-			fd = -EINVAL;
+			err = -EINVAL;
 			continue;
 		}
 		buf = alioth_ion_alloc_buffer(heap, len, flags);
 		if (!IS_ERR(buf))
 			break;
-		fd = PTR_ERR(buf);
+		err = PTR_ERR(buf);
 		buf = NULL;
 	}
 
 	if (!buf) {
 		pr_err_ratelimited("no usable heap for mask %#x (len=%zu): %d\n",
-				   heap_mask, len, fd);
-		return fd;
+				   heap_mask, len, err);
+		return ERR_PTR(err);
 	}
 
-	exp_info.ops = &alioth_ion_dmabuf_ops;
-	exp_info.size = buf->size;
-	exp_info.flags = O_RDWR;
-	exp_info.priv = buf;
-	exp_info.exp_name = "alioth-ion";
+	return buf;
+}
 
-	dmabuf = dma_buf_export(&exp_info);
-	if (IS_ERR(dmabuf)) {
-		alioth_ion_free_buffer(buf);
-		pr_err_ratelimited("dma_buf_export failed: %ld\n", PTR_ERR(dmabuf));
+/*
+ * In-kernel allocation entry point, see include/linux/alioth_ion.h.
+ *
+ * The 4.19 kernel exported ion_alloc() from include/linux/ion_kernel.h and
+ * the vendor camera stack (techpack/camera, cam_mem_mgr) uses it to get a
+ * dma_buf for every ISP buffer.  6.1 has no in-kernel ion allocator, so the
+ * camera stack maps that call onto this one.  The caller owns the returned
+ * dma_buf and frees it with dma_buf_put().
+ */
+struct dma_buf *alioth_ion_alloc_dmabuf(size_t len, u32 heap_mask, u32 flags)
+{
+	struct alioth_ion_buffer *buf;
+
+	buf = alioth_ion_alloc_from_mask(len, heap_mask, flags);
+	if (IS_ERR(buf))
+		return ERR_CAST(buf);
+
+	return alioth_ion_export_buffer(buf);
+}
+
+static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags,
+			       u64 align)
+{
+	struct alioth_ion_buffer *buf;
+	struct dma_buf *dmabuf;
+	int fd;
+
+	if (align > PAGE_SIZE) {
+		if (!is_power_of_2(align))
+			return -EINVAL;
+		len = round_up(len, align);
+	}
+
+	buf = alioth_ion_alloc_from_mask(len, heap_mask, flags);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+
+	dmabuf = alioth_ion_export_buffer(buf);
+	if (IS_ERR(dmabuf))
 		return PTR_ERR(dmabuf);
-	}
-	buf->dmabuf = dmabuf;
 
 	fd = dma_buf_fd(dmabuf, O_CLOEXEC);
 	if (fd < 0) {
@@ -564,7 +620,7 @@ static int alioth_ion_alloc_fd(size_t len, u32 heap_mask, u32 flags,
 	}
 
 	pr_info_ratelimited("alloc len=%zu mask=%#x flags=%#lx align=%llu -> fd=%d (%s:%d)\n",
-			    buf->size, heap_mask, buf->flags, align, fd,
+			    dmabuf->size, heap_mask, (unsigned long)flags, align, fd,
 			    current->comm, current->pid);
 
 	return fd;
