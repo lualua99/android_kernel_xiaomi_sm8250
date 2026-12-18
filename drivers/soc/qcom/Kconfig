@@ -316,4 +316,6 @@ config ALIOTH_TZ_LOG
 	  no register writes, no shared memory, no encrypted log (this chip's
 	  TZ does not implement 0x3200010B, so the plain area is used).
 
+source "drivers/soc/qcom/esoc/Kconfig"
+
 endmenu

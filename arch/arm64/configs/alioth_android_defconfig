@@ -1653,3 +1653,13 @@ CONFIG_DETECT_HUNG_TASK=y
 CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=10
 CONFIG_SOFTLOCKUP_DETECTOR=y
 CONFIG_RCU_CPU_STALL_TIMEOUT=5
+# External SOC control: SDX55M modem power/reset/SSR (kona.dtsi mdm0).
+# ESOC_DEV is the only control path on 6.1 (no vendor subsystem_restart),
+# ESOC_MDM_DBG_ENG is the runtime "mask the dangerous command" valve.
+CONFIG_ESOC=y
+CONFIG_ESOC_DEV=y
+CONFIG_ESOC_CLIENT=y
+CONFIG_ESOC_MDM_4x=y
+CONFIG_ESOC_MDM_DRV=y
+CONFIG_ESOC_MDM_DBG_ENG=y
+CONFIG_MDM_DBG_REQ_ENG=y
