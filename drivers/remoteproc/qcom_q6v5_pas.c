@@ -24,6 +24,7 @@
 #include <linux/soc/qcom/mdt_loader.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/soc/qcom/smem_state.h>
+#include <soc/qcom/alioth_pas_legacy.h>
 
 #include "qcom_common.h"
 #include "qcom_pil_info.h"
@@ -84,6 +85,14 @@ struct qcom_adsp {
 	struct qcom_sysmon *sysmon;
 
 	struct qcom_scm_pas_metadata pas_metadata;
+
+	/*
+	 * True when qcom_scm_pas_*() is unusable because the DT-based
+	 * qcom_scm driver never probed (alioth: "qcom,scm-*" resets the
+	 * device), and the PAS commands are issued over the 4.19 legacy
+	 * SCM interface instead.  See alioth_pas_legacy.c.
+	 */
+	bool legacy_pas;
 };
 
 void adsp_segment_dump(struct rproc *rproc, struct rproc_dump_segment *segment,
@@ -159,7 +168,10 @@ static int adsp_shutdown_poll_decrypt(struct qcom_adsp *adsp)
 
 	do {
 		msleep(ADSP_DECRYPT_SHUTDOWN_DELAY_MS);
-		ret = qcom_scm_pas_shutdown(adsp->pas_id);
+		if (adsp->legacy_pas)
+			ret = alioth_pas_shutdown(adsp->pas_id);
+		else
+			ret = qcom_scm_pas_shutdown(adsp->pas_id);
 	} while (ret == -EINVAL && --retry_num);
 
 	return ret;
@@ -175,7 +187,8 @@ static int adsp_unprepare(struct rproc *rproc)
 	 * auth_and_reset() was successful, but in other cases clean it up
 	 * here.
 	 */
-	qcom_scm_pas_metadata_release(&adsp->pas_metadata);
+	if (!adsp->legacy_pas)
+		qcom_scm_pas_metadata_release(&adsp->pas_metadata);
 
 	return 0;
 }
@@ -185,14 +198,28 @@ static int adsp_load(struct rproc *rproc, const struct firmware *fw)
 	struct qcom_adsp *adsp = (struct qcom_adsp *)rproc->priv;
 	int ret;
 
-	ret = qcom_mdt_pas_init(adsp->dev, fw, rproc->firmware, adsp->pas_id,
-				adsp->mem_phys, &adsp->pas_metadata);
-	if (ret)
-		return ret;
+	if (adsp->legacy_pas) {
+		/*
+		 * qcom_mdt_pas_init() would call qcom_scm_pas_init_image(),
+		 * which needs the absent qcom_scm driver; do the equivalent
+		 * with the legacy SCM interface instead.
+		 */
+		ret = alioth_pas_load(adsp->dev, fw, rproc->firmware,
+				      adsp->pas_id, adsp->mem_region,
+				      adsp->mem_phys, adsp->mem_size,
+				      &adsp->mem_reloc);
+	} else {
+		ret = qcom_mdt_pas_init(adsp->dev, fw, rproc->firmware,
+					adsp->pas_id, adsp->mem_phys,
+					&adsp->pas_metadata);
+		if (ret)
+			return ret;
 
-	ret = qcom_mdt_load_no_init(adsp->dev, fw, rproc->firmware, adsp->pas_id,
-				    adsp->mem_region, adsp->mem_phys, adsp->mem_size,
-				    &adsp->mem_reloc);
+		ret = qcom_mdt_load_no_init(adsp->dev, fw, rproc->firmware,
+					    adsp->pas_id, adsp->mem_region,
+					    adsp->mem_phys, adsp->mem_size,
+					    &adsp->mem_reloc);
+	}
 	if (ret)
 		return ret;
 
@@ -234,7 +261,10 @@ static int adsp_start(struct rproc *rproc)
 			goto disable_cx_supply;
 	}
 
-	ret = qcom_scm_pas_auth_and_reset(adsp->pas_id);
+	if (adsp->legacy_pas)
+		ret = alioth_pas_auth_and_reset(adsp->pas_id);
+	else
+		ret = qcom_scm_pas_auth_and_reset(adsp->pas_id);
 	if (ret) {
 		dev_err(adsp->dev,
 			"failed to authenticate image and release reset\n");
@@ -244,11 +274,15 @@ static int adsp_start(struct rproc *rproc)
 	ret = qcom_q6v5_wait_for_start(&adsp->q6v5, msecs_to_jiffies(5000));
 	if (ret == -ETIMEDOUT) {
 		dev_err(adsp->dev, "start timed out\n");
-		qcom_scm_pas_shutdown(adsp->pas_id);
+		if (adsp->legacy_pas)
+			alioth_pas_shutdown(adsp->pas_id);
+		else
+			qcom_scm_pas_shutdown(adsp->pas_id);
 		goto disable_px_supply;
 	}
 
-	qcom_scm_pas_metadata_release(&adsp->pas_metadata);
+	if (!adsp->legacy_pas)
+		qcom_scm_pas_metadata_release(&adsp->pas_metadata);
 
 	return 0;
 
@@ -293,7 +327,8 @@ static int adsp_stop(struct rproc *rproc)
 	if (ret == -ETIMEDOUT)
 		dev_err(adsp->dev, "timed out on wait\n");
 
-	ret = qcom_scm_pas_shutdown(adsp->pas_id);
+	ret = adsp->legacy_pas ? alioth_pas_shutdown(adsp->pas_id) :
+				 qcom_scm_pas_shutdown(adsp->pas_id);
 	if (ret && adsp->decrypt_shutdown)
 		ret = adsp_shutdown_poll_decrypt(adsp);
 
@@ -421,6 +456,19 @@ static int adsp_pds_attach(struct device *dev, struct device **devs,
 		devs[i] = dev_pm_domain_attach_by_name(dev, pd_names[i]);
 		if (IS_ERR_OR_NULL(devs[i])) {
 			ret = PTR_ERR(devs[i]) ? : -ENODATA;
+			/*
+			 * alioth: a missing power domain is not fatal. The
+			 * vendor 4.19 tree voted for CX/MX with ARC regulators
+			 * (vdd_cx/vdd_mx + qcom,proxy-reg-names), which this
+			 * tree cannot drive yet, so a DT without rpmhpd must
+			 * still boot the remote instead of failing to probe.
+			 */
+			if (ret == -ENODEV) {
+				dev_warn(dev, "power domain %s not found, continuing without it\n",
+					 pd_names[i]);
+				ret = 0;
+				goto unroll_attach;
+			}
 			goto unroll_attach;
 		}
 	}
@@ -486,14 +534,38 @@ static int adsp_probe(struct platform_device *pdev)
 	struct rproc *rproc;
 	const char *fw_name;
 	const struct rproc_ops *ops = &adsp_ops;
+	bool legacy_pas = false;
 	int ret;
 
 	desc = of_device_get_match_data(&pdev->dev);
 	if (!desc)
 		return -EINVAL;
 
-	if (!qcom_scm_is_available())
-		return -EPROBE_DEFER;
+	if (!qcom_scm_is_available()) {
+		/*
+		 * alioth: qcom_scm only exists behind the DT node whose probe
+		 * resets this device, so fall back to the 4.19 legacy SCM
+		 * interface when it was built in.  Without one of the two there
+		 * is no way to authenticate a remote image at all.
+		 *
+		 * notes/merge-queue.md risk 3: with the scmpas bridge
+		 * (CONFIG_QCOM_SCM_LEGACY_PAS) in the picture, "not available"
+		 * means "not yet" -- the bridge installs the backend from a
+		 * device_initcall, and a probe that happens to run first would
+		 * otherwise pin this remote processor to the fallback path for
+		 * the rest of the boot.  Defer instead, and let the bridge win;
+		 * the fallback stays for builds without it.
+		 */
+		if (IS_ENABLED(CONFIG_QCOM_SCM_LEGACY_PAS))
+			return -EPROBE_DEFER;
+
+		if (!IS_ENABLED(CONFIG_ALIOTH_PAS_LEGACY))
+			return -EPROBE_DEFER;
+
+		dev_warn(&pdev->dev,
+			 "qcom_scm unavailable, authenticating over the legacy SCM interface\n");
+		legacy_pas = true;
+	}
 
 	fw_name = desc->firmware_name;
 	ret = of_property_read_string(pdev->dev.of_node, "firmware-name",
@@ -517,6 +589,7 @@ static int adsp_probe(struct platform_device *pdev)
 	adsp = (struct qcom_adsp *)rproc->priv;
 	adsp->dev = &pdev->dev;
 	adsp->rproc = rproc;
+	adsp->legacy_pas = legacy_pas;
 	adsp->minidump_id = desc->minidump_id;
 	adsp->pas_id = desc->pas_id;
 	adsp->info_name = desc->sysmon_name;
