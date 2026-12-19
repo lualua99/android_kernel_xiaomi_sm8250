@@ -5681,6 +5681,10 @@ static void __init alioth_report_wdt(void)
  * transaction, so the panic path (IRQs off) cannot tear it. */
 #define ALIOTH_SDAM_SLOT_RESET	ALIOTH_SDAM_SLOT_M2
 #define ALIOTH_SDAM_RESET_LEN	8
+/* Second copy.  0x55 never showed the note in two rounds while 0x65 (slot F)
+ * did, so both candidates are written and the reader takes either; 0x5d..0x64
+ * is the tail of the old merged slot, which nothing writes now. */
+#define ALIOTH_SDAM_SLOT_RESET2	0x5d
 #define ALIOTH_SDAM_SLOT_F	0x65
 #define ALIOTH_SDAM_SLOT_LIVE	0x75
 #define ALIOTH_SDAM_LIVE_LEN	7
@@ -5906,6 +5910,9 @@ void alioth_reset_note(u8 code)
 	regmap_bulk_write(alioth_sdam_regmap,
 			  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET,
 			  buf, sizeof(buf));
+	regmap_bulk_write(alioth_sdam_regmap,
+			  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET2,
+			  buf, sizeof(buf));
 }
 
 /* Called once per SDAM write (1 Hz).  xchg hands us the window delta and
@@ -6107,8 +6114,21 @@ static u32 alioth_smmu_numpage;
 static u32 alioth_smmu_pgshift;
 static u32 alioth_smmu_ncb;
 static bool alioth_smmu_ready;
+/* Geometry that arm-smmu reported while it had the block powered. */
+static u32 alioth_smmu_hw_ncb;
+static u32 alioth_smmu_hw_pgshift;
+static u32 alioth_smmu_hw_numpage;
 static bool alioth_smmu_broken;
 static bool alioth_smmu_bad_printed;
+
+void alioth_smmu_hw_geom(u32 ncb, u32 pgshift, u32 numpage)
+{
+	if (!ncb || ncb > ALIOTH_SMMU_MAX_CB || !pgshift || !numpage)
+		return;
+	alioth_smmu_hw_ncb = ncb;
+	alioth_smmu_hw_pgshift = pgshift;
+	alioth_smmu_hw_numpage = numpage;
+}
 
 static void __iomem *alioth_smmu_cb(u32 cb)
 {
@@ -6124,7 +6144,7 @@ static bool alioth_smmu_resolve(void)
 {
 	struct device_node *np;
 	struct resource res;
-	u32 idr1, numpage;
+	u32 idr1, numpage, ncb, pgshift;
 
 	if (alioth_smmu_ready)
 		return true;
@@ -6152,24 +6172,28 @@ static bool alioth_smmu_resolve(void)
 	}
 
 	idr1 = readl(alioth_smmu_base + ALIOTH_SMMU_IDR1);
-	alioth_smmu_pgshift = (idr1 & BIT(31)) ? 16 : 12;
+	pgshift = (idr1 & BIT(31)) ? 16 : 12;
 	numpage = 1U << (((idr1 >> 28) & 0x7) + 1);
-	alioth_smmu_ncb = idr1 & 0xff;
-	if (!alioth_smmu_ncb || alioth_smmu_ncb > ALIOTH_SMMU_MAX_CB ||
-	    numpage > 32 ||
-	    ((numpage + alioth_smmu_ncb) << alioth_smmu_pgshift) >
-		    alioth_smmu_map_size) {
-		/* Retry on the next beat, but say it only once: the SMMU can
-		 * still be held in reset when the first beat comes. */
+	ncb = idr1 & 0xff;
+	if (!ncb || ncb > ALIOTH_SMMU_MAX_CB || numpage > 32 ||
+	    ((numpage + ncb) << pgshift) > alioth_smmu_map_size) {
+		/* The block does not answer: measured idr1=0 from 0.4 s to the
+		 * end of the boot, while arm-smmu reads the same block fine at
+		 * 0.65 s while it has it powered.  Use what it reported. */
+		if (!alioth_smmu_hw_ncb)
+			return false;
+		pgshift = alioth_smmu_hw_pgshift;
+		numpage = alioth_smmu_hw_numpage;
+		ncb = alioth_smmu_hw_ncb;
 		if (!alioth_smmu_bad_printed) {
 			alioth_smmu_bad_printed = true;
-			pr_info("alioth: smmu latch idr1=%#x ncb=%u numpage=%u pgshift=%u map=%#x\n",
-				idr1, alioth_smmu_ncb, numpage,
-				alioth_smmu_pgshift, alioth_smmu_map_size);
+			pr_info("alioth: smmu latch idr1=%#x silent, geom from arm-smmu ncb=%u numpage=%u pgshift=%u\n",
+				idr1, ncb, numpage, pgshift);
 		}
-		return false;
 	}
+	alioth_smmu_pgshift = pgshift;
 	alioth_smmu_numpage = numpage;
+	alioth_smmu_ncb = ncb;
 	alioth_smmu_ready = true;
 	pr_info("alioth: smmu latch base=%#x numpage=%u pgshift=%u cb=%u\n",
 		(u32)alioth_smmu_phys, alioth_smmu_numpage, alioth_smmu_pgshift,
@@ -6576,6 +6600,23 @@ static void alioth_sdam_report(void)
 	pr_info("alioth: sdam base=%#x nvmem=%d regmap=%d\n",
 		alioth_sdam_base, !!alioth_sdam, !!alioth_sdam_regmap);
 
+	/* Raw picture of the whole gauge-free window (0x40..0x7f).  The ver=18
+	 * note did not show up at 0x55 in the first two rounds while the panic
+	 * record at 0x65 did, so print the bytes instead of guessing. */
+	{
+		static const u32 dump_off[4] = { 0x40, 0x50, 0x60, 0x70 };
+		u8 raw[16];
+		u32 k;
+
+		for (k = 0; k < 4; k++) {
+			if (alioth_sdam_read_at(dump_off[k], raw,
+						sizeof(raw)) < 0)
+				continue;
+			pr_info("alioth: sdam raw %#04x: %*phN\n", dump_off[k],
+				16, raw);
+		}
+	}
+
 	/* SError fault context reused M1 on the previous boot's panic path.
 	 * Read it before the merged loop: neither version passes the merged
 	 * ver=10 check, so it would otherwise show as raw bytes.
@@ -6613,17 +6654,31 @@ static void alioth_sdam_report(void)
 			get_unaligned_le32(buf + 8));
 	}
 
-	/* Reset-path note (ver=18, 8 B): which side dropped PS_HOLD. */
-	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_RESET, buf,
-				ALIOTH_SDAM_RESET_LEN) >= 0 &&
-	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 18 &&
-	    alioth_sdam_crc8(buf, 7) == buf[7])
-		pr_info("alioth: sreset code=%u cpu=%u t=%ums\n", buf[2], buf[3],
-			(u32)buf[4] | ((u32)buf[5] << 8) |
-				((u32)buf[6] << 16));
-	else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 18)
-		pr_info("alioth: sreset torn crc=%#x (calc=%#x) code=%u cpu=%u\n",
-			buf[7], alioth_sdam_crc8(buf, 7), buf[2], buf[3]);
+	/* Reset-path note (ver=18, 8 B): which side dropped PS_HOLD.  Two
+	 * copies are written (0x55 and 0x5d); take whichever validates. */
+	{
+		static const u32 roff[2] = { ALIOTH_SDAM_SLOT_RESET,
+					     ALIOTH_SDAM_SLOT_RESET2 };
+		u32 k;
+
+		for (k = 0; k < 2; k++) {
+			if (alioth_sdam_read_at(roff[k], buf,
+						ALIOTH_SDAM_RESET_LEN) < 0)
+				continue;
+			if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 18 &&
+			    alioth_sdam_crc8(buf, 7) == buf[7]) {
+				pr_info("alioth: sreset code=%u cpu=%u t=%ums slot=%#x\n",
+					buf[2], buf[3],
+					(u32)buf[4] | ((u32)buf[5] << 8) |
+						((u32)buf[6] << 16), roff[k]);
+				break;
+			}
+			if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 18)
+				pr_info("alioth: sreset torn crc=%#x (calc=%#x) code=%u cpu=%u slot=%#x\n",
+					buf[7], alioth_sdam_crc8(buf, 7), buf[2],
+					buf[3], roff[k]);
+		}
+	}
 
 	/* M1/M2 (ver=8): the merged continuous record.  Take the newer of
 	 * the two, so a torn final write still leaves the previous sample

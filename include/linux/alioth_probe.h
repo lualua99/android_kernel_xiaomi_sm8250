@@ -304,6 +304,14 @@ static inline int alioth_tz_log_poll(char *out, size_t max)
  */
 extern void alioth_reset_note(u8 code);
 
+/*
+ * Hand the boot-log latch sampler the apps-SMMU geometry arm-smmu read while
+ * it had the block powered (drivers/iommu/arm/arm-smmu/arm-smmu.c).
+ * Measured: reading IDR1 from the heartbeat returns 0 for the whole boot, so
+ * the sampler cannot discover the 74 banks on its own.
+ */
+extern void alioth_smmu_hw_geom(u32 ncb, u32 pgshift, u32 numpage);
+
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
 /* Paint the whole panel in a stage colour; the last colour reached is where
@@ -331,6 +339,7 @@ extern void alioth_reset_note(u8 code);
 #define ALIOTH_USER_MILESTONE()		alioth_user_milestone()
 #define ALIOTH_MARK(t, a)		alioth_mark(t, a)
 #define ALIOTH_RESET_NOTE(c)		alioth_reset_note(c)
+#define ALIOTH_SMMU_HW_GEOM(n, p, u)	alioth_smmu_hw_geom(n, p, u)
 #define ALIOTH_NOTE_TICK()		alioth_tick()
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
@@ -366,6 +375,7 @@ extern void alioth_reset_note(u8 code);
 #define ALIOTH_USER_MILESTONE()		do { } while (0)
 #define ALIOTH_MARK(t, a)		do { } while (0)
 #define ALIOTH_RESET_NOTE(c)		do { } while (0)
+#define ALIOTH_SMMU_HW_GEOM(n, p, u)	do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)
 #define ALIOTH_NOTE_TICK()		do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)

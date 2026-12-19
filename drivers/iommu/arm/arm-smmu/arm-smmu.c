@@ -32,6 +32,7 @@
 #include <linux/of_device.h>
 #include <linux/pci.h>
 #include <linux/platform_device.h>
+#include <linux/alioth_probe.h>
 #include <linux/pm_runtime.h>
 #include <linux/ratelimit.h>
 #include <linux/slab.h>
@@ -2135,6 +2136,14 @@ static int arm_smmu_handoff_cbs(struct arm_smmu_device *smmu)
 	struct arm_smmu_s2cr s2cr;
 	u32 i, raw_smr, raw_s2cr;
 	int cnt = 0;
+
+	/* This is the only point where the block answers: the boot-log latch
+	 * sampler reads IDR1=0 for the whole boot otherwise.  Hand it the
+	 * geometry so it can sweep the banks later. */
+	if (of_device_is_compatible(smmu->dev->of_node,
+				    "qcom,sm8250-smmu-500"))
+		ALIOTH_SMMU_HW_GEOM(smmu->num_context_banks, smmu->pgshift,
+				    smmu->numpage);
 
 	if (!smmu->smrs)
 		return 0;
