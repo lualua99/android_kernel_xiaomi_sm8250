@@ -3219,9 +3219,11 @@ static u32 alioth_panic_color(const char *buf, size_t len)
  * Return a small code for the SDAM record. */
 static u8 alioth_panic_kind(const char *buf, size_t len)
 {
-	if (alioth_log_contains(buf, len, "SError Interrupt on CPU"))
+	if (alioth_log_contains(buf, len, "SError Interrupt on CPU") ||
+	    alioth_log_contains(buf, len, "Asynchronous SError Interrupt"))
 		return 1;
-	if (alioth_log_contains(buf, len, "Insufficient stack space"))
+	if (alioth_log_contains(buf, len, "Insufficient stack space") ||
+	    alioth_log_contains(buf, len, "kernel stack overflow"))
 		return 2;
 	if (alioth_log_contains(buf, len, "Hard LOCKUP"))
 		return 3;
@@ -5991,13 +5993,18 @@ static bool alioth_imem_resolve(void)
 	if (alioth_imem)
 		return true;
 	np = of_find_compatible_node(NULL, NULL, "qcom,msm-imem");
-	if (!np)
+	if (!np) {
+		pr_info("alioth: imem node not found\n");
 		return false;
+	}
 	if (of_address_to_resource(np, 0, &res)) {
+		pr_info("alioth: imem address lookup failed\n");
 		of_node_put(np);
 		return false;
 	}
 	alioth_imem = ioremap(res.start, resource_size(&res));
+	pr_info("alioth: imem res=%pa..%pa map=%d\n", &res.start, &res.end,
+		!!alioth_imem);
 	of_node_put(np);
 	return !!alioth_imem;
 }
@@ -6084,16 +6091,22 @@ static void alioth_imem_report_panic(void)
 	t_ms = get_unaligned_le32(hdr + 8);
 	crc = get_unaligned_le32(hdr + 12);
 	if (magic != ALIOTH_IMEM_MAGIC || ver != ALIOTH_IMEM_VER ||
-	    len == 0 || len > ALIOTH_IMEM_MAX)
+	    len == 0 || len > ALIOTH_IMEM_MAX) {
+		pr_info("alioth: imem no panic log (magic=%#x ver=%u len=%u crc=%#x)\n",
+			magic, ver, len, crc);
 		return;
+	}
 	n1 = min_t(size_t, len, ALIOTH_IMEM_SEG1_MAX);
 	n2 = len - n1;
 	memcpy_fromio(buf, alioth_imem + ALIOTH_IMEM_OFF_SEG1, n1);
 	if (n2)
 		memcpy_fromio(buf + n1, alioth_imem + ALIOTH_IMEM_OFF_SEG2, n2);
 	buf[len] = '\0';
-	if (crc32(~0U, buf, len) != crc)
+	if (crc32(~0U, buf, len) != crc) {
+		pr_info("alioth: imem panic log crc mismatch (len=%u crc=%#x got=%#x)\n",
+			len, crc, crc32(~0U, buf, len));
 		return;
+	}
 
 	pr_info("alioth: imem panic log ver=%u kind=%u t=%ums len=%u\n",
 		ver, kind, t_ms, len);
