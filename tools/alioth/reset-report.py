@@ -683,6 +683,28 @@ def main():
                 continue
             spanic = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) state=(\d+) "
                                r"caller=(\S+)(?: kind=(\d+))?", rest)
+            spanic_serror = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) "
+                                      r"state=(\d+) esr=(\S+) kind=(\d+) "
+                                      r"far=(\S+)", rest)
+            if spanic_serror:
+                seq, t_ms, reason, state = (int(spanic_serror.group(1)),
+                    int(spanic_serror.group(2)), int(spanic_serror.group(3)),
+                    int(spanic_serror.group(4)))
+                esr = int(spanic_serror.group(5), 0)
+                kind = int(spanic_serror.group(6))
+                far = int(spanic_serror.group(7), 0)
+                kind_name = PANIC_KIND.get(kind, "kind %d" % kind)
+                ec = (esr >> 26) & 0x3f
+                print("  -> sdam panic (slot F, SError): seq=%d t=%dms "
+                      "reason=%d state=%d kind=%s ESR=%#x (EC=%#x) FAR=%#x" %
+                      (seq, t_ms, reason, state, kind_name, esr, ec, far))
+                print("     -> the KERNEL panicked at t=%dms on an "
+                      "asynchronous SError; ESR class %s, EC=%#x, FAR=%#x" %
+                      (t_ms, kind_name, ec, far))
+                verdicts.append(("kernel panic path", "YES",
+                                 "SError t=%dms ESR=%#x EC=%#x FAR=%#x" %
+                                 (t_ms, esr, ec, far)))
+                continue
             if spanic:
                 seq, t_ms, reason, state = (int(spanic.group(1)),
                     int(spanic.group(2)), int(spanic.group(3)),

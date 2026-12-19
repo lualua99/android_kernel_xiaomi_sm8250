@@ -637,6 +637,20 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("Fatal exception", out)
         self.assertTrue(re.search(r"IMEM panic log\s+MEASURED", out))
 
+    def test_sdam_panic_serror_esr_far_parsed(self):
+        # ver=15 slot F: SError panic with ESR/FAR instead of caller.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: spanic seq=3 t=31656ms "
+                b"reason=1 state=3 esr=0xbe000000 kind=1 far=0x9d000000\n"
+                + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("sdam panic (slot F, SError)", out)
+        self.assertIn("ESR=0xbe000000", out)
+        self.assertIn("FAR=0x9d000000", out)
+        self.assertTrue(re.search(r"kernel panic path\s+YES", out))
+
     def test_sdam_merged_record_parsed(self):
         # New layout: the merged continuous record in the gauge-free SDAM
         # range, alternating between slot 1 (0x85) and slot 2 (0x95).

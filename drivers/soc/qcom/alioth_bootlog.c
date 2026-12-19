@@ -158,8 +158,10 @@ void __init alioth_probe_paint_band(u32 color, unsigned int bytes);
  * there, so the post-heartbeat window survives PS_HOLD too. */
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
-static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind);
+static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
+				  u32 esr, u32 far);
 static void alioth_imem_put_panic(u8 kind, const char *log, size_t len);
+static int alioth_buf_rfind(const char *buf, size_t len, const char *needle);
 
 /* The PMIC's live reset-path status, sampled by the storage-free liveness
  * thread and carried into the SDAM.  Implemented in alioth_pon_reason.c. */
@@ -3230,6 +3232,83 @@ static u8 alioth_panic_kind(const char *buf, size_t len)
 	return 0;
 }
 
+/* SError details live only in the panic text, which has no durable channel.
+ * Extract the two values arm64_serror_panic() prints and carry them in the
+ * SDAM panic record: "SError Interrupt on CPU%d, code 0x%016lx -- %s" and
+ * the following "FAR: 0x%016lx".  Returns false if the marker is absent.
+ * Parsing is bounded and never touches memory outside buf. */
+static bool alioth_panic_serror(u64 *esr, u64 *far, const char *buf, size_t len)
+{
+	static const char code_key[] = "code 0x";
+	static const char far_key[] = "FAR: 0x";
+	const char *p;
+	size_t i;
+	u64 v;
+	bool found = false;
+
+	*esr = 0;
+	*far = 0;
+	/* Only parse when this is an SError panic. */
+	p = memchr(buf, 'S', len);
+	if (!p || !alioth_log_contains(buf, len, "SError Interrupt on CPU"))
+		return false;
+	/* ESR. */
+	{
+		int off = alioth_buf_rfind(buf, len, "SError Interrupt on CPU");
+
+		if (off < 0)
+			return false;
+		p = buf + off;
+		for (i = 0; p + i + sizeof(code_key) - 1 + 16 <= buf + len; i++) {
+			if (memcmp(p + i, code_key, sizeof(code_key) - 1))
+				continue;
+			v = 0;
+			for (size_t j = 0; j < 16; j++) {
+				char c = p[i + sizeof(code_key) - 1 + j];
+				int d;
+
+				if (c >= '0' && c <= '9')
+					d = c - '0';
+				else if (c >= 'a' && c <= 'f')
+					d = c - 'a' + 10;
+				else if (c >= 'A' && c <= 'F')
+					d = c - 'A' + 10;
+				else
+					break;
+				v = (v << 4) | d;
+			}
+			*esr = v;
+			found = true;
+			break;
+		}
+	}
+	/* FAR. */
+	if (found && alioth_log_contains(buf, len, "FAR: 0x")) {
+		int off = alioth_buf_rfind(buf, len, far_key);
+
+		if (off >= 0) {
+			p = buf + off + sizeof(far_key) - 1;
+			v = 0;
+			for (size_t j = 0; p + j < buf + len && j < 16; j++) {
+				char c = p[j];
+				int d;
+
+				if (c >= '0' && c <= '9')
+					d = c - '0';
+				else if (c >= 'a' && c <= 'f')
+					d = c - 'a' + 10;
+				else if (c >= 'A' && c <= 'F')
+					d = c - 'A' + 10;
+				else
+					break;
+				v = (v << 4) | d;
+			}
+			*far = v;
+		}
+	}
+	return found;
+}
+
 static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
 {
@@ -3257,7 +3336,7 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	if (!alioth_panicbuf) {
 		alioth_sdam_put_panic((u8)reason, (u8)system_state,
 				      (u32)(unsigned long)__builtin_return_address(2),
-				      0);
+				      0, 0, 0);
 		return;
 	}
 	/* Collect first: the panic kind is read from the captured text and
@@ -3270,10 +3349,14 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	 * (frame pointers are always on for arm64). */
 	{
 		u8 kind = alioth_panic_kind(alioth_panicbuf, len);
+		u64 esr = 0, far = 0;
+
+		if (kind == 1)
+			alioth_panic_serror(&esr, &far, alioth_panicbuf, len);
 
 		alioth_sdam_put_panic((u8)reason, (u8)system_state,
 				      (u32)(unsigned long)__builtin_return_address(2),
-				      kind);
+				      kind, (u32)esr, (u32)far);
 		/* The panic text has no other durable channel: save the part
 		 * that matters in IMEM (plain SRAM, survives PS_HOLD) so the
 		 * next boot can print it into kmsg, i.e. into the next
@@ -5547,6 +5630,9 @@ static void __init alioth_report_wdt(void)
 #define ALIOTH_SDAM_SLOT_F	0x65
 #define ALIOTH_SDAM_SLOT_LIVE	0x75
 #define ALIOTH_SDAM_LIVE_LEN	7
+/* Last 4 free bytes of the gauge-free range: low 32 bits of the SError
+ * FAR, written by the panic path alongside the ver=15 slot F record. */
+#define ALIOTH_SDAM_SLOT_SFAR	0x7c
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
@@ -5920,16 +6006,18 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
 	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf));
 }
 
-/* Slot F: ver=14, 16 B.  Written from the kmsg_dump callback on the kernel
- * panic path: panic() calls kmsg_dump(KMSG_DUMP_PANIC) after
- * panic_other_cpus_shutdown(), i.e. with IRQs off and the other CPUs
- * stopped.  It must not sleep, so it uses the regmap pointer cached by
- * alioth_sdam_resolve() and never nvmem_device_find().
- * [0]=0xA5 [1]=14 [2..3]=seq [4..7]=t_ms [8]=kmsg_dump reason
- * [9]=system_state [10..13]=caller of panic() (low 32 bits)
- * [14]=panic kind (0 unknown, 1 SError, 2 stack overflow, 3 Hard LOCKUP)
- * [15]=crc8. */
-static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind)
+/* Slot F: written from the kmsg_dump callback on the kernel panic path
+ * (panic() -> kmsg_dump(KMSG_DUMP_PANIC) after panic_other_cpus_shutdown(),
+ * IRQs off / other CPUs stopped).  Must not sleep: raw regmap only.
+ *
+ * ver=14, 16 B: [0]=0xA5 [1]=14 [2..3]=seq [4..7]=t_ms [8]=reason
+ *   [9]=state [10..13]=caller of panic() (low 32) [14]=kind [15]=crc8.
+ * ver=15, 16 B (SError only): same, but [10..13]=ESR_EL1 low 32 bits
+ *   (EC[31:26] + ISS[24:0], parsed from the panic text) and the FAR low
+ *   32 bits go to the 4 free bytes at 0x7c.  The caller of panic() is
+ *   always nmi_panic for SError (already known), so nothing is lost. */
+static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
+				  u32 esr, u32 far)
 {
 	u8 buf[16];
 
@@ -5938,18 +6026,26 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind)
 
 	alioth_sdam_slot_f_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 14;
+	buf[1] = (kind == 1 && esr) ? 15 : 14;
 	put_unaligned_le16(alioth_sdam_slot_f_seq, buf + 2);
 	put_unaligned_le32(alioth_boot_ms(), buf + 4);
 	buf[8] = reason;
 	buf[9] = state;
-	put_unaligned_le32(caller, buf + 10);
+	put_unaligned_le32((buf[1] == 15) ? esr : caller, buf + 10);
 	buf[14] = kind;
 	buf[15] = alioth_sdam_crc8(buf, 15);
 
 	regmap_bulk_write(alioth_sdam_regmap,
 			  alioth_sdam_base + ALIOTH_SDAM_SLOT_F, buf,
 			  sizeof(buf));
+	if (buf[1] == 15) {
+		u8 farbuf[4];
+
+		put_unaligned_le32(far, farbuf);
+		regmap_bulk_write(alioth_sdam_regmap,
+				  alioth_sdam_base + ALIOTH_SDAM_SLOT_SFAR,
+				  farbuf, sizeof(farbuf));
+	}
 }
 
 /*
@@ -6244,6 +6340,19 @@ static void alioth_sdam_report(void)
 				get_unaligned_le16(buf + 2),
 				get_unaligned_le32(buf + 4), buf[8], buf[9],
 				get_unaligned_le32(buf + 10), buf[14]);
+		else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 15 &&
+			 alioth_sdam_crc8(buf, 15) == buf[15]) {
+			u8 farbuf[4] = { 0 };
+
+			alioth_sdam_read_at(ALIOTH_SDAM_SLOT_SFAR, farbuf,
+					    sizeof(farbuf));
+			pr_info("alioth: spanic seq=%u t=%ums reason=%u state=%u "
+				"esr=%#x kind=%u far=%#x\n",
+				get_unaligned_le16(buf + 2),
+				get_unaligned_le32(buf + 4), buf[8], buf[9],
+				get_unaligned_le32(buf + 10), buf[14],
+				get_unaligned_le32(farbuf));
+		}
 		else
 			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
 				buf[0], buf[1], buf[15]);
