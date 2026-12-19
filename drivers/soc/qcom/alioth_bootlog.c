@@ -5561,12 +5561,13 @@ static bool alioth_sdam_resolve(void)
 {
 	struct device_node *np;
 	struct platform_device *pdev;
-	struct resource res;
 
 	if (alioth_sdam && alioth_sdam_regmap)
 		return true;
 
 	for_each_compatible_node(np, NULL, "qcom,spmi-sdam") {
+		u32 base;
+
 		if (!alioth_sdam) {
 			alioth_sdam = nvmem_device_find(np, device_match_of_node);
 			if (IS_ERR(alioth_sdam))
@@ -5575,15 +5576,23 @@ static bool alioth_sdam_resolve(void)
 
 		/* Always resolve the raw regmap too: the panic path runs in
 		 * atomic context and must not call nvmem_device_find() (which
-		 * takes a mutex), so it writes through this pointer. */
+		 * takes a mutex), so it writes through this pointer.
+		 *
+		 * The base must come from the first cell of "reg", exactly as
+		 * qcom-spmi-sdam does (of_property_read_u32).  Do NOT use
+		 * of_address_to_resource(): the parent (qcom,pm8150@0) has
+		 * #address-cells=2 / #size-cells=0 and the node's reg is
+		 * <0xb100 0x100>, so the address comes out as
+		 * 0xb100_00000100 and truncates to 0x100 -- the record would
+		 * be written to PMIC register 0x165 instead of 0xb165. */
 		if (!alioth_sdam_regmap &&
-		    !of_address_to_resource(np, 0, &res)) {
+		    !of_property_read_u32(np, "reg", &base)) {
 			pdev = of_find_device_by_node(np);
 			if (pdev) {
 				alioth_sdam_regmap =
 					dev_get_regmap(pdev->dev.parent, NULL);
 				if (alioth_sdam_regmap)
-					alioth_sdam_base = (u32)res.start;
+					alioth_sdam_base = base;
 				put_device(&pdev->dev);
 			}
 		}
@@ -5947,6 +5956,9 @@ static void alioth_sdam_report(void)
 	int best_slot = -1;
 	unsigned int i;
 
+	pr_info("alioth: sdam base=%#x nvmem=%d regmap=%d\n",
+		alioth_sdam_base, !!alioth_sdam, !!alioth_sdam_regmap);
+
 	/* M1/M2 (ver=8): the merged continuous record.  Take the newer of
 	 * the two, so a torn final write still leaves the previous sample
 	 * readable.  smc_inflight is the verdict (a positive residue means
@@ -6226,6 +6238,12 @@ static int alioth_hb_thread(void *unused)
 			READ_ONCE(alioth_write_ret),
 			(u32)atomic_read(&alioth_submit_drops));
 		alioth_ladder(ALIOTH_LADDER_HB_PRINTK, n);
+		if (alioth_opt(ALIOTH_OPT_PANIC_TEST) &&
+		    alioth_boot_ms() >= 5000) {
+			pr_info("alioth: PANIC TEST triggered at %ums\n",
+				alioth_boot_ms());
+			panic("alioth panic test");
+		}
 		/* The PMIC may still be probing on the first few beats; keep
 		 * trying for a while, then say so once and stop. */
 		if (!alioth_sdam_reported && alioth_sdam_tries < 40) {

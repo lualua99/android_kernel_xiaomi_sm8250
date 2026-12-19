@@ -121,6 +121,15 @@ struct task_struct;
 #define ALIOTH_OPT_WDT_ENABLE	(1U << 18)
 
 /*
+ * Bit 19: deliberate panic self-test.  The heartbeat calls panic() at
+ * ~5 s.  The panic path must leave the ver=14 slot F record through the
+ * cached regmap; the next boot's alioth_sdam_report() prints "spanic".
+ * Use this once to prove the panic -> SDAM channel works before trusting
+ * the absence of a spanic record as "no panic".
+ */
+#define ALIOTH_OPT_PANIC_TEST	(1U << 19)
+
+/*
  * KGSL activity trace.  The vendor GL stack reaches the GPU only through
  * /dev/kgsl-3d0 (libgsl.so opens it, never renderD128), so this is the one
  * place where "did the display userspace touch the GPU, and where did it
