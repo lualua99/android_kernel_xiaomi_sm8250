@@ -6084,7 +6084,12 @@ static void alioth_sdam_put_live(u32 tick_mask)
  * writes anything (that is also why it can run while firmware owns the SMMU).
  */
 #define ALIOTH_SMMU_NODE	"/soc/apps-smmu@15000000"
-#define ALIOTH_SMMU_IDR1	0x04
+/* GR0 IDR1.  It is NOT 0x04: arm-smmu.h has ARM_SMMU_GR0_ID1 = 0x24
+ * (IDR0 is 0x20), and reading 0x04 returns 0 forever, which is exactly why
+ * the geometry never resolved and no context bank was ever scanned. */
+#define ALIOTH_SMMU_IDR1	0x24
+#define ALIOTH_SMMU_IDR0	0x20
+#define ALIOTH_SMMU_SCR0	0x00
 #define ALIOTH_SMMU_SGFSR	0x48
 #define ALIOTH_SMMU_SGFSYNR0	0x50
 #define ALIOTH_SMMU_SGFSYNR1	0x54
@@ -6195,9 +6200,11 @@ static bool alioth_smmu_resolve(void)
 	alioth_smmu_numpage = numpage;
 	alioth_smmu_ncb = ncb;
 	alioth_smmu_ready = true;
-	pr_info("alioth: smmu latch base=%#x numpage=%u pgshift=%u cb=%u\n",
+	pr_info("alioth: smmu latch base=%#x numpage=%u pgshift=%u cb=%u scr0=%#x idr0=%#x idr1=%#x\n",
 		(u32)alioth_smmu_phys, alioth_smmu_numpage, alioth_smmu_pgshift,
-		alioth_smmu_ncb);
+		alioth_smmu_ncb,
+		readl(alioth_smmu_base + ALIOTH_SMMU_SCR0),
+		readl(alioth_smmu_base + ALIOTH_SMMU_IDR0), idr1);
 	return true;
 }
 
@@ -6774,6 +6781,34 @@ static void alioth_sdam_report(void)
 		else
 			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
 				buf[0], buf[1], buf[15]);
+	}
+
+	/* Note self-test.  The panic path writes the ver=18 record to 0x55 and
+	 * 0x5d, and three rounds produced no such record while slot F landed
+	 * fine.  Write the same record once here, in normal context with the
+	 * PMIC awake, and read it back, so the next dump says whether the write
+	 * path or the panic context is the problem.  code 9 marks the
+	 * self-test, so it cannot be mistaken for a reset. */
+	alioth_reset_note(9);
+	{
+		static const u32 soff[2] = { ALIOTH_SDAM_SLOT_RESET,
+					     ALIOTH_SDAM_SLOT_RESET2 };
+		u8 rb[ALIOTH_SDAM_RESET_LEN];
+		u32 k;
+
+		for (k = 0; k < 2; k++) {
+			if (alioth_sdam_read_at(soff[k], rb, sizeof(rb)) < 0) {
+				pr_info("alioth: sreset selftest slot=%#x unreadable\n",
+					soff[k]);
+				continue;
+			}
+			pr_info("alioth: sreset selftest slot=%#x byte0=%#x ver=%u code=%u t=%ums crc=%s\n",
+				soff[k], rb[0], rb[1], rb[2],
+				(u32)rb[4] | ((u32)rb[5] << 8) |
+					((u32)rb[6] << 16),
+				alioth_sdam_crc8(rb, 7) == rb[7] ? "ok" :
+								"bad");
+		}
 	}
 }
 

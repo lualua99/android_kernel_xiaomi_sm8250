@@ -918,13 +918,15 @@ def main():
     if sreset:
         note_names = {1: "panic", 2: "machine_restart",
                       3: "deassert_pshold, before the write",
-                      4: "deassert_pshold, write returned"}
+                      4: "deassert_pshold, write returned",
+                      9: "boot self-test (not a reset)"}
         codes = []
         for h in sreset[-4:]:
             m = re.search(r"code=(\d+) cpu=(\d+)(?: t=(\d+)ms)?", h)
             code, cpu = int(m.group(1)), int(m.group(2))
             t = m.group(3)
-            codes.append(code)
+            if code != 9:      # 9 is the boot-time self-test, not a reset
+                codes.append(code)
             print("  -> note code=%d (%s) cpu=%d%s%s" %
                   (code, note_names.get(code, "code %d" % code), cpu,
                    " t=%sms" % t if t else "",
