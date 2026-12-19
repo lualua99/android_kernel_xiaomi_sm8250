@@ -3362,6 +3362,10 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	}
 	if (reason != KMSG_DUMP_PANIC)
 		return;
+	/* "Who resets the machine": a panic is the one path that reaches
+	 * emergency_restart() and then our restart handler, so note it in the
+	 * 8 B slot even if the 16 B records below tear. */
+	alioth_reset_note(1);
 	if (!alioth_panicbuf) {
 		alioth_sdam_put_panic((u8)reason, (u8)system_state,
 				      (u32)(unsigned long)__builtin_return_address(2),
@@ -5671,6 +5675,12 @@ static void __init alioth_report_wdt(void)
  */
 #define ALIOTH_SDAM_SLOT_M1	0x45
 #define ALIOTH_SDAM_SLOT_M2	0x55
+/* Reset-path note (ver=18, 8 B).  It reuses M2: the merged record only ever
+ * alternated there to survive a torn write, and naming the side that dropped
+ * PS_HOLD is worth more than one sample of it.  8 B is still a single SPMI
+ * transaction, so the panic path (IRQs off) cannot tear it. */
+#define ALIOTH_SDAM_SLOT_RESET	ALIOTH_SDAM_SLOT_M2
+#define ALIOTH_SDAM_RESET_LEN	8
 #define ALIOTH_SDAM_SLOT_F	0x65
 #define ALIOTH_SDAM_SLOT_LIVE	0x75
 #define ALIOTH_SDAM_LIVE_LEN	7
@@ -5696,7 +5706,6 @@ static bool alioth_sdam_read_done;
 static bool alioth_sdam_slot_m_ok;
 static u16 alioth_sdam_slot_m_seq;
 static unsigned int alioth_sdam_slot_m_tries;
-static bool alioth_sdam_slot_m_next;
 /* The 7 B live record from the storage-free liveness thread. */
 static bool alioth_sdam_slot_live_ok;
 static u16 alioth_sdam_slot_live_seq;
@@ -5856,6 +5865,49 @@ static u32 alioth_boot_ms(void)
 	return now - alioth_boot_ms_base;
 }
 
+/*
+ * Which side drops PS_HOLD.  Called from three places that all run where a
+ * 16 B record can tear: the panic path (IRQs off, other CPUs stopped), the
+ * arm64 restart entry, and msm-poweroff's handler right around the write to
+ * the PS_HOLD register.  One 8 B SPMI transaction is atomic on this PMIC and
+ * the record survives the power cut, so the next boot names the writer:
+ *
+ *	1 = panic() reached the kmsg dumper
+ *	2 = machine_restart() was entered
+ *	3 = deassert_pshold() is about to write the PS_HOLD register
+ *	4 = that write returned (the PMIC did not power down from it)
+ *
+ * [0]=0xA5 [1]=18 [2]=code [3]=cpu [4..6]=t_ms (24 bit LE) [7]=crc8 0..6.
+ */
+void alioth_reset_note(u8 code)
+{
+	u8 buf[ALIOTH_SDAM_RESET_LEN];
+	u32 t;
+
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM))
+		return;
+	if (!alioth_sdam_regmap) {
+		/* Only an early caller can get here unresolved; the panic path
+		 * always has the pointer (resolved by ~0.9 s). */
+		alioth_sdam_resolve();
+		if (!alioth_sdam_regmap)
+			return;
+	}
+
+	t = alioth_boot_ms() & 0xffffff;
+	buf[0] = ALIOTH_SDAM_V1_MAGIC;
+	buf[1] = 18;
+	buf[2] = code;
+	buf[3] = (u8)smp_processor_id();
+	buf[4] = (u8)t;
+	buf[5] = (u8)(t >> 8);
+	buf[6] = (u8)(t >> 16);
+	buf[7] = alioth_sdam_crc8(buf, 7);
+	regmap_bulk_write(alioth_sdam_regmap,
+			  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET,
+			  buf, sizeof(buf));
+}
+
 /* Called once per SDAM write (1 Hz).  xchg hands us the window delta and
  * resets the counter; outstanding is the cumulative issued-completed
  * difference, sampled without taking hba->outstanding_reqs' lock.  Each
@@ -5915,12 +5967,12 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
 			return;
 		}
 		alioth_sdam_slot_m_ok = true;
-		alioth_sdam_slot_m_next = true;
 		return;
 	}
-	alioth_sdam_write_at(alioth_sdam_slot_m_next ? ALIOTH_SDAM_SLOT_M2 :
-			     ALIOTH_SDAM_SLOT_M1, buf, sizeof(buf));
-	alioth_sdam_slot_m_next = !alioth_sdam_slot_m_next;
+	/* M1 only: M2 now carries the reset-path note (ver=18, see
+	 * alioth_reset_note()).  A torn M1 write loses this one sample;
+	 * saying who dropped PS_HOLD is worth more than the alternation. */
+	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_M1, buf, sizeof(buf));
 }
 
 /* Compact live record: ver=9, 7 B, written by the storage-free liveness
@@ -6560,6 +6612,18 @@ static void alioth_sdam_report(void)
 			buf[2], buf[3], get_unaligned_le32(buf + 4),
 			get_unaligned_le32(buf + 8));
 	}
+
+	/* Reset-path note (ver=18, 8 B): which side dropped PS_HOLD. */
+	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_RESET, buf,
+				ALIOTH_SDAM_RESET_LEN) >= 0 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 18 &&
+	    alioth_sdam_crc8(buf, 7) == buf[7])
+		pr_info("alioth: sreset code=%u cpu=%u t=%ums\n", buf[2], buf[3],
+			(u32)buf[4] | ((u32)buf[5] << 8) |
+				((u32)buf[6] << 16));
+	else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 18)
+		pr_info("alioth: sreset torn crc=%#x (calc=%#x) code=%u cpu=%u\n",
+			buf[7], alioth_sdam_crc8(buf, 7), buf[2], buf[3]);
 
 	/* M1/M2 (ver=8): the merged continuous record.  Take the newer of
 	 * the two, so a torn final write still leaves the previous sample

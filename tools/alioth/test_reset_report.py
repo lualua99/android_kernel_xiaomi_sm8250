@@ -691,6 +691,31 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("no apps-SMMU context fault", out)
         self.assertTrue(re.search(r"apps-SMMU fault latch\s+NONE", out))
 
+    def test_reset_note_kernel_dropped_pshold(self):
+        # ver=18 note: the restart handler ran and wrote the PS_HOLD
+        # register -> the kernel is the writer of the reset.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: sreset code=3 cpu=0 t=31604ms\n"
+                + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("0b4 reset path", out)
+        self.assertIn("before the write", out)
+        self.assertTrue(re.search(r"PS_HOLD writer\s+KERNEL", out))
+
+    def test_reset_note_missing_means_external(self):
+        # No note at all: Linux never entered the restart path, so the reset
+        # came from outside it (or the build predates ver=18).
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: sdam base=0xb100 nvmem=1 "
+                b"regmap=1\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("no reset-path note", out)
+        self.assertTrue(re.search(r"PS_HOLD writer\s+UNKNOWN", out))
+
     def test_sdam_merged_record_parsed(self):
         # New layout: the merged continuous record in the gauge-free SDAM
         # range, alternating between slot 1 (0x85) and slot 2 (0x95).

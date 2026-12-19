@@ -843,6 +843,17 @@ def main():
                           r"far=(\S+) fsr=(\S+) fsynr0=(\S+) gfsr=(\S+)", h)
             cpu, kind = int(m.group(1)), int(m.group(2))
             cb = int(m.group(3))
+            if cb == 0xffff:
+                # 0xffff is the kernel's "no context fault latched" sentinel,
+                # and it is also what a build with an unresolved apps-SMMU
+                # geometry reports.  Neither names a CB.
+                print("  -> SError on CPU%d: %s%s: cb=0xffff (no latch%s)" %
+                      (cpu, PANIC_KIND.get(kind, "kind %d" % kind),
+                       " (record torn, verify)" if "torn" in h else "",
+                       "; probe geometry unresolved" if "torn" in h else ""))
+                verdicts.append(("apps-SMMU fault latch", "NONE",
+                                 "cb=0xffff (no latch latched)"))
+                continue
             sid, far = int(m.group(4), 0), int(m.group(5), 0)
             fsr, fsynr0 = int(m.group(6), 0), int(m.group(7), 0)
             gfsr = int(m.group(8), 0)
@@ -900,6 +911,47 @@ def main():
             print("    t=%sms gfsr=%s cb=%s fsr=%s far=%s sid=%s" %
                   (m.group(1), m.group(2), m.group(4), m.group(5),
                    m.group(6), m.group(8)))
+
+    section("0b4 reset path -- who dropped PS_HOLD")
+    sreset = grep(lines, r"alioth: sreset(?: torn crc=\S+ \(calc=\S+\))? "
+                        r"code=(\d+) cpu=(\d+)(?: t=(\d+)ms)?", limit=8)
+    if sreset:
+        note_names = {1: "panic", 2: "machine_restart",
+                      3: "deassert_pshold, before the write",
+                      4: "deassert_pshold, write returned"}
+        codes = []
+        for h in sreset[-4:]:
+            m = re.search(r"code=(\d+) cpu=(\d+)(?: t=(\d+)ms)?", h)
+            code, cpu = int(m.group(1)), int(m.group(2))
+            t = m.group(3)
+            codes.append(code)
+            print("  -> note code=%d (%s) cpu=%d%s%s" %
+                  (code, note_names.get(code, "code %d" % code), cpu,
+                   " t=%sms" % t if t else "",
+                   "  [record torn, verify]" if "torn" in h else ""))
+        if 3 in codes or 4 in codes:
+            print("     -> the KERNEL dropped PS_HOLD: our restart handler ran")
+            if 4 in codes:
+                print("        (note 4 = the write returned, so the PMIC did "
+                      "not power down from it)")
+            verdicts.append(("PS_HOLD writer", "KERNEL",
+                             "notes %s" % ",".join(str(c) for c in codes)))
+        elif 1 in codes:
+            print("     -> a panic happened, but the restart handler was never "
+                  "reached")
+            verdicts.append(("PS_HOLD writer", "PANIC-NO-PSHOLD",
+                             "notes %s" % ",".join(str(c) for c in codes)))
+        elif 2 in codes:
+            print("     -> machine_restart() was entered, but no PS_HOLD drop "
+                  "was recorded")
+            verdicts.append(("PS_HOLD writer", "RESTART-NO-PSHOLD",
+                             "notes %s" % ",".join(str(c) for c in codes)))
+    else:
+        print("  no reset-path note: Linux never entered the restart path")
+        print("     -> PS_HOLD came from outside Linux (secure side / PMIC "
+              "trigger), or this build predates the note (ver=18)")
+        verdicts.append(("PS_HOLD writer", "UNKNOWN",
+                         "no note: external writer or a dump without ver=18"))
 
     section("0b2 imem panic log -- panic text saved across the reset")
     imem_hdr = grep(lines, r"alioth: imem panic log (.*)", limit=4)

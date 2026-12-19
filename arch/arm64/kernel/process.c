@@ -26,6 +26,7 @@
 #include <linux/reboot.h>
 #include <linux/interrupt.h>
 #include <linux/init.h>
+#include <linux/alioth_probe.h>
 #include <linux/cpu.h>
 #include <linux/elfcore.h>
 #include <linux/pm.h>
@@ -129,6 +130,11 @@ void machine_restart(char *cmd)
 {
 	/* Disable interrupts first */
 	local_irq_disable();
+	/* Note 2: the reboot path was entered.  Notes 3/4 later mean our
+	 * restart handler actually dropped PS_HOLD; without them the reset
+	 * came from outside Linux.  Noted before smp_send_stop(), which is
+	 * known to hang on this board. */
+	ALIOTH_RESET_NOTE(2);
 	smp_send_stop();
 
 	/*

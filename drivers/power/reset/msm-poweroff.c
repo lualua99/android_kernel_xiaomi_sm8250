@@ -35,7 +35,12 @@ static int deassert_pshold(struct notifier_block *nb, unsigned long action,
 	 * record here. */
 	pr_emerg("alioth: PS_HOLD deasserted by kernel, caller %pS\n",
 		 __builtin_return_address(0));
+	/* Note 3 = about to drop PS_HOLD, note 4 = the write returned (i.e.
+	 * the PMIC did not power down from this write).  With note 1 (panic)
+	 * and note 2 (machine_restart) these name the writer of the reset. */
+	ALIOTH_RESET_NOTE(3);
 	writel(0, msm_ps_hold);
+	ALIOTH_RESET_NOTE(4);
 	mdelay(10000);		/* 10 seconds, not 10 ms */
 
 	return NOTIFY_DONE;

@@ -295,6 +295,15 @@ static inline int alioth_tz_log_poll(char *out, size_t max)
 }
 #endif
 
+/*
+ * Record who drops PS_HOLD (drivers/soc/qcom/alioth_bootlog.c).  One 8 B SPMI
+ * transaction, so the panic path (IRQs off, other CPUs stopped) cannot tear
+ * it: 1 = panic, 2 = machine_restart(), 3 = deassert_pshold() before the
+ * write, 4 = after the write returned (the write did not power the PMIC
+ * down).  The next boot reads the note back and names the writer.
+ */
+extern void alioth_reset_note(u8 code);
+
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
 /* Paint the whole panel in a stage colour; the last colour reached is where
@@ -321,6 +330,7 @@ static inline int alioth_tz_log_poll(char *out, size_t max)
 #define ALIOTH_SMC_EXIT()		alioth_smc_exit()
 #define ALIOTH_USER_MILESTONE()		alioth_user_milestone()
 #define ALIOTH_MARK(t, a)		alioth_mark(t, a)
+#define ALIOTH_RESET_NOTE(c)		alioth_reset_note(c)
 #define ALIOTH_NOTE_TICK()		alioth_tick()
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
@@ -355,6 +365,7 @@ static inline int alioth_tz_log_poll(char *out, size_t max)
 #define ALIOTH_SMC_EXIT()		do { } while (0)
 #define ALIOTH_USER_MILESTONE()		do { } while (0)
 #define ALIOTH_MARK(t, a)		do { } while (0)
+#define ALIOTH_RESET_NOTE(c)		do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)
 #define ALIOTH_NOTE_TICK()		do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)
