@@ -55,6 +55,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/regmap.h>
 #include <asm/unaligned.h>
+#include <linux/alioth_serror.h>
 
 
 #include <linux/percpu.h>
@@ -3232,6 +3233,19 @@ static u8 alioth_panic_kind(const char *buf, size_t len)
 	return 0;
 }
 
+/* ESR/FAR captured directly in arm64_serror_panic() before the machine
+ * stops.  Text parsing of the panic log proved unreliable (the panic
+ * text never reaches the partition), so the arch hook is the source of
+ * truth.  Written once by the faulting CPU, read by the panic dumper. */
+static u64 alioth_serror_esr;
+static u64 alioth_serror_far;
+
+void alioth_serror_note(unsigned long esr, unsigned long far)
+{
+	WRITE_ONCE(alioth_serror_esr, esr);
+	WRITE_ONCE(alioth_serror_far, far);
+}
+
 /* SError details live only in the panic text, which has no durable channel.
  * Extract the two values arm64_serror_panic() prints and carry them in the
  * SDAM panic record: "SError Interrupt on CPU%d, code 0x%016lx -- %s" and
@@ -3351,8 +3365,15 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 		u8 kind = alioth_panic_kind(alioth_panicbuf, len);
 		u64 esr = 0, far = 0;
 
-		if (kind == 1)
-			alioth_panic_serror(&esr, &far, alioth_panicbuf, len);
+		if (kind == 1) {
+			/* Prefer the arch-captured values; fall back to text
+			 * parsing only if the hook did not fire. */
+			esr = READ_ONCE(alioth_serror_esr);
+			far = READ_ONCE(alioth_serror_far);
+			if (!esr)
+				alioth_panic_serror(&esr, &far,
+						    alioth_panicbuf, len);
+		}
 
 		alioth_sdam_put_panic((u8)reason, (u8)system_state,
 				      (u32)(unsigned long)__builtin_return_address(2),

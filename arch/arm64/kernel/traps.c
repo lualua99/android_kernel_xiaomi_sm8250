@@ -27,6 +27,7 @@
 #include <linux/mm_types.h>
 #include <linux/kasan.h>
 #include <linux/cfi.h>
+#include <linux/alioth_serror.h>
 
 #include <asm/atomic.h>
 #include <asm/bug.h>
@@ -921,6 +922,10 @@ void __noreturn arm64_serror_panic(struct pt_regs *regs, unsigned long esr)
 
 	pr_crit("SError Interrupt on CPU%d, code 0x%016lx -- %s\n",
 		smp_processor_id(), esr, esr_get_class_string(esr));
+	/* Capture the fault before panic() stops the machine: the panic
+	 * text has no durable channel, so bootlog carries ESR/FAR across
+	 * the reset in the SDAM panic record. */
+	alioth_serror_note(esr, read_sysreg(far_el1));
 
 	trace_android_rvh_arm64_serror_panic(regs, esr);
 	if (regs)
