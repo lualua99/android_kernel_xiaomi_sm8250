@@ -86,6 +86,15 @@ struct task_struct;
  * accesses do not reach the address the host gave it" and "the CM3 runs and
  * only the firmware is broken". */
 #define ALIOTH_OPT_CM3_STUB		(1U << 15)
+/*
+ * Bit 20: never write the PS_HOLD register from the restart handler (and
+ * skip the 10 s mdelay next to it).  The A/B for "is our own restart path
+ * the thing that resets the machine": the panic record says the handler ran
+ * at 31.6 s + 5 s, but the device only comes back ~9 s later, exactly the
+ * mdelay(10000).  With this bit set, a machine that still resets ~43 s in
+ * proves the reset is NOT ours; one that hangs proves it is.
+ */
+#define ALIOTH_OPT_NO_PSHOLD	(1U << 20)
 #define ALIOTH_OPT_ALL		0xffffU
 
 /*

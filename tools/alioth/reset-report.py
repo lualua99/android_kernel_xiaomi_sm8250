@@ -919,6 +919,7 @@ def main():
         note_names = {1: "panic", 2: "machine_restart",
                       3: "deassert_pshold, before the write",
                       4: "deassert_pshold, write returned",
+                      5: "PS_HOLD write skipped (NO_PSHOLD)",
                       9: "boot self-test (not a reset)"}
         codes = []
         for h in sreset[-4:]:
@@ -931,7 +932,13 @@ def main():
                   (code, note_names.get(code, "code %d" % code), cpu,
                    " t=%sms" % t if t else "",
                    "  [record torn, verify]" if "torn" in h else ""))
-        if 3 in codes or 4 in codes:
+        if 5 in codes:
+            print("     -> the handler ran but the PS_HOLD write was "/
+                  "skipped (NO_PSHOLD): this build's restart path cannot "
+                  "be the writer")
+            verdicts.append(("PS_HOLD writer", "SKIPPED",
+                             "notes %s" % ",".join(str(c) for c in codes)))
+        elif 3 in codes or 4 in codes:
             print("     -> the KERNEL dropped PS_HOLD: our restart handler ran")
             if 4 in codes:
                 print("        (note 4 = the write returned, so the PMIC did "

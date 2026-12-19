@@ -35,6 +35,15 @@ static int deassert_pshold(struct notifier_block *nb, unsigned long action,
 	 * record here. */
 	pr_emerg("alioth: PS_HOLD deasserted by kernel, caller %pS\n",
 		 __builtin_return_address(0));
+	/* A/B: with NO_PSHOLD the register is left alone (and the 10 s mdelay
+	 * skipped), so "the machine still resets by itself" becomes a direct
+	 * answer: the reset is then not this handler. */
+	if (ALIOTH_OPT(ALIOTH_OPT_NO_PSHOLD)) {
+		pr_emerg("alioth: PS_HOLD write SKIPPED (NO_PSHOLD set)\n");
+		ALIOTH_RESET_NOTE(5);
+		return NOTIFY_DONE;
+	}
+
 	/* Note 3 = about to drop PS_HOLD, note 4 = the write returned (i.e.
 	 * the PMIC did not power down from this write).  With note 1 (panic)
 	 * and note 2 (machine_restart) these name the writer of the reset. */
