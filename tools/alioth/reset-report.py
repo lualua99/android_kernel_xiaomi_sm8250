@@ -119,6 +119,11 @@ SHUTDOWN_STATE = {0: "BOOTING", 1: "SCHEDULING", 2: "FREEING_INITMEM",
                   3: "RUNNING", 4: "HALT", 5: "POWER_OFF", 6: "RESTART",
                   7: "SUSPEND"}
 
+# alioth_sdam_put_panic() kind byte: the message printed just before
+# nmi_panic() -> panic(), which the caller address alone cannot distinguish.
+PANIC_KIND = {0: "unknown", 1: "SError Interrupt",
+              2: "kernel stack overflow", 3: "Hard LOCKUP"}
+
 # ---------------------------------------------------------------------------
 # Layout constants.  Derived from the kernel's ALIOTH_* definitions; keep the
 # numbers here in sync with drivers/soc/qcom/alioth_bootlog.c.
@@ -677,21 +682,25 @@ def main():
                                  (merged_none.group(1), merged_none.group(2))))
                 continue
             spanic = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) state=(\d+) "
-                               r"caller=(\S+)", rest)
+                               r"caller=(\S+)(?: kind=(\d+))?", rest)
             if spanic:
                 seq, t_ms, reason, state = (int(spanic.group(1)),
                     int(spanic.group(2)), int(spanic.group(3)),
                     int(spanic.group(4)))
                 caller = int(spanic.group(5), 0)
+                kind = int(spanic.group(6)) if spanic.group(6) else None
+                kind_name = PANIC_KIND.get(kind, "kind %s" % kind) \
+                    if kind is not None else "unknown"
                 print("  -> sdam panic (slot F): seq=%d t=%dms "
-                      "reason=%d state=%d caller=%#x" %
-                      (seq, t_ms, reason, state, caller))
+                      "reason=%d state=%d caller=%#x kind=%s" %
+                      (seq, t_ms, reason, state, caller, kind_name))
                 print("     -> the KERNEL panicked (kmsg_dump PANIC) at t=%dms; "
-                      "caller of panic() = %#x" % (t_ms, caller))
+                      "caller of panic() = %#x; %s" %
+                      (t_ms, caller, kind_name))
                 verdicts.append(("kernel panic path", "YES",
-                                 "state=%s t=%dms caller=%#x" %
+                                 "state=%s t=%dms caller=%#x kind=%s" %
                                  (SHUTDOWN_STATE.get(state, "state %d" % state),
-                                  t_ms, caller)))
+                                  t_ms, caller, kind_name)))
                 continue
             sdown = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) state=(\d+)",
                               rest)

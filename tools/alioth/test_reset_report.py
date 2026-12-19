@@ -606,15 +606,16 @@ class TestFullDump(unittest.TestCase):
 
     def test_sdam_panic_record_parsed(self):
         # ver=14 slot F record written by the PANIC branch of kmsg_dump:
-        # reason/state plus the low 32 bits of panic()'s caller.
+        # reason/state, the low 32 bits of panic()'s caller, and the kind.
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00002.000000] alioth: spanic seq=2 t=33500ms "
-                b"reason=1 state=3 caller=0x81234567\n" + base_text())
+                b"reason=1 state=3 caller=0x81234567 kind=1\n" + base_text())
         put(blob, 0, sealed_slot(text, gen=0))
         rc, out = self.run_main(bytes(blob))
         self.assertEqual(rc, 0)
         self.assertIn("sdam panic (slot F)", out)
         self.assertIn("caller=0x81234567", out)
+        self.assertIn("SError Interrupt", out)
         self.assertTrue(re.search(r"kernel panic path\s+YES", out))
         self.assertNotIn("kernel panic/shutdown path", out)
 

@@ -158,7 +158,7 @@ void __init alioth_probe_paint_band(u32 color, unsigned int bytes);
  * there, so the post-heartbeat window survives PS_HOLD too. */
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
-static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller);
+static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind);
 
 /* The PMIC's live reset-path status, sampled by the storage-free liveness
  * thread and carried into the SDAM.  Implemented in alioth_pon_reason.c. */
@@ -3212,6 +3212,21 @@ static u32 alioth_panic_color(const char *buf, size_t len)
  * and only repaint the panel or splash memory.  Persisting to the partition
  * is deliberately left to the normal-path writers before the panic.
  */
+/* The two arm64 nmi_panic() paths (SError and stack overflow) both reach
+ * panic() through nmi_panic(), so the caller of panic() is always
+ * nmi_panic; the message printed just before it is what tells them apart.
+ * Return a small code for the SDAM record. */
+static u8 alioth_panic_kind(const char *buf, size_t len)
+{
+	if (alioth_log_contains(buf, len, "SError Interrupt on CPU"))
+		return 1;
+	if (alioth_log_contains(buf, len, "Insufficient stack space"))
+		return 2;
+	if (alioth_log_contains(buf, len, "Hard LOCKUP"))
+		return 3;
+	return 0;
+}
+
 static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
 {
@@ -3236,17 +3251,23 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	}
 	if (reason != KMSG_DUMP_PANIC)
 		return;
+	if (!alioth_panicbuf) {
+		alioth_sdam_put_panic((u8)reason, (u8)system_state,
+				      (u32)(unsigned long)__builtin_return_address(2),
+				      0);
+		return;
+	}
+	/* Collect first: the panic kind is read from the captured text and
+	 * stored in the SDAM record. */
+	memcpy(alioth_panicbuf, alioth_hdr, hlen);
+	len = hlen + alioth_collect_log_buf(alioth_panicbuf, ALIOTH_LOG_MAX,
+					    hlen);
 	/* panic() -> kmsg_dump() -> here.  __builtin_return_address(2)
 	 * is the caller of panic(), i.e. the code that decided to panic
 	 * (frame pointers are always on for arm64). */
 	alioth_sdam_put_panic((u8)reason, (u8)system_state,
-			      (u32)(unsigned long)__builtin_return_address(2));
-
-	if (!alioth_panicbuf)
-		return;
-	memcpy(alioth_panicbuf, alioth_hdr, hlen);
-	len = hlen + alioth_collect_log_buf(alioth_panicbuf, ALIOTH_LOG_MAX,
-					    hlen);
+			      (u32)(unsigned long)__builtin_return_address(2),
+			      alioth_panic_kind(alioth_panicbuf, len));
 
 	/* Stash the panic in the DDR black box: storage may never have come up.
 	 * This is only a same-boot/warm-reboot aid on designs where DDR survives;
@@ -5893,9 +5914,10 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
  * stopped.  It must not sleep, so it uses the regmap pointer cached by
  * alioth_sdam_resolve() and never nvmem_device_find().
  * [0]=0xA5 [1]=14 [2..3]=seq [4..7]=t_ms [8]=kmsg_dump reason
- * [9]=system_state [10..13]=caller of panic() (low 32 bits) [14]=0
+ * [9]=system_state [10..13]=caller of panic() (low 32 bits)
+ * [14]=panic kind (0 unknown, 1 SError, 2 stack overflow, 3 Hard LOCKUP)
  * [15]=crc8. */
-static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller)
+static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind)
 {
 	u8 buf[16];
 
@@ -5910,7 +5932,7 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller)
 	buf[8] = reason;
 	buf[9] = state;
 	put_unaligned_le32(caller, buf + 10);
-	buf[14] = 0;
+	buf[14] = kind;
 	buf[15] = alioth_sdam_crc8(buf, 15);
 
 	regmap_bulk_write(alioth_sdam_regmap,
@@ -6033,10 +6055,10 @@ static void alioth_sdam_report(void)
 				get_unaligned_le32(buf + 4), buf[8], buf[9]);
 		else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 14 &&
 			 alioth_sdam_crc8(buf, 15) == buf[15])
-			pr_info("alioth: spanic seq=%u t=%ums reason=%u state=%u caller=%#x\n",
+			pr_info("alioth: spanic seq=%u t=%ums reason=%u state=%u caller=%#x kind=%u\n",
 				get_unaligned_le16(buf + 2),
 				get_unaligned_le32(buf + 4), buf[8], buf[9],
-				get_unaligned_le32(buf + 10));
+				get_unaligned_le32(buf + 10), buf[14]);
 		else
 			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
 				buf[0], buf[1], buf[15]);
