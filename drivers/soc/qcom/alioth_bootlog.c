@@ -6003,6 +6003,184 @@ static void alioth_sdam_put_live(u32 tick_mask)
 	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_LIVE, buf, sizeof(buf));
 }
 
+/*
+ * apps-SMMU fault latches.
+ *
+ * apps_smmu is never taken over by Linux on this board: its probe dies at
+ * iommu_device_register() with -EBUSY because qsmmuv500 (the GPU SMMU) owns
+ * platform_bus_type's iommu_ops first.  The bootloader's stream table is
+ * still live at that point -- the handoff log names five firmware mappings
+ * (SID 0x4a0/0xc0/0x4e0/0xe0 -> CB0..CB3, SID 0x820 mask 0x402 -> CB4) --
+ * so whatever firmware left running keeps being translated by context banks
+ * Linux has never programmed, and nobody reads the fault latches when it
+ * goes wrong.
+ *
+ * Those latches are the only record of *which* stream and *which* IOVA were
+ * involved at the moment the SError arrives (the SError itself carries no
+ * address: ESR=0xbe000011, FAR is IMPLEMENTATION DEFINED and unstable).
+ * Sample them from the heartbeat, and once more from the panic path where
+ * they are copied into the SDAM record (ver=17) so they survive the reset.
+ *
+ * Read-only: a context fault is cleared by writing FSR, and this code never
+ * writes anything (that is also why it can run while firmware owns the SMMU).
+ */
+#define ALIOTH_SMMU_NODE	"/soc/apps-smmu@15000000"
+#define ALIOTH_SMMU_IDR1	0x04
+#define ALIOTH_SMMU_SGFSR	0x48
+#define ALIOTH_SMMU_SGFSYNR0	0x50
+#define ALIOTH_SMMU_SGFSYNR1	0x54
+#define ALIOTH_SMMU_CB_FSR	0x58
+#define ALIOTH_SMMU_CB_FAR	0x60
+#define ALIOTH_SMMU_CB_FSYNR0	0x68
+#define ALIOTH_SMMU_CBFRSYNRA	0x400
+/* MULTI|SS|UUT|EF|PF|TF|AFF|ASF|TLBMCF|TLBLKF, as in arm-smmu.h */
+#define ALIOTH_SMMU_FSR_FAULT	0xc00001feU
+#define ALIOTH_SMMU_MAX_CB	96
+
+struct alioth_smmu_latch {
+	u32 gfsr;
+	u32 gfsynr0;
+	u32 gfsynr1;
+	int cb;			/* -1: no context fault latched */
+	u32 fsr;
+	u32 far;
+	u32 fsynr0;
+	u32 sid;
+};
+
+static void __iomem *alioth_smmu_base;
+static phys_addr_t alioth_smmu_phys;
+static u32 alioth_smmu_map_size;
+static u32 alioth_smmu_numpage;
+static u32 alioth_smmu_pgshift;
+static u32 alioth_smmu_ncb;
+static bool alioth_smmu_ready;
+static bool alioth_smmu_broken;
+
+static void __iomem *alioth_smmu_cb(u32 cb)
+{
+	return alioth_smmu_base +
+	       ((alioth_smmu_numpage + cb) << alioth_smmu_pgshift);
+}
+
+/* Map the register block and read its geometry once.  Called from the
+ * heartbeat thread (sleepable context); the panic path only uses the cached
+ * result.  A bad IDR1 is retried, not latched: the first beat can come before
+ * the SMMU is out of reset. */
+static bool alioth_smmu_resolve(void)
+{
+	struct device_node *np;
+	struct resource res;
+	u32 idr1, numpage;
+
+	if (alioth_smmu_ready)
+		return true;
+	if (alioth_smmu_broken)
+		return false;
+
+	if (!alioth_smmu_base) {
+		np = of_find_node_by_path(ALIOTH_SMMU_NODE);
+		if (!np)
+			return false;
+		if (of_address_to_resource(np, 0, &res) ||
+		    resource_size(&res) < 0x1000) {
+			of_node_put(np);
+			return false;
+		}
+		of_node_put(np);
+		alioth_smmu_phys = res.start;
+		alioth_smmu_map_size = resource_size(&res);
+		alioth_smmu_base = ioremap(res.start, alioth_smmu_map_size);
+		if (!alioth_smmu_base) {
+			alioth_smmu_broken = true;
+			pr_info("alioth: smmu latch ioremap failed\n");
+			return false;
+		}
+	}
+
+	idr1 = readl(alioth_smmu_base + ALIOTH_SMMU_IDR1);
+	alioth_smmu_pgshift = (idr1 & BIT(31)) ? 16 : 12;
+	numpage = 1U << (((idr1 >> 28) & 0x7) + 1);
+	alioth_smmu_ncb = idr1 & 0xff;
+	if (!alioth_smmu_ncb || alioth_smmu_ncb > ALIOTH_SMMU_MAX_CB ||
+	    numpage > 32 ||
+	    ((numpage + alioth_smmu_ncb) << alioth_smmu_pgshift) >
+		    alioth_smmu_map_size) {
+		pr_info("alioth: smmu latch idr1=%#x ncb=%u numpage=%u pgshift=%u map=%#x\n",
+			idr1, alioth_smmu_ncb, numpage,
+			alioth_smmu_pgshift, alioth_smmu_map_size);
+		return false;
+	}
+	alioth_smmu_numpage = numpage;
+	alioth_smmu_ready = true;
+	pr_info("alioth: smmu latch base=%#x numpage=%u pgshift=%u cb=%u\n",
+		(u32)alioth_smmu_phys, alioth_smmu_numpage, alioth_smmu_pgshift,
+		alioth_smmu_ncb);
+	return true;
+}
+
+/* Read the global fault register and find the first context bank with a
+ * latched fault.  Returns false when the geometry is not known yet. */
+static bool alioth_smmu_sample(struct alioth_smmu_latch *out)
+{
+	u32 cb;
+
+	memset(out, 0, sizeof(*out));
+	out->cb = -1;
+	if (!alioth_smmu_ready)
+		return false;
+
+	out->gfsr = readl(alioth_smmu_base + ALIOTH_SMMU_SGFSR);
+	if (out->gfsr) {
+		/* sGFSYNR1 holds the StreamID of an unknown stream. */
+		out->gfsynr0 = readl(alioth_smmu_base + ALIOTH_SMMU_SGFSYNR0);
+		out->gfsynr1 = readl(alioth_smmu_base + ALIOTH_SMMU_SGFSYNR1);
+	}
+
+	for (cb = 0; cb < alioth_smmu_ncb; cb++) {
+		void __iomem *base = alioth_smmu_cb(cb);
+		u32 fsr = readl(base + ALIOTH_SMMU_CB_FSR);
+
+		if (!(fsr & ALIOTH_SMMU_FSR_FAULT))
+			continue;
+		out->cb = (int)cb;
+		out->fsr = fsr;
+		out->far = readl(base + ALIOTH_SMMU_CB_FAR);
+		out->fsynr0 = readl(base + ALIOTH_SMMU_CB_FSYNR0);
+		out->sid = readl(alioth_smmu_base +
+				 (1U << alioth_smmu_pgshift) +
+				 ALIOTH_SMMU_CBFRSYNRA + (cb << 2)) & 0xffff;
+		break;
+	}
+	return true;
+}
+
+/* Print the latch only when it changes, plus one line when the geometry is
+ * first known.  Called right before the heartbeat flushes the text tail, so
+ * a state change is in the tail even if no kmsg snapshot survives. */
+static void alioth_smmu_beat(void)
+{
+	static struct alioth_smmu_latch last;
+	static bool announced;
+	struct alioth_smmu_latch now;
+
+	if (!alioth_opt(ALIOTH_OPT_HB))
+		return;
+	if (!alioth_smmu_resolve())
+		return;
+	if (!alioth_smmu_sample(&now))
+		return;
+
+	if (announced && !memcmp(&now, &last, sizeof(now)))
+		return;
+	announced = true;
+	last = now;
+
+	pr_info("alioth: smmu latch t=%ums gfsr=%#x gfsynr1=%#x cb=%d fsr=%#x far=%#x fsynr0=%#x sid=%#x\n",
+		alioth_boot_ms(), now.gfsr, now.gfsynr1, now.cb, now.fsr,
+		now.far, now.fsynr0, now.sid);
+}
+
 /* Slot F: ver=10, 16 B.  Written from the kmsg_dump callback on the kernel
  * shutdown path, which kernel_restart() reaches before machine_restart()
  * disables IRQs and stops the other CPUs.  A record here means the kernel
@@ -6096,19 +6274,29 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 				  alioth_sdam_base + ALIOTH_SDAM_SLOT_SFAR,
 				  pcbuf, sizeof(pcbuf));
 
-		/* SError fault context, ver=16 in M1 (0x45).  Inlined here
+		/* SError fault context, ver=17 in M1 (0x45).  Inlined here
 		 * (not a separate static fn) so the compiler cannot drop it.
-		 * [0]=magic [1]=16 [2]=cpu [3]=kind [4..7]=PC [8..11]=ESR
-		 * [12..14]=0 [15]=crc8. */
+		 * [0]=magic [1]=17 [2]=cpu [3]=kind
+		 * [4..5]=apps-SMMU CB (0xffff = none latched)
+		 * [6..7]=faulting SID (CBFRSYNRA) [8..11]=CB_FAR low
+		 * [12]=CB_FSR low byte [13]=CB_FSYNR0 low byte
+		 * [14]=sGFSR low byte [15]=crc8.
+		 * PC stays in the 4 B slot at 0x7c and ESR in slot F ver=15,
+		 * so nothing that ver=16 carried is lost. */
+		struct alioth_smmu_latch latch;
+
+		alioth_smmu_sample(&latch);
 		buf[0] = ALIOTH_SDAM_V1_MAGIC;
-		buf[1] = 16;
+		buf[1] = 17;
 		buf[2] = cpu;
 		buf[3] = kind;
-		put_unaligned_le32(pc, buf + 4);
-		put_unaligned_le32(esr, buf + 8);
-		buf[12] = 0;
-		buf[13] = 0;
-		buf[14] = 0;
+		put_unaligned_le16(latch.cb < 0 ? 0xffff : (u16)latch.cb,
+				   buf + 4);
+		put_unaligned_le16((u16)latch.sid, buf + 6);
+		put_unaligned_le32(latch.far, buf + 8);
+		buf[12] = (u8)latch.fsr;
+		buf[13] = (u8)latch.fsynr0;
+		buf[14] = (u8)latch.gfsr;
 		buf[15] = alioth_sdam_crc8(buf, 15);
 		regmap_bulk_write(alioth_sdam_regmap,
 				  alioth_sdam_base + ALIOTH_SDAM_SLOT_M1,
@@ -6330,23 +6518,39 @@ static void alioth_sdam_report(void)
 	pr_info("alioth: sdam base=%#x nvmem=%d regmap=%d\n",
 		alioth_sdam_base, !!alioth_sdam, !!alioth_sdam_regmap);
 
-	/* SError fault context (ver=16) reused M1 on the previous boot's
-	 * panic path.  Read it before the merged loop; ver=16 fails the
-	 * merged ver=10 check, so it would otherwise show as raw bytes. */
+	/* SError fault context reused M1 on the previous boot's panic path.
+	 * Read it before the merged loop: neither version passes the merged
+	 * ver=10 check, so it would otherwise show as raw bytes.
+	 *
+	 * ver=17 carries the apps-SMMU fault latches (CB/SID/FAR/FSR); the
+	 * older ver=16 carried PC+ESR there instead (PC now lives in the 4 B
+	 * slot at 0x7c and ESR in slot F ver=15). */
 	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_M1, buf, sizeof(buf)) >= 0 &&
-	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 16 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 17 &&
 	    alioth_sdam_crc8(buf, 15) == buf[15]) {
-		pr_info("alioth: serror ctx cpu=%u kind=%u pc=%#x esr=%#x\n",
-			buf[2], buf[3], get_unaligned_le32(buf + 4),
-			get_unaligned_le32(buf + 8));
-	} else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 16) {
+		u16 cb = get_unaligned_le16(buf + 4);
+
+		if (cb == 0xffff)
+			pr_info("alioth: serror ctx cpu=%u kind=%u smmu=none gfsr=%#x\n",
+				buf[2], buf[3], buf[14]);
+		else
+			pr_info("alioth: serror ctx cpu=%u kind=%u smmu cb=%u sid=%#x far=%#x fsr=%#x fsynr0=%#x gfsr=%#x\n",
+				buf[2], buf[3], cb,
+				get_unaligned_le16(buf + 6),
+				get_unaligned_le32(buf + 8),
+				buf[12], buf[13], buf[14]);
+	} else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 17) {
 		/* A 16 B SPMI write can tear in the panic path.  Print the
-		 * fields even with a bad CRC: the PC/ESR are still useful
-		 * for locating the fault, and a torn record is better than
-		 * no evidence at all. */
-		pr_info("alioth: serror ctx torn crc=%#x (calc=%#x) "
-			"cpu=%u kind=%u pc=%#x esr=%#x\n",
-			buf[15], alioth_sdam_crc8(buf, 15),
+		 * fields even with a bad CRC: the CB/SID/FAR are still useful
+		 * for locating the fault, and a torn record beats none. */
+		pr_info("alioth: serror ctx torn crc=%#x (calc=%#x) cpu=%u kind=%u smmu cb=%u sid=%#x far=%#x fsr=%#x fsynr0=%#x gfsr=%#x\n",
+			buf[15], alioth_sdam_crc8(buf, 15), buf[2], buf[3],
+			get_unaligned_le16(buf + 4),
+			get_unaligned_le16(buf + 6),
+			get_unaligned_le32(buf + 8),
+			buf[12], buf[13], buf[14]);
+	} else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 16) {
+		pr_info("alioth: serror ctx cpu=%u kind=%u pc=%#x esr=%#x\n",
 			buf[2], buf[3], get_unaligned_le32(buf + 4),
 			get_unaligned_le32(buf + 8));
 	}
@@ -6846,6 +7050,9 @@ static int alioth_hb_thread(void *unused)
 		}
 		alioth_ladder(ALIOTH_LADDER_HB_SDAM, n);
 		alioth_evt_beat();
+		/* Read-only peek at the firmware-owned apps-SMMU latches; the
+		 * print happens before the tail flush so a change is captured. */
+		alioth_smmu_beat();
 		alioth_tail_flush("hb");
 		alioth_ladder(ALIOTH_LADDER_HB_TAIL, n);
 		alioth_tz_log_capture();

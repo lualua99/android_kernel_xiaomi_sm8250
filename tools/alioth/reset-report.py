@@ -825,24 +825,81 @@ def main():
                 verdicts.append(("last heartbeat", "MEASURED",
                                  "%d beats ~ %d ms, mask=0x%s" % (b, b * 250, mask)))
 
-    section("0b3 SError fault context -- PC of the async external abort")
+    section("0b3 SError fault context -- apps-SMMU latch / PC")
+    latch = grep(lines, r"alioth: smmu latch t=(\d+)ms gfsr=(\S+) "
+                        r"gfsynr1=(\S+) cb=(-?\d+) fsr=(\S+) far=(\S+) "
+                        r"fsynr0=(\S+) sid=(\S+)", limit=400)
     sctx = grep(lines, r"alioth: serror ctx(?: torn crc=\S+ \(calc=\S+\))? "
-                       r"cpu=(\d+) kind=(\d+) pc=(\S+) esr=(\S+)", limit=4)
-    if not sctx:
-        print("  no SError context record (ver=16)")
-    else:
+                       r"cpu=(\d+) kind=(\d+) smmu cb=(\d+) sid=(\S+) "
+                       r"far=(\S+) fsr=(\S+) fsynr0=(\S+) gfsr=(\S+)", limit=4)
+    sctx_none = grep(lines, r"alioth: serror ctx cpu=(\d+) kind=(\d+) "
+                            r"smmu=none gfsr=(\S+)", limit=4)
+    sctx_pc = grep(lines, r"alioth: serror ctx(?: torn crc=\S+ \(calc=\S+\))? "
+                          r"cpu=(\d+) kind=(\d+) pc=(\S+) esr=(\S+)", limit=4)
+    faulted = None
+    if sctx:
         for h in sctx[-2:]:
-            m = re.search(r"cpu=(\d+) kind=(\d+) pc=(\S+) esr=(\S+)", h)
+            m = re.search(r"cpu=(\d+) kind=(\d+) smmu cb=(\d+) sid=(\S+) "
+                          r"far=(\S+) fsr=(\S+) fsynr0=(\S+) gfsr=(\S+)", h)
             cpu, kind = int(m.group(1)), int(m.group(2))
-            pc, esr = int(m.group(3), 0), int(m.group(4), 0)
+            cb = int(m.group(3))
+            sid, far = int(m.group(4), 0), int(m.group(5), 0)
+            fsr, fsynr0 = int(m.group(6), 0), int(m.group(7), 0)
+            gfsr = int(m.group(8), 0)
             torn = "torn" in h
             kind_name = PANIC_KIND.get(kind, "kind %d" % kind)
-            print("  -> SError on CPU%d: %s at PC=%#x ESR=%#x%s" %
-                  (cpu, kind_name, pc, esr, " (record torn, verify)" if torn else ""))
+            print("  -> SError on CPU%d: %s%s" %
+                  (cpu, kind_name,
+                   " (record torn, verify)" if torn else ""))
+            print("     -> apps-SMMU context fault latched in CB%d: "
+                  "SID=0x%x IOVA(CB_FAR)=0x%x FSR=0x%x FSYNR0=0x%x "
+                  "sGFSR=0x%x" % (cb, sid, far, fsr, fsynr0, gfsr))
+            hint = ""
+            if cb == 4 or sid == 0x820:
+                hint = (" (CB4/SID 0x820 is the display's firmware mapping, "
+                        "kona-sde.dtsi)")
+            print("     -> the firmware-owned stream table translated that "
+                  "access; CB%d SID=0x%x names the external master%s" %
+                  (cb, sid, hint))
+            verdicts.append(("apps-SMMU fault latch", "FAULT",
+                             "CB%d SID=0x%x IOVA=0x%x FSR=0x%x" %
+                             (cb, sid, far, fsr)))
+            faulted = (cb, sid)
+    elif sctx_none:
+        for h in sctx_none[-2:]:
+            m = re.search(r"cpu=(\d+) kind=(\d+) smmu=none gfsr=(\S+)", h)
+            print("  -> SError on CPU%d (%s): no apps-SMMU context fault "
+                  "latched, sGFSR=0x%x" %
+                  (int(m.group(1)), PANIC_KIND.get(int(m.group(2)),
+                                                   "kind %s" % m.group(2)),
+                   int(m.group(3), 0)))
+            print("     -> the abort did not come through the firmware's "
+                  "stream table (or was never translated)")
+            verdicts.append(("apps-SMMU fault latch", "NONE",
+                             "sGFSR=0x%x" % int(m.group(3), 0)))
+    elif sctx_pc:
+        for h in sctx_pc[-2:]:
+            m = re.search(r"cpu=(\d+) kind=(\d+) pc=(\S+) esr=(\S+)", h)
+            print("  -> SError on CPU%s: %s at PC=%#x ESR=%#x (ver=16 "
+                  "record, no SMMU latch)" %
+                  (m.group(1),
+                   PANIC_KIND.get(int(m.group(2)), "kind %s" % m.group(2)),
+                   int(m.group(3), 0), int(m.group(4), 0)))
             print("     -> resolve PC in System.map to name the faulting "
                   "function")
             verdicts.append(("SError fault PC", "MEASURED",
-                             "CPU%d pc=%#x esr=%#x" % (cpu, pc, esr)))
+                             "CPU%s pc=%s esr=%s" %
+                             (m.group(1), m.group(3), m.group(4))))
+    else:
+        print("  no SError context record (ver=17/16)")
+    if latch and faulted is None:
+        print("  last heartbeat latch sample(s) (no panic record):")
+        for h in latch[-2:]:
+            m = re.search(r"t=(\d+)ms gfsr=(\S+) gfsynr1=(\S+) cb=(-?\d+) "
+                          r"fsr=(\S+) far=(\S+) fsynr0=(\S+) sid=(\S+)", h)
+            print("    t=%sms gfsr=%s cb=%s fsr=%s far=%s sid=%s" %
+                  (m.group(1), m.group(2), m.group(4), m.group(5),
+                   m.group(6), m.group(8)))
 
     section("0b2 imem panic log -- panic text saved across the reset")
     imem_hdr = grep(lines, r"alioth: imem panic log (.*)", limit=4)

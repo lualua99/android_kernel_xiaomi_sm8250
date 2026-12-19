@@ -664,6 +664,33 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("pc=0xffffffc008123456", out)
         self.assertTrue(re.search(r"SError fault PC\s+MEASURED", out))
 
+    def test_serror_ctx_apps_smmu_fault_parsed(self):
+        # ver=17 record in M1: a context fault latched in the firmware-owned
+        # apps-SMMU stream table names the external master and its IOVA.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: serror ctx cpu=0 kind=1 "
+                b"smmu cb=4 sid=0x820 far=0x1000 fsr=0x13 fsynr0=0x10 "
+                b"gfsr=0x0\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("apps-SMMU context fault latched in CB4", out)
+        self.assertIn("SID=0x820", out)
+        self.assertIn("display's firmware mapping", out)
+        self.assertTrue(re.search(r"apps-SMMU fault latch\s+FAULT", out))
+
+    def test_serror_ctx_apps_smmu_none_parsed(self):
+        # ver=17 record with no latched context fault: the abort did not come
+        # through the firmware stream table.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: serror ctx cpu=3 kind=1 "
+                b"smmu=none gfsr=0x0\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("no apps-SMMU context fault", out)
+        self.assertTrue(re.search(r"apps-SMMU fault latch\s+NONE", out))
+
     def test_sdam_merged_record_parsed(self):
         # New layout: the merged continuous record in the gauge-free SDAM
         # range, alternating between slot 1 (0x85) and slot 2 (0x95).
