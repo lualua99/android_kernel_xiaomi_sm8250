@@ -32,6 +32,7 @@
 #include <linux/tick.h>
 #include <linux/err.h>
 #include <linux/debugobjects.h>
+#include <linux/alioth_evt.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/sysctl.h>
 #include <linux/sched/rt.h>
@@ -1686,6 +1687,7 @@ static void __run_hrtimer(struct hrtimer_cpu_base *cpu_base,
 	trace_hrtimer_expire_entry(timer, now);
 	expires_in_hardirq = lockdep_hrtimer_enter(timer);
 
+	alioth_evt_note(fn, ALIOTH_EVT_HRTIMER);
 	restart = fn(timer);
 
 	lockdep_hrtimer_exit(expires_in_hardirq);

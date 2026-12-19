@@ -35,6 +35,7 @@
 #include <linux/syscalls.h>
 #include <linux/delay.h>
 #include <linux/alioth_probe.h>
+#include <linux/alioth_evt.h>
 #include <linux/tick.h>
 #include <linux/kallsyms.h>
 #include <linux/irq_work.h>
@@ -1025,6 +1026,15 @@ __mod_timer(struct timer_list *timer, unsigned long expires, unsigned int option
 	unsigned int idx = UINT_MAX;
 	int ret = 0;
 
+	/* Name whoever asks for a long delay (see linux/alioth_evt.h). */
+	if (timer->function) {
+		long far = (long)(expires - jiffies);
+
+		if (far > 0 && jiffies_to_msecs(far) >= 5000)
+			alioth_timer_arm(timer->function,
+					 jiffies_to_msecs(far));
+	}
+
 	debug_assert_init(timer);
 
 	/*
@@ -1531,6 +1541,8 @@ static void call_timer_fn(struct timer_list *timer,
 			  unsigned long baseclk)
 {
 	int count = preempt_count();
+
+	alioth_evt_note(fn, ALIOTH_EVT_TIMER);
 
 #ifdef CONFIG_LOCKDEP
 	/*

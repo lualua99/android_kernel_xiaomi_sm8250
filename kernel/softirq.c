@@ -24,6 +24,7 @@
 #include <linux/ftrace.h>
 #include <linux/smp.h>
 #include <linux/smpboot.h>
+#include <linux/alioth_evt.h>
 #include <linux/tick.h>
 #include <linux/irq.h>
 #include <linux/wait_bit.h>
@@ -875,10 +876,14 @@ static void tasklet_action_common(struct softirq_action *a,
 				if (tasklet_clear_sched(t)) {
 					if (t->use_callback) {
 						trace_tasklet_entry(t, t->callback);
+						alioth_evt_note(t->callback,
+								ALIOTH_EVT_TASKLET);
 						t->callback(t);
 						trace_tasklet_exit(t, t->callback);
 					} else {
 						trace_tasklet_entry(t, t->func);
+						alioth_evt_note(t->func,
+								ALIOTH_EVT_TASKLET);
 						t->func(t->data);
 						trace_tasklet_exit(t, t->func);
 					}

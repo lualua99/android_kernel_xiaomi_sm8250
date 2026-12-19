@@ -49,6 +49,7 @@
 #include <linux/moduleparam.h>
 #include <linux/uaccess.h>
 #include <linux/sched/isolation.h>
+#include <linux/alioth_evt.h>
 #include <linux/nmi.h>
 #include <linux/kvm_para.h>
 
@@ -2298,6 +2299,7 @@ __acquires(&pool->lock)
 	 * workqueues), so hiding them isn't a problem.
 	 */
 	lockdep_invariant_state(true);
+	alioth_evt_note(work->func, ALIOTH_EVT_WORK);
 	trace_workqueue_execute_start(work);
 	worker->current_func(work);
 	/*

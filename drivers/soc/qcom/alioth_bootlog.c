@@ -20,6 +20,7 @@
  */
 
 #include <linux/alioth_probe.h>	/* option bits, kgsl trace prototypes */
+#include <linux/alioth_evt.h>	/* fixed-time event tracer hooks */
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
 #include <linux/cache.h>
@@ -6574,6 +6575,171 @@ static void alioth_tail_flush(const char *why)
 }
 
 /*
+ * Fixed-time event tracer (see include/linux/alioth_evt.h).
+ *
+ * A fixed failure time needs a fixed arming point, so two things are recorded:
+ *
+ *	- every timer armed at least ALIOTH_EVT_FAR_MS into the future, printed
+ *	  at arming time together with the delay it asked for.  A "30 s later"
+ *	  event therefore shows up as `alioth: timer-arm ... +30000ms <fn>`
+ *	  before it ever fires, which names the driver that asked for it.
+ *	- every timer / hrtimer / workqueue / threaded-IRQ callback that runs
+ *	  inside [ALIOTH_EVT_LO_MS, ALIOTH_EVT_HI_MS), the window that brackets
+ *	  the SError.  Each distinct callback is printed once with its first
+ *	  timestamp (a 10 Hz timer must not flood the ring), and the *last*
+ *	  ALIOTH_EVT_RING callbacks are reprinted on every heartbeat from
+ *	  ALIOTH_EVT_LAST_MS on, so the text tail holds the immediate sequence
+ *	  even when the culprit is a callback that repeats.
+ *
+ * Both hooks run from any context (hardirq for hrtimers, softirq for timers,
+ * worker for workqueues), so the hot path is one READ_ONCE of a flag that the
+ * heartbeat thread turns on, and the table is guarded by a raw spinlock.
+ */
+#define ALIOTH_EVT_MAX		192
+#define ALIOTH_EVT_RING		16
+#define ALIOTH_EVT_FAR_MS	5000
+#define ALIOTH_EVT_LO_MS	29000
+#define ALIOTH_EVT_HI_MS	34000
+#define ALIOTH_EVT_LAST_MS	30500
+
+struct alioth_evt {
+	void *fn;
+	u32 first_ms;
+	u32 count;
+	u16 kind;
+};
+
+struct alioth_evt_ring {
+	void *fn;
+	u32 t_ms;
+	u16 kind;
+};
+
+static struct alioth_evt alioth_evt_tab[ALIOTH_EVT_MAX];
+static atomic_t alioth_evt_n = ATOMIC_INIT(0);
+static struct alioth_evt_ring alioth_evt_ring[ALIOTH_EVT_RING];
+static atomic_t alioth_evt_ring_n = ATOMIC_INIT(0);
+static DEFINE_RAW_SPINLOCK(alioth_evt_lock);
+static bool alioth_evt_ready;	/* bootlog init has run */
+static bool alioth_evt_on;	/* inside the window */
+
+static const char *alioth_evt_name(unsigned int kind)
+{
+	switch (kind) {
+	case ALIOTH_EVT_TIMER:
+		return "timer";
+	case ALIOTH_EVT_HRTIMER:
+		return "hrtimer";
+	case ALIOTH_EVT_WORK:
+		return "work";
+	case ALIOTH_EVT_IRQ:
+		return "irq";
+	case ALIOTH_EVT_TIMER_ARM:
+		return "timer-arm";
+	case ALIOTH_EVT_TASKLET:
+		return "tasklet";
+	default:
+		return "?";
+	}
+}
+
+/* First time this (fn, kind) is seen?  Counts the repeats either way. */
+static bool alioth_evt_new(void *fn, unsigned int kind, u32 t)
+{
+	unsigned long flags;
+	bool fresh = false;
+	int i, n;
+
+	raw_spin_lock_irqsave(&alioth_evt_lock, flags);
+	n = atomic_read(&alioth_evt_n);
+	for (i = 0; i < n; i++) {
+		if (alioth_evt_tab[i].fn == fn &&
+		    alioth_evt_tab[i].kind == kind) {
+			alioth_evt_tab[i].count++;
+			break;
+		}
+	}
+	if (i == n && n < ALIOTH_EVT_MAX) {
+		alioth_evt_tab[n].fn = fn;
+		alioth_evt_tab[n].first_ms = t;
+		alioth_evt_tab[n].count = 1;
+		alioth_evt_tab[n].kind = kind;
+		atomic_set(&alioth_evt_n, n + 1);
+		fresh = true;
+	}
+	raw_spin_unlock_irqrestore(&alioth_evt_lock, flags);
+	return fresh;
+}
+
+void alioth_evt_note(void *fn, unsigned int kind)
+{
+	u32 t;
+	int slot;
+
+	if (!READ_ONCE(alioth_evt_on) || !fn)
+		return;
+
+	t = alioth_boot_ms();
+	slot = (int)(atomic_inc_return(&alioth_evt_ring_n) - 1);
+	slot &= ALIOTH_EVT_RING - 1;
+	alioth_evt_ring[slot].fn = fn;
+	alioth_evt_ring[slot].t_ms = t;
+	alioth_evt_ring[slot].kind = (u16)kind;
+
+	if (alioth_evt_new(fn, kind, t))
+		pr_info("alioth: evt %s t=%ums cpu=%u %ps\n",
+			alioth_evt_name(kind), t, raw_smp_processor_id(), fn);
+}
+
+void alioth_timer_arm(void *fn, unsigned long delta_ms)
+{
+	u32 t;
+
+	if (!READ_ONCE(alioth_evt_ready) || !fn)
+		return;
+
+	t = alioth_boot_ms();
+	if (alioth_evt_new(fn, ALIOTH_EVT_TIMER_ARM, t))
+		pr_info("alioth: timer-arm t=%ums +%lums %ps\n",
+			t, delta_ms, fn);
+}
+
+/* Called once per heartbeat: open the window, then reprint the last events. */
+static void alioth_evt_beat(void)
+{
+	struct alioth_evt_ring *e;
+	u32 t;
+	int i, idx, cnt;
+
+	if (!READ_ONCE(alioth_evt_ready))
+		return;
+	t = alioth_boot_ms();
+	if (!READ_ONCE(alioth_evt_on)) {
+		if (t < ALIOTH_EVT_LO_MS)
+			return;
+		WRITE_ONCE(alioth_evt_on, true);
+		pr_info("alioth: evt window open t=%ums (%ums..%ums)\n",
+			t, ALIOTH_EVT_LO_MS, ALIOTH_EVT_HI_MS);
+	}
+	if (t >= ALIOTH_EVT_HI_MS) {
+		WRITE_ONCE(alioth_evt_on, false);
+		return;
+	}
+	if (t < ALIOTH_EVT_LAST_MS)
+		return;
+
+	cnt = atomic_read(&alioth_evt_ring_n);
+	for (i = 0; i < ALIOTH_EVT_RING; i++) {
+		idx = (cnt - ALIOTH_EVT_RING + i) & (ALIOTH_EVT_RING - 1);
+		e = &alioth_evt_ring[idx];
+		if (!e->fn || !e->t_ms || e->t_ms < ALIOTH_EVT_LO_MS)
+			continue;
+		pr_info("alioth: evt-last t=%ums %s %ps\n",
+			e->t_ms, alioth_evt_name(e->kind), e->fn);
+	}
+}
+
+/*
  * Heartbeat with a printk round trip (ALIOTH_OPT_HB).
  *
  * Everything in a dump is either the kmsg ring (which stops when printk
@@ -6662,6 +6828,7 @@ static int alioth_hb_thread(void *unused)
 			}
 		}
 		alioth_ladder(ALIOTH_LADDER_HB_SDAM, n);
+		alioth_evt_beat();
 		alioth_tail_flush("hb");
 		alioth_ladder(ALIOTH_LADDER_HB_TAIL, n);
 		alioth_tz_log_capture();
@@ -6735,6 +6902,7 @@ static int __init alioth_bootlog_init(void)
 	alioth_counter_base = read_sysreg(cntvct_el0);
 	/* Baseline for the SDAM timestamps (see alioth_boot_ms()). */
 	alioth_boot_ms_base = jiffies_to_msecs(jiffies);
+	WRITE_ONCE(alioth_evt_ready, true);
 
 	register_console(&alioth_tail_console);
 	kmsg_dump_register(&alioth_dumper);

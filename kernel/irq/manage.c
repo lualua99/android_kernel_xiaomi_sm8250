@@ -21,6 +21,7 @@
 #include <linux/sched/isolation.h>
 #include <uapi/linux/sched/types.h>
 #include <linux/task_work.h>
+#include <linux/alioth_evt.h>
 #include <linux/wait_bit.h>
 
 #include "internals.h"
@@ -1208,6 +1209,7 @@ static irqreturn_t irq_thread_fn(struct irq_desc *desc,
 {
 	irqreturn_t ret;
 
+	alioth_evt_note(action->thread_fn, ALIOTH_EVT_IRQ);
 	ret = action->thread_fn(action->irq, action->dev_id);
 	if (ret == IRQ_HANDLED)
 		atomic_inc(&desc->threads_handled);
