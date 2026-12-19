@@ -6056,6 +6056,7 @@ static u32 alioth_smmu_pgshift;
 static u32 alioth_smmu_ncb;
 static bool alioth_smmu_ready;
 static bool alioth_smmu_broken;
+static bool alioth_smmu_bad_printed;
 
 static void __iomem *alioth_smmu_cb(u32 cb)
 {
@@ -6106,9 +6107,14 @@ static bool alioth_smmu_resolve(void)
 	    numpage > 32 ||
 	    ((numpage + alioth_smmu_ncb) << alioth_smmu_pgshift) >
 		    alioth_smmu_map_size) {
-		pr_info("alioth: smmu latch idr1=%#x ncb=%u numpage=%u pgshift=%u map=%#x\n",
-			idr1, alioth_smmu_ncb, numpage,
-			alioth_smmu_pgshift, alioth_smmu_map_size);
+		/* Retry on the next beat, but say it only once: the SMMU can
+		 * still be held in reset when the first beat comes. */
+		if (!alioth_smmu_bad_printed) {
+			alioth_smmu_bad_printed = true;
+			pr_info("alioth: smmu latch idr1=%#x ncb=%u numpage=%u pgshift=%u map=%#x\n",
+				idr1, alioth_smmu_ncb, numpage,
+				alioth_smmu_pgshift, alioth_smmu_map_size);
+		}
 		return false;
 	}
 	alioth_smmu_numpage = numpage;
