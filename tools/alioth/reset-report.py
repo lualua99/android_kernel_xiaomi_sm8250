@@ -592,12 +592,12 @@ def main():
     # v1 (current) records: "sdam v1 seq=... t=...ms ... (slot A/B)".
     # The old "pmic sdam last beat=..." format is still accepted so dumps
     # from earlier builds remain readable.
-    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown) (.*)")
+    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown|spanic) (.*)")
     if not hits:
         print("  missing: this dump predates 720c0d22f (SDAM black box)")
     else:
         for h in hits[-8:]:
-            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown) (.*)", h)
+            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown|spanic) (.*)", h)
             rest = m.group(1)
             print("  " + rest)
             hang = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
@@ -676,6 +676,23 @@ def main():
                                  "slots %s/%s" %
                                  (merged_none.group(1), merged_none.group(2))))
                 continue
+            spanic = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) state=(\d+) "
+                               r"caller=(\S+)", rest)
+            if spanic:
+                seq, t_ms, reason, state = (int(spanic.group(1)),
+                    int(spanic.group(2)), int(spanic.group(3)),
+                    int(spanic.group(4)))
+                caller = int(spanic.group(5), 0)
+                print("  -> sdam panic (slot F): seq=%d t=%dms "
+                      "reason=%d state=%d caller=%#x" %
+                      (seq, t_ms, reason, state, caller))
+                print("     -> the KERNEL panicked (kmsg_dump PANIC) at t=%dms; "
+                      "caller of panic() = %#x" % (t_ms, caller))
+                verdicts.append(("kernel panic path", "YES",
+                                 "state=%s t=%dms caller=%#x" %
+                                 (SHUTDOWN_STATE.get(state, "state %d" % state),
+                                  t_ms, caller)))
+                continue
             sdown = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) state=(\d+)",
                               rest)
             if sdown:
@@ -698,9 +715,9 @@ def main():
                       "(magic=%s ver=%s crc=%s)" %
                       (sdown_none.group(1), sdown_none.group(2),
                        sdown_none.group(3)))
-                print("     -> the kernel did NOT take the restart / "
-                      "poweroff path")
-                verdicts.append(("kernel shutdown path", "NO",
+                print("     -> no panic and no kernel-initiated shutdown "
+                      "record in slot F (max_reason = KMSG_DUMP_SHUTDOWN)")
+                verdicts.append(("kernel panic/shutdown path", "NO",
                                  "slot F empty or invalid"))
                 continue
             slive = re.search(r"seq=(\d+) t=(\d+)ms tick=([0-9a-fx]+) "

@@ -158,6 +158,7 @@ void __init alioth_probe_paint_band(u32 color, unsigned int bytes);
  * there, so the post-heartbeat window survives PS_HOLD too. */
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
+static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller);
 
 /* The PMIC's live reset-path status, sampled by the storage-free liveness
  * thread and carried into the SDAM.  Implemented in alioth_pon_reason.c. */
@@ -3217,14 +3218,29 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	size_t hlen = sizeof(alioth_hdr) - 1;
 	size_t len;
 
-	/* kernel_restart()/kernel_power_off()/kernel_halt() call
+	/* max_reason is KMSG_DUMP_SHUTDOWN, so printk.c lets every reason
+	 * from PANIC to SHUTDOWN reach us.  Keep the old PANIC-only behaviour
+	 * for the log capture and the splash repaint below: OOPS and EMERG
+	 * return without doing anything.
+	 *
+	 * kernel_restart()/kernel_power_off()/kernel_halt() call
 	 * kmsg_dump(KMSG_DUMP_SHUTDOWN) before machine_restart() disables
 	 * IRQs and stops the other CPUs, so the SDAM write can still sleep
-	 * here.  This is the only point on the restart path where the kernel
-	 * can leave a cross-reset record that it initiated the shutdown.
-	 * PANIC/OOPS run in atomic context and must not touch SDAM. */
-	if (reason == KMSG_DUMP_SHUTDOWN)
+	 * here.  panic() calls kmsg_dump(KMSG_DUMP_PANIC) after
+	 * panic_other_cpus_shutdown(), i.e. with IRQs off and the other CPUs
+	 * stopped: that path must not sleep and therefore writes SDAM through
+	 * the regmap pointer resolved earlier (never nvmem_device_find()). */
+	if (reason == KMSG_DUMP_SHUTDOWN) {
 		alioth_sdam_put_shutdown((u8)reason, (u8)system_state);
+		return;
+	}
+	if (reason != KMSG_DUMP_PANIC)
+		return;
+	/* panic() -> kmsg_dump() -> here.  __builtin_return_address(2)
+	 * is the caller of panic(), i.e. the code that decided to panic
+	 * (frame pointers are always on for arm64). */
+	alioth_sdam_put_panic((u8)reason, (u8)system_state,
+			      (u32)(unsigned long)__builtin_return_address(2));
 
 	if (!alioth_panicbuf)
 		return;
@@ -3619,7 +3635,10 @@ late_initcall(alioth_dump_now);
 
 static struct kmsg_dumper alioth_dumper = {
 	.dump = alioth_bootlog_kmsg_dump,
-	.max_reason = KMSG_DUMP_PANIC,
+	/* printk.c skips reasons above max_reason; KMSG_DUMP_PANIC used to
+	 * hide KMSG_DUMP_SHUTDOWN (kernel_restart/halt/power_off) and
+	 * KMSG_DUMP_EMERG (emergency_restart), so slot F was never written. */
+	.max_reason = KMSG_DUMP_SHUTDOWN,
 };
 
 /* Repaint the bootloader's splash buffer; the display pipeline keeps scanning
@@ -5544,28 +5563,36 @@ static bool alioth_sdam_resolve(void)
 	struct platform_device *pdev;
 	struct resource res;
 
-	if (alioth_sdam || alioth_sdam_regmap)
+	if (alioth_sdam && alioth_sdam_regmap)
 		return true;
 
 	for_each_compatible_node(np, NULL, "qcom,spmi-sdam") {
-		alioth_sdam = nvmem_device_find(np, device_match_of_node);
-		if (IS_ERR(alioth_sdam))
-			alioth_sdam = NULL;
+		if (!alioth_sdam) {
+			alioth_sdam = nvmem_device_find(np, device_match_of_node);
+			if (IS_ERR(alioth_sdam))
+				alioth_sdam = NULL;
+		}
 
-		if (!alioth_sdam && !of_address_to_resource(np, 0, &res)) {
+		/* Always resolve the raw regmap too: the panic path runs in
+		 * atomic context and must not call nvmem_device_find() (which
+		 * takes a mutex), so it writes through this pointer. */
+		if (!alioth_sdam_regmap &&
+		    !of_address_to_resource(np, 0, &res)) {
 			pdev = of_find_device_by_node(np);
 			if (pdev) {
 				alioth_sdam_regmap =
 					dev_get_regmap(pdev->dev.parent, NULL);
-				alioth_sdam_base = (u32)res.start;
+				if (alioth_sdam_regmap)
+					alioth_sdam_base = (u32)res.start;
+				put_device(&pdev->dev);
 			}
 		}
 		of_node_put(np);
-		if (alioth_sdam || alioth_sdam_regmap)
+		if (alioth_sdam && alioth_sdam_regmap)
 			return true;
 	}
 
-	return false;
+	return alioth_sdam || alioth_sdam_regmap;
 }
 
 static int alioth_sdam_read_at(u32 off, u8 *buf, size_t len)
@@ -5851,6 +5878,37 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
 	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf));
 }
 
+/* Slot F: ver=14, 16 B.  Written from the kmsg_dump callback on the kernel
+ * panic path: panic() calls kmsg_dump(KMSG_DUMP_PANIC) after
+ * panic_other_cpus_shutdown(), i.e. with IRQs off and the other CPUs
+ * stopped.  It must not sleep, so it uses the regmap pointer cached by
+ * alioth_sdam_resolve() and never nvmem_device_find().
+ * [0]=0xA5 [1]=14 [2..3]=seq [4..7]=t_ms [8]=kmsg_dump reason
+ * [9]=system_state [10..13]=caller of panic() (low 32 bits) [14]=0
+ * [15]=crc8. */
+static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller)
+{
+	u8 buf[16];
+
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_regmap)
+		return;
+
+	alioth_sdam_slot_f_seq++;
+	buf[0] = ALIOTH_SDAM_V1_MAGIC;
+	buf[1] = 14;
+	put_unaligned_le16(alioth_sdam_slot_f_seq, buf + 2);
+	put_unaligned_le32(alioth_boot_ms(), buf + 4);
+	buf[8] = reason;
+	buf[9] = state;
+	put_unaligned_le32(caller, buf + 10);
+	buf[14] = 0;
+	buf[15] = alioth_sdam_crc8(buf, 15);
+
+	regmap_bulk_write(alioth_sdam_regmap,
+			  alioth_sdam_base + ALIOTH_SDAM_SLOT_F, buf,
+			  sizeof(buf));
+}
+
 /* Storage-free liveness sampler: the hang thread and heartbeat submit block
  * I/O every round, so a storage stall silences them while the machine is
  * still alive.  This thread only reads per-CPU tick counters and the SMC /
@@ -5950,17 +6008,23 @@ static void alioth_sdam_report(void)
 			(buf[5] & 0x1) ? " KPDPWR_N_SET" : "",
 			(buf[5] & 0x20) ? " KPDPWR_RESIN_BARK_N_SET" : "");
 
-	/* Slot F (ver=10): the kernel shutdown record.  Present means the
-	 * kernel itself called kernel_restart()/kernel_power_off()/
-	 * kernel_halt(); absent means it did not, and the PS_HOLD that ended
-	 * the boot came from somewhere else.  Say so explicitly: an absent
-	 * record is the evidence, so it must not be silent. */
+	/* Slot F: ver=10 is the kernel shutdown record (kernel_restart()/
+	 * kernel_power_off()/kernel_halt() call kmsg_dump(SHUTDOWN)), ver=14
+	 * is the kernel panic record (panic() calls kmsg_dump(PANIC)).  With
+	 * max_reason = KMSG_DUMP_SHUTDOWN both reach the dumper.  Say the
+	 * absent case explicitly: an empty slot F is the evidence. */
 	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_F, buf, sizeof(buf)) >= 0) {
 		if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 10 &&
 		    alioth_sdam_crc8(buf, 15) == buf[15])
 			pr_info("alioth: sdown seq=%u t=%ums reason=%u state=%u\n",
 				get_unaligned_le16(buf + 2),
 				get_unaligned_le32(buf + 4), buf[8], buf[9]);
+		else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 14 &&
+			 alioth_sdam_crc8(buf, 15) == buf[15])
+			pr_info("alioth: spanic seq=%u t=%ums reason=%u state=%u caller=%#x\n",
+				get_unaligned_le16(buf + 2),
+				get_unaligned_le32(buf + 4), buf[8], buf[9],
+				get_unaligned_le32(buf + 10));
 		else
 			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
 				buf[0], buf[1], buf[15]);

@@ -579,8 +579,7 @@ class TestFullDump(unittest.TestCase):
         self.assertTrue(re.search(r"kernel shutdown path\s+YES", out))
 
     def test_sdam_shutdown_absent_is_not_evidence(self):
-        # Without slot F the kernel did not take the restart path; the
-        # report must not claim it did.
+        # Without any slot F line the report must not claim either path.
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00002.000000] alioth: sdam hang seq=12 t=32000ms "
                 b"hseq=310 miss=0x0 ncpu=8 miss_total=0\n" + base_text())
@@ -588,10 +587,13 @@ class TestFullDump(unittest.TestCase):
         rc, out = self.run_main(bytes(blob))
         self.assertEqual(rc, 0)
         self.assertNotIn("kernel shutdown path", out)
+        self.assertNotIn("kernel panic/shutdown path", out)
+        self.assertNotIn("kernel panic path", out)
 
     def test_sdam_shutdown_none_is_negative(self):
-        # The kernel printed that slot F holds no valid record: that is the
-        # evidence that the kernel did NOT take the restart path.
+        # The kernel printed that slot F holds no valid record: neither a
+        # panic nor a kernel-initiated shutdown was recorded (the dumper now
+        # accepts every reason up to KMSG_DUMP_SHUTDOWN).
         blob = bytearray(self.build_dump(full=True))
         text = (b"<4>[00002.000000] alioth: sdown none (magic=0x0 ver=0 "
                 b"crc=0x0)\n" + base_text())
@@ -599,7 +601,22 @@ class TestFullDump(unittest.TestCase):
         rc, out = self.run_main(bytes(blob))
         self.assertEqual(rc, 0)
         self.assertIn("no valid record", out)
-        self.assertTrue(re.search(r"kernel shutdown path\s+NO", out))
+        self.assertIn("no panic and no kernel-initiated shutdown", out)
+        self.assertTrue(re.search(r"kernel panic/shutdown path\s+NO", out))
+
+    def test_sdam_panic_record_parsed(self):
+        # ver=14 slot F record written by the PANIC branch of kmsg_dump:
+        # reason/state plus the low 32 bits of panic()'s caller.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<4>[00002.000000] alioth: spanic seq=2 t=33500ms "
+                b"reason=1 state=3 caller=0x81234567\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("sdam panic (slot F)", out)
+        self.assertIn("caller=0x81234567", out)
+        self.assertTrue(re.search(r"kernel panic path\s+YES", out))
+        self.assertNotIn("kernel panic/shutdown path", out)
 
     def test_sdam_merged_record_parsed(self):
         # New layout: the merged continuous record in the gauge-free SDAM
