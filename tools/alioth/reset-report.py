@@ -803,6 +803,19 @@ def main():
                 verdicts.append(("last heartbeat", "MEASURED",
                                  "%d beats ~ %d ms, mask=0x%s" % (b, b * 250, mask)))
 
+    section("0b2 imem panic log -- panic text saved across the reset")
+    imem_hdr = grep(lines, r"alioth: imem panic log (.*)", limit=4)
+    imem_body = grep(lines, r"alioth: imem\| (.*)", limit=200)
+    if not imem_hdr and not imem_body:
+        print("  no IMEM panic log")
+    else:
+        for h in imem_hdr[-2:]:
+            print("  " + h)
+        for line in imem_body[-80:]:
+            print("  " + line)
+        verdicts.append(("IMEM panic log", "MEASURED",
+                         "%d line(s)" % len(imem_body)))
+
     section("0c text tail -- the last 8 KiB of printk, four times a second")
     tail = parse_tail_blob(blob[TAIL_OFF:TAIL_OFF + TAIL_BYTES])
     if tail is None:

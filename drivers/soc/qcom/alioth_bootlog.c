@@ -159,6 +159,7 @@ void __init alioth_probe_paint_band(u32 color, unsigned int bytes);
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
 static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind);
+static void alioth_imem_put_panic(u8 kind, const char *log, size_t len);
 
 /* The PMIC's live reset-path status, sampled by the storage-free liveness
  * thread and carried into the SDAM.  Implemented in alioth_pon_reason.c. */
@@ -3265,9 +3266,18 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	/* panic() -> kmsg_dump() -> here.  __builtin_return_address(2)
 	 * is the caller of panic(), i.e. the code that decided to panic
 	 * (frame pointers are always on for arm64). */
-	alioth_sdam_put_panic((u8)reason, (u8)system_state,
-			      (u32)(unsigned long)__builtin_return_address(2),
-			      alioth_panic_kind(alioth_panicbuf, len));
+	{
+		u8 kind = alioth_panic_kind(alioth_panicbuf, len);
+
+		alioth_sdam_put_panic((u8)reason, (u8)system_state,
+				      (u32)(unsigned long)__builtin_return_address(2),
+				      kind);
+		/* The panic text has no other durable channel: save the part
+		 * that matters in IMEM (plain SRAM, survives PS_HOLD) so the
+		 * next boot can print it into kmsg, i.e. into the next
+		 * minidump. */
+		alioth_imem_put_panic(kind, alioth_panicbuf, len);
+	}
 
 	/* Stash the panic in the DDR black box: storage may never have come up.
 	 * This is only a same-boot/warm-reboot aid on designs where DDR survives;
@@ -5940,6 +5950,168 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind)
 			  sizeof(buf));
 }
 
+/*
+ * IMEM panic log.
+ *
+ * The panic text cannot be written to the minidump partition from here: the
+ * panic dumper runs with IRQs off and the other CPUs stopped (panic() calls
+ * kmsg_dump(KMSG_DUMP_PANIC) after panic_other_cpus_shutdown()), so a block
+ * write cannot get its completion IRQ and the block layer helpers may sleep.
+ * IMEM is a 4 KiB SRAM that survives PS_HOLD (the vendor 4.19 tree stores
+ * restart_reason in it and the bootloader reads it back) and it is plain
+ * memory: writable with interrupts off.
+ *
+ * Layout inside qcom,msm-imem@146bf000, using the gaps between the nodes the
+ * vendor DT lists (diag_dload@c8 size 0xc8 ends at 0x190, restart_reason@65c;
+ * display_config_offset@ba4 size 0x10 ends at 0xbb4, end 0x1000):
+ *   0x190  16 B header: [0..3]=0x414C4F47 "ALOG" [4]=ver=1 [5]=kind
+ *          [6..7]=len [8..11]=t_ms [12..15]=crc32(text)
+ *   0x1a0  first min(len, 1212) bytes of text (up to 0x65c)
+ *   0xbb4  the remaining bytes (up to 1100, up to 0x1000)
+ * The text is the tail of the panic log starting at the first panic marker
+ * (SError Interrupt / Insufficient stack space / Kernel panic / PANIC:),
+ * capped at 2312 bytes.
+ */
+#define ALIOTH_IMEM_OFF_HDR	0x190
+#define ALIOTH_IMEM_OFF_SEG1	0x1a0
+#define ALIOTH_IMEM_OFF_SEG2	0xbb4
+#define ALIOTH_IMEM_SEG1_MAX	(0x65c - ALIOTH_IMEM_OFF_SEG1)
+#define ALIOTH_IMEM_SEG2_MAX	(0x1000 - ALIOTH_IMEM_OFF_SEG2)
+#define ALIOTH_IMEM_MAX		(ALIOTH_IMEM_SEG1_MAX + ALIOTH_IMEM_SEG2_MAX)
+#define ALIOTH_IMEM_MAGIC	0x414C4F47U
+#define ALIOTH_IMEM_VER		1
+
+static void __iomem *alioth_imem;
+
+static bool alioth_imem_resolve(void)
+{
+	struct device_node *np;
+	struct resource res;
+
+	if (alioth_imem)
+		return true;
+	np = of_find_compatible_node(NULL, NULL, "qcom,msm-imem");
+	if (!np)
+		return false;
+	if (of_address_to_resource(np, 0, &res)) {
+		of_node_put(np);
+		return false;
+	}
+	alioth_imem = ioremap(res.start, resource_size(&res));
+	of_node_put(np);
+	return !!alioth_imem;
+}
+
+/* Last occurrence of needle in buf[0..len), or -1. */
+static int alioth_buf_rfind(const char *buf, size_t len, const char *needle)
+{
+	size_t nlen = strlen(needle);
+	size_t i;
+
+	if (nlen == 0 || len < nlen)
+		return -1;
+	for (i = len - nlen + 1; i-- > 0; )
+		if (!memcmp(buf + i, needle, nlen))
+			return (int)i;
+	return -1;
+}
+
+static void alioth_imem_put_panic(u8 kind, const char *log, size_t len)
+{
+	static const char *const marks[] = {
+		"SError Interrupt on CPU",
+		"Insufficient stack space",
+		"Kernel panic - not syncing",
+		"PANIC:",
+	};
+	u8 hdr[16];
+	size_t start = len, n, n1, n2;
+	unsigned int i;
+
+	if (!alioth_imem || !log || !len)
+		return;
+
+	/* Start at the earliest of the last occurrences of the panic
+	 * markers; if none is found keep the tail of the log. */
+	for (i = 0; i < ARRAY_SIZE(marks); i++) {
+		int off = alioth_buf_rfind(log, len, marks[i]);
+
+		if (off >= 0 && (size_t)off < start)
+			start = (size_t)off;
+	}
+	if (start >= len)
+		start = len > ALIOTH_IMEM_MAX ? len - ALIOTH_IMEM_MAX : 0;
+	n = len - start;
+	if (n > ALIOTH_IMEM_MAX)
+		n = ALIOTH_IMEM_MAX;
+	n1 = min_t(size_t, n, ALIOTH_IMEM_SEG1_MAX);
+	n2 = n - n1;
+
+	put_unaligned_le32(ALIOTH_IMEM_MAGIC, hdr);
+	hdr[4] = ALIOTH_IMEM_VER;
+	hdr[5] = kind;
+	put_unaligned_le16((u16)n, hdr + 6);
+	put_unaligned_le32(alioth_boot_ms(), hdr + 8);
+	put_unaligned_le32(crc32(~0U, log + start, n), hdr + 12);
+	memcpy_toio(alioth_imem + ALIOTH_IMEM_OFF_HDR, hdr, sizeof(hdr));
+	memcpy_toio(alioth_imem + ALIOTH_IMEM_OFF_SEG1, log + start, n1);
+	if (n2)
+		memcpy_toio(alioth_imem + ALIOTH_IMEM_OFF_SEG2,
+			    log + start + n1, n2);
+	/* Make the writes visible before the reset. */
+	mb();
+}
+
+/* Read the previous boot's IMEM panic log (if any) and print it into kmsg,
+ * so it lands in this boot's minidump.  Called once from the init function. */
+static void alioth_imem_report_panic(void)
+{
+	static char buf[ALIOTH_IMEM_MAX + 1];
+	u8 hdr[16];
+	u32 magic, t_ms, crc;
+	u16 len;
+	u8 ver, kind;
+	size_t n1, n2;
+	char *p;
+
+	if (!alioth_imem)
+		return;
+	memcpy_fromio(hdr, alioth_imem + ALIOTH_IMEM_OFF_HDR, sizeof(hdr));
+	magic = get_unaligned_le32(hdr);
+	ver = hdr[4];
+	kind = hdr[5];
+	len = get_unaligned_le16(hdr + 6);
+	t_ms = get_unaligned_le32(hdr + 8);
+	crc = get_unaligned_le32(hdr + 12);
+	if (magic != ALIOTH_IMEM_MAGIC || ver != ALIOTH_IMEM_VER ||
+	    len == 0 || len > ALIOTH_IMEM_MAX)
+		return;
+	n1 = min_t(size_t, len, ALIOTH_IMEM_SEG1_MAX);
+	n2 = len - n1;
+	memcpy_fromio(buf, alioth_imem + ALIOTH_IMEM_OFF_SEG1, n1);
+	if (n2)
+		memcpy_fromio(buf + n1, alioth_imem + ALIOTH_IMEM_OFF_SEG2, n2);
+	buf[len] = '\0';
+	if (crc32(~0U, buf, len) != crc)
+		return;
+
+	pr_info("alioth: imem panic log ver=%u kind=%u t=%ums len=%u\n",
+		ver, kind, t_ms, len);
+	/* One printk record is capped at LOG_LINE_MAX, so print line by line. */
+	p = buf;
+	while (*p) {
+		char *nl = strchr(p, '\n');
+
+		if (nl)
+			*nl = '\0';
+		if (*p)
+			pr_info("alioth: imem| %s\n", p);
+		if (!nl)
+			break;
+		p = nl + 1;
+	}
+}
+
 /* Storage-free liveness sampler: the hang thread and heartbeat submit block
  * I/O every round, so a storage stall silences them while the machine is
  * still alive.  This thread only reads per-CPU tick counters and the SMC /
@@ -6335,6 +6507,8 @@ static int __init alioth_bootlog_init(void)
 
 	alioth_report_powerup_reason();
 	alioth_report_wdt();
+	if (alioth_imem_resolve())
+		alioth_imem_report_panic();
 	/* The SDAM is resolved lazily from the heartbeat thread: at
 	 * core_initcall the SPMI bus has not probed the PMIC yet, and a
 	 * resolve here would only print "unreachable". */

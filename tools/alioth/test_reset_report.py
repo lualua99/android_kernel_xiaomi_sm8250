@@ -619,6 +619,24 @@ class TestFullDump(unittest.TestCase):
         self.assertTrue(re.search(r"kernel panic path\s+YES", out))
         self.assertNotIn("kernel panic/shutdown path", out)
 
+    def test_imem_panic_log_parsed(self):
+        # The previous boot's panic text, saved in IMEM and printed into
+        # kmsg by this boot.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.150000] alioth: imem panic log ver=1 kind=1 "
+                b"t=31612ms len=42\n"
+                b"<6>[    0.150001] alioth: imem| SError Interrupt on CPU2, "
+                b"code 0xbf000000\n"
+                b"<6>[    0.150002] alioth: imem| Kernel panic - not syncing: "
+                b"Fatal exception\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("0b2 imem panic log", out)
+        self.assertIn("SError Interrupt on CPU2", out)
+        self.assertIn("Fatal exception", out)
+        self.assertTrue(re.search(r"IMEM panic log\s+MEASURED", out))
+
     def test_sdam_merged_record_parsed(self):
         # New layout: the merged continuous record in the gauge-free SDAM
         # range, alternating between slot 1 (0x85) and slot 2 (0x95).
