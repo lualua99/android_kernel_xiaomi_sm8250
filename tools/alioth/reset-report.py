@@ -685,25 +685,25 @@ def main():
                                r"caller=(\S+)(?: kind=(\d+))?", rest)
             spanic_serror = re.search(r"seq=(\d+) t=(\d+)ms reason=(\d+) "
                                       r"state=(\d+) esr=(\S+) kind=(\d+) "
-                                      r"far=(\S+)", rest)
+                                      r"(?:pc|far)=(\S+)", rest)
             if spanic_serror:
                 seq, t_ms, reason, state = (int(spanic_serror.group(1)),
                     int(spanic_serror.group(2)), int(spanic_serror.group(3)),
                     int(spanic_serror.group(4)))
                 esr = int(spanic_serror.group(5), 0)
                 kind = int(spanic_serror.group(6))
-                far = int(spanic_serror.group(7), 0)
+                pc = far = int(spanic_serror.group(7), 0)
                 kind_name = PANIC_KIND.get(kind, "kind %d" % kind)
                 ec = (esr >> 26) & 0x3f
                 print("  -> sdam panic (slot F, SError): seq=%d t=%dms "
-                      "reason=%d state=%d kind=%s ESR=%#x (EC=%#x) FAR=%#x" %
-                      (seq, t_ms, reason, state, kind_name, esr, ec, far))
+                      "reason=%d state=%d kind=%s ESR=%#x (EC=%#x) PC=%#x" %
+                      (seq, t_ms, reason, state, kind_name, esr, ec, pc))
                 print("     -> the KERNEL panicked at t=%dms on an "
-                      "asynchronous SError; ESR class %s, EC=%#x, FAR=%#x" %
-                      (t_ms, kind_name, ec, far))
+                      "asynchronous SError; ESR class %s, EC=%#x, PC=%#x" %
+                      (t_ms, kind_name, ec, pc))
                 verdicts.append(("kernel panic path", "YES",
-                                 "SError t=%dms ESR=%#x EC=%#x FAR=%#x" %
-                                 (t_ms, esr, ec, far)))
+                                 "SError t=%dms ESR=%#x EC=%#x PC=%#x" %
+                                 (t_ms, esr, ec, pc)))
                 continue
             if spanic:
                 seq, t_ms, reason, state = (int(spanic.group(1)),
@@ -826,8 +826,8 @@ def main():
                                  "%d beats ~ %d ms, mask=0x%s" % (b, b * 250, mask)))
 
     section("0b3 SError fault context -- PC of the async external abort")
-    sctx = grep(lines, r"alioth: serror ctx cpu=(\d+) kind=(\d+) "
-                       r"pc=(\S+) esr=(\S+)", limit=4)
+    sctx = grep(lines, r"alioth: serror ctx(?: torn crc=\S+ \(calc=\S+\))? "
+                       r"cpu=(\d+) kind=(\d+) pc=(\S+) esr=(\S+)", limit=4)
     if not sctx:
         print("  no SError context record (ver=16)")
     else:
@@ -835,9 +835,10 @@ def main():
             m = re.search(r"cpu=(\d+) kind=(\d+) pc=(\S+) esr=(\S+)", h)
             cpu, kind = int(m.group(1)), int(m.group(2))
             pc, esr = int(m.group(3), 0), int(m.group(4), 0)
+            torn = "torn" in h
             kind_name = PANIC_KIND.get(kind, "kind %d" % kind)
-            print("  -> SError on CPU%d: %s at PC=%#x ESR=%#x" %
-                  (cpu, kind_name, pc, esr))
+            print("  -> SError on CPU%d: %s at PC=%#x ESR=%#x%s" %
+                  (cpu, kind_name, pc, esr, " (record torn, verify)" if torn else ""))
             print("     -> resolve PC in System.map to name the faulting "
                   "function")
             verdicts.append(("SError fault PC", "MEASURED",

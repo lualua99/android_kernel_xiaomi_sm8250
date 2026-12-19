@@ -6081,12 +6081,17 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 			  alioth_sdam_base + ALIOTH_SDAM_SLOT_F, buf,
 			  sizeof(buf));
 	if (buf[1] == 15) {
-		u8 farbuf[4];
+		u8 pcbuf[4];
 
-		put_unaligned_le32(far, farbuf);
+		/* 0x7c is a single 4 B SPMI transaction (atomic, <=8 B), so
+		 * carry the fault PC here instead of FAR: FAR is IMPLEMENTATION
+		 * DEFINED for async SError and changed every round (0 /
+		 * 0x568c3000 / 0xa7a71000), while PC is the reliable locator.
+		 * Gated by slot F's CRC on the read side. */
+		put_unaligned_le32(pc, pcbuf);
 		regmap_bulk_write(alioth_sdam_regmap,
 				  alioth_sdam_base + ALIOTH_SDAM_SLOT_SFAR,
-				  farbuf, sizeof(farbuf));
+				  pcbuf, sizeof(pcbuf));
 
 		/* SError fault context, ver=16 in M1 (0x45).  Inlined here
 		 * (not a separate static fn) so the compiler cannot drop it.
@@ -6327,10 +6332,21 @@ static void alioth_sdam_report(void)
 	 * merged ver=10 check, so it would otherwise show as raw bytes. */
 	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_M1, buf, sizeof(buf)) >= 0 &&
 	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 16 &&
-	    alioth_sdam_crc8(buf, 15) == buf[15])
+	    alioth_sdam_crc8(buf, 15) == buf[15]) {
 		pr_info("alioth: serror ctx cpu=%u kind=%u pc=%#x esr=%#x\n",
 			buf[2], buf[3], get_unaligned_le32(buf + 4),
 			get_unaligned_le32(buf + 8));
+	} else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 16) {
+		/* A 16 B SPMI write can tear in the panic path.  Print the
+		 * fields even with a bad CRC: the PC/ESR are still useful
+		 * for locating the fault, and a torn record is better than
+		 * no evidence at all. */
+		pr_info("alioth: serror ctx torn crc=%#x (calc=%#x) "
+			"cpu=%u kind=%u pc=%#x esr=%#x\n",
+			buf[15], alioth_sdam_crc8(buf, 15),
+			buf[2], buf[3], get_unaligned_le32(buf + 4),
+			get_unaligned_le32(buf + 8));
+	}
 
 	/* M1/M2 (ver=8): the merged continuous record.  Take the newer of
 	 * the two, so a torn final write still leaves the previous sample
@@ -6412,16 +6428,16 @@ static void alioth_sdam_report(void)
 				get_unaligned_le32(buf + 10), buf[14]);
 		else if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 15 &&
 			 alioth_sdam_crc8(buf, 15) == buf[15]) {
-			u8 farbuf[4] = { 0 };
+			u8 pcbuf[4] = { 0 };
 
-			alioth_sdam_read_at(ALIOTH_SDAM_SLOT_SFAR, farbuf,
-					    sizeof(farbuf));
+			alioth_sdam_read_at(ALIOTH_SDAM_SLOT_SFAR, pcbuf,
+					    sizeof(pcbuf));
 			pr_info("alioth: spanic seq=%u t=%ums reason=%u state=%u "
-				"esr=%#x kind=%u far=%#x\n",
+				"esr=%#x kind=%u pc=%#x\n",
 				get_unaligned_le16(buf + 2),
 				get_unaligned_le32(buf + 4), buf[8], buf[9],
 				get_unaligned_le32(buf + 10), buf[14],
-				get_unaligned_le32(farbuf));
+				get_unaligned_le32(pcbuf));
 		}
 		else
 			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
