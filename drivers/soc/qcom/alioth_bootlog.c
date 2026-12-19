@@ -4369,7 +4369,7 @@ static int __init alioth_gate_level(void)
  * Runtime option bits.
  *
  * Second patchable field, same carrier and same reason as the gate above:
- * five hex digits in .rodata that the packaging step rewrites, so one image
+ * six hex digits in .rodata that the packaging step rewrites, so one image
  * can answer several questions (bind the GPU or not, seed the splash or
  * not, ...) instead of costing a CI round each.  The bit assignments live in
  * include/linux/alioth_probe.h.
@@ -4383,7 +4383,7 @@ static int __init alioth_gate_level(void)
  * device_initcall, which runs before alioth_bootlog_init().  Hence no lock,
  * no buffer allocation, no printk and no cached copy - just the field.
  */
-static const char alioth_opt_field[] = "alioth.opt=00000";
+static const char alioth_opt_field[] = "alioth.opt=000000";
 
 unsigned int alioth_opt_bits(void)
 {
@@ -4396,10 +4396,11 @@ unsigned int alioth_opt_bits(void)
 	if (*p == '=')
 		p++;
 
-	/* Five digits, high nibble first.  A digit that is not hex ends the
-	 * parse, so an unpatched or truncated field reads back as the digits
-	 * it does contain (0 for a field with no digits at all). */
-	for (digits = 0; digits < 5; digits++, p++) {
+	/* Six digits, high nibble first (bits 0..23; bit 20 is NO_PSHOLD).
+	 * A digit that is not hex ends the parse, so an unpatched or
+	 * truncated field reads back as the digits it does contain (0 for a
+	 * field with no digits at all). */
+	for (digits = 0; digits < 6; digits++, p++) {
 		unsigned int nibble;
 
 		if (*p >= '0' && *p <= '9')
@@ -6180,7 +6181,7 @@ static bool alioth_smmu_resolve(void)
 	pgshift = (idr1 & BIT(31)) ? 16 : 12;
 	numpage = 1U << (((idr1 >> 28) & 0x7) + 1);
 	ncb = idr1 & 0xff;
-	if (!ncb || ncb > ALIOTH_SMMU_MAX_CB || numpage > 32 ||
+	if (!ncb || ncb > ALIOTH_SMMU_MAX_CB || numpage > 512 ||
 	    ((numpage + ncb) << pgshift) > alioth_smmu_map_size) {
 		/* The block does not answer: measured idr1=0 from 0.4 s to the
 		 * end of the boot, while arm-smmu reads the same block fine at
@@ -6251,7 +6252,9 @@ static void alioth_smmu_beat(void)
 {
 	static struct alioth_smmu_latch last;
 	static bool announced;
+	static unsigned int beats;
 	struct alioth_smmu_latch now;
+	bool changed;
 
 	if (!alioth_opt(ALIOTH_OPT_HB))
 		return;
@@ -6260,7 +6263,12 @@ static void alioth_smmu_beat(void)
 	if (!alioth_smmu_sample(&now))
 		return;
 
-	if (announced && !memcmp(&now, &last, sizeof(now)))
+	beats++;
+	changed = !announced || memcmp(&now, &last, sizeof(now));
+	/* Every ~10 s say the sweep still runs and is still clean: one clean
+	 * line at 0.8 s would otherwise be the only evidence that any context
+	 * bank was ever read. */
+	if (!changed && (beats % 40) != 0)
 		return;
 	announced = true;
 	last = now;
