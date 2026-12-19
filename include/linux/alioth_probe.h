@@ -95,6 +95,16 @@ struct task_struct;
  * proves the reset is NOT ours; one that hangs proves it is.
  */
 #define ALIOTH_OPT_NO_PSHOLD	(1U << 20)
+/*
+ * Bits 21..23: userspace bisect.  T seconds after boot, SIGKILL every user
+ * task (pid 1 excluded) and restart the machine 45 s later.  A round whose
+ * slot F ends up as ver=10 (kernel shutdown) instead of ver=15 (panic) then
+ * proves the SError needs userspace activity *after* T; a panic proves it
+ * does not.  One bit per time so one image answers all three windows.
+ */
+#define ALIOTH_OPT_KILL_USER_10	(1U << 21)
+#define ALIOTH_OPT_KILL_USER_20	(1U << 22)
+#define ALIOTH_OPT_KILL_USER_30	(1U << 23)
 #define ALIOTH_OPT_ALL		0xffffU
 
 /*
