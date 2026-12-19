@@ -28,12 +28,16 @@ enum alioth_evt_kind {
 	ALIOTH_EVT_TASKLET,
 };
 
+struct timer_list;
+
 #ifdef CONFIG_ALIOTH_BOOTLOG
 void alioth_evt_note(void *fn, unsigned int kind);
-void alioth_timer_arm(void *fn, unsigned long delta_ms);
+void alioth_timer_arm(struct timer_list *timer, void *fn,
+		      unsigned long delta_ms);
 #else
 static inline void alioth_evt_note(void *fn, unsigned int kind) { }
-static inline void alioth_timer_arm(void *fn, unsigned long delta_ms) { }
+static inline void alioth_timer_arm(struct timer_list *timer, void *fn,
+				    unsigned long delta_ms) { }
 #endif
 
 #endif /* _LINUX_ALIOTH_EVT_H */

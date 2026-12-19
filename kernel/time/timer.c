@@ -1031,7 +1031,7 @@ __mod_timer(struct timer_list *timer, unsigned long expires, unsigned int option
 		long far = (long)(expires - jiffies);
 
 		if (far > 0 && jiffies_to_msecs(far) >= 5000)
-			alioth_timer_arm(timer->function,
+			alioth_timer_arm(timer, timer->function,
 					 jiffies_to_msecs(far));
 	}
 

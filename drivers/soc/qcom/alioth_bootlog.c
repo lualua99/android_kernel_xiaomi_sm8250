@@ -21,6 +21,8 @@
 
 #include <linux/alioth_probe.h>	/* option bits, kgsl trace prototypes */
 #include <linux/alioth_evt.h>	/* fixed-time event tracer hooks */
+#include <linux/timer.h>	/* delayed_work_timer_fn, from_timer */
+#include <linux/workqueue.h>
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
 #include <linux/cache.h>
@@ -6598,7 +6600,7 @@ static void alioth_tail_flush(const char *why)
 #define ALIOTH_EVT_MAX		192
 #define ALIOTH_EVT_RING		16
 #define ALIOTH_EVT_FAR_MS	5000
-#define ALIOTH_EVT_LO_MS	29000
+#define ALIOTH_EVT_LO_MS	24000
 #define ALIOTH_EVT_HI_MS	34000
 #define ALIOTH_EVT_LAST_MS	30500
 
@@ -6691,17 +6693,32 @@ void alioth_evt_note(void *fn, unsigned int kind)
 			alioth_evt_name(kind), t, raw_smp_processor_id(), fn);
 }
 
-void alioth_timer_arm(void *fn, unsigned long delta_ms)
+/*
+ * Every delayed_work shares one timer callback (delayed_work_timer_fn), so the
+ * timer function alone cannot say who asked for the delay -- and keying the
+ * table on it would report only the very first delayed work of the boot.  The
+ * work it stands for is what names the driver, so resolve it here.
+ */
+void alioth_timer_arm(struct timer_list *timer, void *fn,
+		      unsigned long delta_ms)
 {
+	struct delayed_work *dw;
+	void *site = fn;
 	u32 t;
 
 	if (!READ_ONCE(alioth_evt_ready) || !fn)
 		return;
 
+	if (fn == (void *)delayed_work_timer_fn) {
+		dw = from_timer(dw, timer, timer);
+		if (dw->work.func)
+			site = (void *)dw->work.func;
+	}
+
 	t = alioth_boot_ms();
-	if (alioth_evt_new(fn, ALIOTH_EVT_TIMER_ARM, t))
+	if (alioth_evt_new(site, ALIOTH_EVT_TIMER_ARM, t))
 		pr_info("alioth: timer-arm t=%ums +%lums %ps\n",
-			t, delta_ms, fn);
+			t, delta_ms, site);
 }
 
 /* Called once per heartbeat: open the window, then reprint the last events. */
