@@ -917,15 +917,16 @@ void panic_bad_stack(struct pt_regs *regs, unsigned long esr, unsigned long far)
 
 void __noreturn arm64_serror_panic(struct pt_regs *regs, unsigned long esr)
 {
+	/* Capture the fault before anything else can clobber FAR_EL1 or
+	 * stop the machine.  The panic text has no durable channel, so
+	 * bootlog carries ESR/FAR across the reset in the SDAM record. */
+	alioth_serror_note(esr, read_sysreg(far_el1));
+
 	add_taint(TAINT_MACHINE_CHECK, LOCKDEP_STILL_OK);
 	console_verbose();
 
 	pr_crit("SError Interrupt on CPU%d, code 0x%016lx -- %s\n",
 		smp_processor_id(), esr, esr_get_class_string(esr));
-	/* Capture the fault before panic() stops the machine: the panic
-	 * text has no durable channel, so bootlog carries ESR/FAR across
-	 * the reset in the SDAM panic record. */
-	alioth_serror_note(esr, read_sysreg(far_el1));
 
 	trace_android_rvh_arm64_serror_panic(regs, esr);
 	if (regs)

@@ -160,7 +160,7 @@ void __init alioth_probe_paint_band(u32 color, unsigned int bytes);
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
 static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
-				  u32 esr, u32 far);
+				  u32 esr, u32 far, bool serror);
 static void alioth_imem_put_panic(u8 kind, const char *log, size_t len);
 static int alioth_buf_rfind(const char *buf, size_t len, const char *needle);
 
@@ -3239,11 +3239,14 @@ static u8 alioth_panic_kind(const char *buf, size_t len)
  * truth.  Written once by the faulting CPU, read by the panic dumper. */
 static u64 alioth_serror_esr;
 static u64 alioth_serror_far;
+static bool alioth_serror_seen;
 
 void alioth_serror_note(unsigned long esr, unsigned long far)
 {
 	WRITE_ONCE(alioth_serror_esr, esr);
 	WRITE_ONCE(alioth_serror_far, far);
+	/* Set last: the reader treats this as the "values are valid" gate. */
+	WRITE_ONCE(alioth_serror_seen, true);
 }
 
 /* SError details live only in the panic text, which has no durable channel.
@@ -3350,7 +3353,7 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	if (!alioth_panicbuf) {
 		alioth_sdam_put_panic((u8)reason, (u8)system_state,
 				      (u32)(unsigned long)__builtin_return_address(2),
-				      0, 0, 0);
+				      0, 0, 0, false);
 		return;
 	}
 	/* Collect first: the panic kind is read from the captured text and
@@ -3363,21 +3366,27 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	 * (frame pointers are always on for arm64). */
 	{
 		u8 kind = alioth_panic_kind(alioth_panicbuf, len);
+		bool serror = false;
 		u64 esr = 0, far = 0;
 
-		if (kind == 1) {
-			/* Prefer the arch-captured values; fall back to text
-			 * parsing only if the hook did not fire. */
+		if (READ_ONCE(alioth_serror_seen)) {
+			/* The arch hook fired: this IS an SError panic, so
+			 * trust its values even if ESR happens to be 0 and
+			 * override the text-based kind.  No text parsing:
+			 * the panic text never reaches the partition. */
+			kind = 1;
+			serror = true;
 			esr = READ_ONCE(alioth_serror_esr);
 			far = READ_ONCE(alioth_serror_far);
-			if (!esr)
-				alioth_panic_serror(&esr, &far,
-						    alioth_panicbuf, len);
+		} else if (kind == 1) {
+			/* Hook absent (e.g. non-SError build path): fall
+			 * back to parsing, last resort. */
+			alioth_panic_serror(&esr, &far, alioth_panicbuf, len);
 		}
 
 		alioth_sdam_put_panic((u8)reason, (u8)system_state,
 				      (u32)(unsigned long)__builtin_return_address(2),
-				      kind, (u32)esr, (u32)far);
+				      kind, (u32)esr, (u32)far, serror);
 		/* The panic text has no other durable channel: save the part
 		 * that matters in IMEM (plain SRAM, survives PS_HOLD) so the
 		 * next boot can print it into kmsg, i.e. into the next
@@ -6038,7 +6047,7 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
  *   32 bits go to the 4 free bytes at 0x7c.  The caller of panic() is
  *   always nmi_panic for SError (already known), so nothing is lost. */
 static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
-				  u32 esr, u32 far)
+				  u32 esr, u32 far, bool serror)
 {
 	u8 buf[16];
 
@@ -6047,7 +6056,7 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 
 	alioth_sdam_slot_f_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = (kind == 1 && esr) ? 15 : 14;
+	buf[1] = serror ? 15 : 14;
 	put_unaligned_le16(alioth_sdam_slot_f_seq, buf + 2);
 	put_unaligned_le32(alioth_boot_ms(), buf + 4);
 	buf[8] = reason;
