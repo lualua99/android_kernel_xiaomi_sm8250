@@ -161,6 +161,7 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
 static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 				  u32 esr, u32 far, bool serror);
+static void alioth_sdam_put_serror_ctx(u32 pc, u32 esr, u8 cpu, u8 kind);
 static void alioth_imem_put_panic(u8 kind, const char *log, size_t len);
 static int alioth_buf_rfind(const char *buf, size_t len, const char *needle);
 
@@ -3239,12 +3240,20 @@ static u8 alioth_panic_kind(const char *buf, size_t len)
  * truth.  Written once by the faulting CPU, read by the panic dumper. */
 static u64 alioth_serror_esr;
 static u64 alioth_serror_far;
+static u64 alioth_serror_pc;
+static u8  alioth_serror_cpu;
 static bool alioth_serror_seen;
 
-void alioth_serror_note(unsigned long esr, unsigned long far)
+void alioth_serror_note(unsigned long esr, unsigned long far,
+			unsigned long pc, unsigned long cpu, const char *comm)
 {
 	WRITE_ONCE(alioth_serror_esr, esr);
 	WRITE_ONCE(alioth_serror_far, far);
+	WRITE_ONCE(alioth_serror_pc, pc);
+	WRITE_ONCE(alioth_serror_cpu, (u8)cpu);
+	/* comm is carried in the SError log path, not in the compact SDAM
+	 * record (16 B is fully used by pc/esr/cpu/kind/crc). */
+	(void)comm;
 	/* Set last: the reader treats this as the "values are valid" gate. */
 	WRITE_ONCE(alioth_serror_seen, true);
 }
@@ -3387,6 +3396,11 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 		alioth_sdam_put_panic((u8)reason, (u8)system_state,
 				      (u32)(unsigned long)__builtin_return_address(2),
 				      kind, (u32)esr, (u32)far, serror);
+		if (serror)
+			alioth_sdam_put_serror_ctx((u32)READ_ONCE(alioth_serror_pc),
+						   (u32)esr,
+						   READ_ONCE(alioth_serror_cpu),
+						   kind);
 		/* The panic text has no other durable channel: save the part
 		 * that matters in IMEM (plain SRAM, survives PS_HOLD) so the
 		 * next boot can print it into kmsg, i.e. into the next
@@ -6078,6 +6092,36 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 	}
 }
 
+/* SError fault context: ver=16, 16 B, written into M1 (0x45) by the panic
+ * path.  The hang thread that normally writes M1/M2 was stopped by
+ * panic_other_cpus_shutdown() before kmsg_dump runs, so the slot is free.
+ * The PC is the key: resolve it against System.map to name the exact
+ * function whose access raised the asynchronous external abort.
+ * [0]=0xA5 [1]=16 [2]=cpu [3]=kind [4..7]=PC low32 [8..11]=ESR low32
+ * [12..14]=0 [15]=crc8 over 0..14. */
+static void alioth_sdam_put_serror_ctx(u32 pc, u32 esr, u8 cpu, u8 kind)
+{
+	u8 buf[16];
+
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_regmap)
+		return;
+
+	buf[0] = ALIOTH_SDAM_V1_MAGIC;
+	buf[1] = 16;
+	buf[2] = cpu;
+	buf[3] = kind;
+	put_unaligned_le32(pc, buf + 4);
+	put_unaligned_le32(esr, buf + 8);
+	buf[12] = 0;
+	buf[13] = 0;
+	buf[14] = 0;
+	buf[15] = alioth_sdam_crc8(buf, 15);
+
+	regmap_bulk_write(alioth_sdam_regmap,
+			  alioth_sdam_base + ALIOTH_SDAM_SLOT_M1, buf,
+			  sizeof(buf));
+}
+
 /*
  * IMEM panic log.
  *
@@ -6291,6 +6335,16 @@ static void alioth_sdam_report(void)
 
 	pr_info("alioth: sdam base=%#x nvmem=%d regmap=%d\n",
 		alioth_sdam_base, !!alioth_sdam, !!alioth_sdam_regmap);
+
+	/* SError fault context (ver=16) reused M1 on the previous boot's
+	 * panic path.  Read it before the merged loop; ver=16 fails the
+	 * merged ver=10 check, so it would otherwise show as raw bytes. */
+	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_M1, buf, sizeof(buf)) >= 0 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 16 &&
+	    alioth_sdam_crc8(buf, 15) == buf[15])
+		pr_info("alioth: serror ctx cpu=%u kind=%u pc=%#x esr=%#x\n",
+			buf[2], buf[3], get_unaligned_le32(buf + 4),
+			get_unaligned_le32(buf + 8));
 
 	/* M1/M2 (ver=8): the merged continuous record.  Take the newer of
 	 * the two, so a torn final write still leaves the previous sample

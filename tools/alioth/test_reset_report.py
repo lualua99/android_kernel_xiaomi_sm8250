@@ -651,6 +651,19 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("FAR=0x9d000000", out)
         self.assertTrue(re.search(r"kernel panic path\s+YES", out))
 
+    def test_serror_ctx_parsed(self):
+        # ver=16 record in M1: PC of the async external abort.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: serror ctx cpu=2 kind=1 "
+                b"pc=0xffffffc008123456 esr=0xbe000011\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("0b3 SError fault context", out)
+        self.assertIn("SError on CPU2", out)
+        self.assertIn("pc=0xffffffc008123456", out)
+        self.assertTrue(re.search(r"SError fault PC\s+MEASURED", out))
+
     def test_sdam_merged_record_parsed(self):
         # New layout: the merged continuous record in the gauge-free SDAM
         # range, alternating between slot 1 (0x85) and slot 2 (0x95).

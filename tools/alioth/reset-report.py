@@ -825,6 +825,24 @@ def main():
                 verdicts.append(("last heartbeat", "MEASURED",
                                  "%d beats ~ %d ms, mask=0x%s" % (b, b * 250, mask)))
 
+    section("0b3 SError fault context -- PC of the async external abort")
+    sctx = grep(lines, r"alioth: serror ctx cpu=(\d+) kind=(\d+) "
+                       r"pc=(\S+) esr=(\S+)", limit=4)
+    if not sctx:
+        print("  no SError context record (ver=16)")
+    else:
+        for h in sctx[-2:]:
+            m = re.search(r"cpu=(\d+) kind=(\d+) pc=(\S+) esr=(\S+)", h)
+            cpu, kind = int(m.group(1)), int(m.group(2))
+            pc, esr = int(m.group(3), 0), int(m.group(4), 0)
+            kind_name = PANIC_KIND.get(kind, "kind %d" % kind)
+            print("  -> SError on CPU%d: %s at PC=%#x ESR=%#x" %
+                  (cpu, kind_name, pc, esr))
+            print("     -> resolve PC in System.map to name the faulting "
+                  "function")
+            verdicts.append(("SError fault PC", "MEASURED",
+                             "CPU%d pc=%#x esr=%#x" % (cpu, pc, esr)))
+
     section("0b2 imem panic log -- panic text saved across the reset")
     imem_hdr = grep(lines, r"alioth: imem panic log (.*)", limit=4)
     imem_body = grep(lines, r"alioth: imem\| (.*)", limit=200)

@@ -22,6 +22,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/debug.h>
 #include <linux/sched/task_stack.h>
+#include <linux/sched.h>	/* current->comm for the SError panic record */
 #include <linux/sizes.h>
 #include <linux/syscalls.h>
 #include <linux/mm_types.h>
@@ -920,7 +921,9 @@ void __noreturn arm64_serror_panic(struct pt_regs *regs, unsigned long esr)
 	/* Capture the fault before anything else can clobber FAR_EL1 or
 	 * stop the machine.  The panic text has no durable channel, so
 	 * bootlog carries ESR/FAR across the reset in the SDAM record. */
-	alioth_serror_note(esr, read_sysreg(far_el1));
+	alioth_serror_note(esr, read_sysreg(far_el1),
+			   regs ? regs->pc : 0, smp_processor_id(),
+			   current->comm);
 
 	add_taint(TAINT_MACHINE_CHECK, LOCKDEP_STILL_OK);
 	console_verbose();
