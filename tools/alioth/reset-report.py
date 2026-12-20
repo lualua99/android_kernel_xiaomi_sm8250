@@ -1167,10 +1167,12 @@ def main():
         for h in grep(lines, r"alioth: tzlog: int (?:num|cpu)=")[:24]:
             print("  " + h.strip())
         text = [ln for ln in lines if "alioth: tzlog: " in ln
-                and "diag magic" not in ln and "offsets" not in ln
+                and "diag magic" not in ln and "diag area at" not in ln
+                and "tz_version=" not in ln and "offsets" not in ln
                 and "reset cpu=" not in ln and "boot cpu=" not in ln
                 and "int num=" not in ln and "int cpu=" not in ln
-                and "ring head" not in ln and "ring pos" not in ln]
+                and "ring head" not in ln and "ring pos" not in ln
+                and "ring wrapped" not in ln]
         if text:
             print("  TZ log lines: %d" % len(text))
             for ln in text[-12:]:

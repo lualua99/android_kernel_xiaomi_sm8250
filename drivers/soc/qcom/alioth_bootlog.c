@@ -7328,10 +7328,13 @@ static int alioth_hb_thread(void *unused)
 		/* Read-only peek at the firmware-owned apps-SMMU latches; the
 		 * print happens before the tail flush so a change is captured. */
 		alioth_smmu_beat();
-		alioth_tail_flush("hb");
-		alioth_ladder(ALIOTH_LADDER_HB_TAIL, n);
+		/* TZ/EL2 counters and logs: also before the tail flush, so a
+		 * change on this beat (especially right before the SError) is
+		 * not left sitting in the buffer until the next beat. */
 		alioth_tz_log_capture();
 		alioth_ladder(ALIOTH_LADDER_HB_TZ, n);
+		alioth_tail_flush("hb");
+		alioth_ladder(ALIOTH_LADDER_HB_TAIL, n);
 		alioth_ladder(ALIOTH_LADDER_HB_OUT, n);
 	}
 
