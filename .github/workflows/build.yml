@@ -53,7 +53,7 @@ env:
   # step because they need $HOME / $GITHUB_WORKSPACE expansion.
   CCACHE_COMPILERCHECK: content
   CCACHE_COMPRESS: 'true'
-  CCACHE_MAXSIZE: 2G
+  CCACHE_MAXSIZE: 5G
   CCACHE_NOHASHDIR: 'true'
   CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
   CCACHE_BASEDIR: ${{ github.workspace }}
