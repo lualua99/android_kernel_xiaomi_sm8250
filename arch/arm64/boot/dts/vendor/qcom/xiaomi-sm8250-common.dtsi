@@ -160,6 +160,29 @@
 	status = "ok";
 };
 
+/*
+ * alioth 6.1: UFS and USB now get their GDSC through the upstream
+ * gcc-sm8250 power domains (power-domains = <&clock_gcc ...> above and in
+ * kona-usb.dtsi), so the vendor "qcom,gdsc" shim nodes that the 4.19
+ * consumers (vdd-hba-supply, USB3_GDSC-supply) used are left without any
+ * consumer.  The shim still registers them as regulators, and the 30 s
+ * regulator late cleanup then disables the unused ones -- collapsing the
+ * very same GDSCRs (0x177004 / 0x10f004) the gcc genpd is actively
+ * controlling.  Measured on 04503f046: the cleanup ran at alioth
+ * t=33660 ms and disabling ufs_phy_gdsc / usb30_prim_gdsc (use=0) was
+ * followed by an asynchronous SError panic (esr=0xbe000411) the same
+ * millisecond; skipping the cleanup (opt bit25) or making it log-only
+ * (bit28) let the kernel live past 75 s.  Disable the duplicate nodes so
+ * clock_gcc's genpd is the only owner of those GDSCRs.
+ */
+&ufs_phy_gdsc {
+	status = "disabled";
+};
+
+&usb30_prim_gdsc {
+	status = "disabled";
+};
+
 &soc {
 	gpio_keys {
 		compatible = "gpio-keys";
