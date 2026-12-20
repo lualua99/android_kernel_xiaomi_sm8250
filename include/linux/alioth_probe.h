@@ -96,15 +96,18 @@ struct task_struct;
  */
 #define ALIOTH_OPT_NO_PSHOLD	(1U << 20)
 /*
- * Bits 21..23: userspace bisect.  T seconds after boot, SIGKILL every user
- * task (pid 1 excluded) and restart the machine 45 s later.  A round whose
- * slot F ends up as ver=10 (kernel shutdown) instead of ver=15 (panic) then
- * proves the SError needs userspace activity *after* T; a panic proves it
- * does not.  One bit per time so one image answers all three windows.
+ * Bits 21..23: userspace bisect (freeze variant).  T seconds after boot,
+ * SIGSTOP every user task (pid 1 INCLUDED) and restart the machine 45 s
+ * later.  The old SIGKILL variant failed because init saw dead services and
+ * rebooted at 14.6/23.7 s, before the 31.6 s SError window; a stopped init
+ * cannot do that.  A round whose slot F ends up as ver=10 (kernel shutdown)
+ * instead of ver=15 (panic) proves the SError needs userspace activity
+ * after T; a panic proves it does not.  One bit per time so one image
+ * answers all three windows.
  */
-#define ALIOTH_OPT_KILL_USER_10	(1U << 21)
-#define ALIOTH_OPT_KILL_USER_20	(1U << 22)
-#define ALIOTH_OPT_KILL_USER_30	(1U << 23)
+#define ALIOTH_OPT_FREEZE_USER_10	(1U << 21)
+#define ALIOTH_OPT_FREEZE_USER_20	(1U << 22)
+#define ALIOTH_OPT_FREEZE_USER_30	(1U << 23)
 #define ALIOTH_OPT_ALL		0xffffU
 
 /*

@@ -3438,34 +3438,39 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 }
 
 /*
- * Userspace bisect instrument: kill every user task T seconds after boot,
- * then restart 45 s later.  The round is self-terminating and its slot F
- * says whether the SError still happened (ver=15 panic) or not (ver=10
- * shutdown), which is exactly the question the ramdisk injection could not
- * answer: init never ran our helper and Android init does not log to kmsg.
+ * Userspace bisect instrument (freeze variant): SIGSTOP every user task T
+ * seconds after boot, then restart 45 s later.  The SIGKILL variant was
+ * unusable: init (pid 1 was excluded) restarted the killed services and
+ * rebooted the box at 14.6/23.7 s, well before the 31.6 s SError window.
+ * SIGSTOP leaves init frozen instead, so this round reaches the window.
+ * The slot F verdict is unchanged: ver=15 (panic) means the SError survived
+ * the freeze, ver=10 (kernel shutdown) means it did not.
  */
-static int alioth_kill_user_thread(void *arg)
+static int alioth_freeze_user_thread(void *arg)
 {
 	unsigned int t = (unsigned int)(unsigned long)arg;
 	unsigned int n = 0;
 	struct task_struct *p;
 
 	ssleep(t);
+	/* Print before the loop: if this alone shows up, the loop wedged. */
+	pr_info("alioth: userspace freeze: woke at %us, stopping tasks\n", t);
 	rcu_read_lock();
 	for_each_process(p) {
-		if (p->pid == 1 || (p->flags & PF_KTHREAD) || !p->mm)
+		/* pid 1 is stopped too: a frozen init cannot reboot the box. */
+		if ((p->flags & PF_KTHREAD) || !p->mm)
 			continue;
-		send_sig(SIGKILL, p, 1);
+		send_sig(SIGSTOP, p, 1);
 		n++;
 	}
 	rcu_read_unlock();
-	pr_info("alioth: userspace bisect: killed %u user tasks at %us\n",
+	pr_info("alioth: userspace freeze: SIGSTOPped %u user tasks at %us\n",
 		n, t);
 
 	/* Give the kernel time to show a panic if there is one. */
 	ssleep(45);
-	pr_info("alioth: userspace bisect: round over, restarting\n");
-	kernel_restart("alioth-bisect");
+	pr_info("alioth: userspace freeze: round over, restarting\n");
+	kernel_restart("alioth-freeze");
 
 	return 0;
 }
@@ -7359,25 +7364,25 @@ static int __init alioth_bootlog_init(void)
 		}
 	}
 
-	/* Userspace bisect: opt bits 21/22/23 select 10/20/30 s. */
+	/* Userspace bisect: opt bits 21/22/23 freeze at 10/20/30 s. */
 	{
-		unsigned int kill_at = 0;
+		unsigned int freeze_at = 0;
 
-		if (alioth_opt(ALIOTH_OPT_KILL_USER_10))
-			kill_at = 10;
-		else if (alioth_opt(ALIOTH_OPT_KILL_USER_20))
-			kill_at = 20;
-		else if (alioth_opt(ALIOTH_OPT_KILL_USER_30))
-			kill_at = 30;
-		if (kill_at) {
-			task = kthread_run(alioth_kill_user_thread,
-					   (void *)(unsigned long)kill_at,
-					   "alioth-kill");
+		if (alioth_opt(ALIOTH_OPT_FREEZE_USER_10))
+			freeze_at = 10;
+		else if (alioth_opt(ALIOTH_OPT_FREEZE_USER_20))
+			freeze_at = 20;
+		else if (alioth_opt(ALIOTH_OPT_FREEZE_USER_30))
+			freeze_at = 30;
+		if (freeze_at) {
+			task = kthread_run(alioth_freeze_user_thread,
+					   (void *)(unsigned long)freeze_at,
+					   "alioth-freeze");
 			if (IS_ERR(task))
-				pr_emerg("alioth-bootlog: no kill thread\n");
+				pr_emerg("alioth-bootlog: no freeze thread\n");
 			else
-				pr_info("alioth: userspace bisect: SIGKILL every user task at %us\n",
-					kill_at);
+				pr_info("alioth: userspace freeze: SIGSTOP all user tasks at %us\n",
+					freeze_at);
 		}
 	}
 
