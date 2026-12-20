@@ -866,6 +866,30 @@ class TestFullDump(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(re.search(r"TZ PSCI in-flight\s+NO", out))
 
+    def test_secure_side_hyp_qsee_channels(self):
+        # New secure-side channels: EL2 diag ring with an s2 fault counter
+        # change, the QSEE log buffer registration, a line of QSEE text, and
+        # live TZ diag counter deltas.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.617000] alioth: hyplog: phys=0x80000000 "
+                b"size=0x600000 magic=0x48595044 cpus=8 ring_off=0x100 "
+                b"pos=0/12 log_len=0x0 s2_fault=0\n"
+                b"<6>[    0.617100] alioth: hyplog: boot cpu=0 warm=1/1\n"
+                b"<6>[    0.700000] alioth: qseelog: buf=00000000b2000000 "
+                b"size=0x8000 bridge=0x12 scm_ret=0 resp=0\n"
+                b"<6>[    5.000000] alioth: qseelog: TZ hello\n"
+                b"<6>[   31.600000] alioth: hyplog: s2_fault 0 -> 3\n"
+                b"<6>[   31.600100] alioth: tzdiag: int num=0x204 cpu=0 "
+                b"count=4 (was 3)\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("HYP s2 faults", out)
+        self.assertTrue(re.search(r"HYP s2 faults\s+3", out))
+        self.assertTrue(re.search(r"QSEE log channel\s+REGISTERED", out))
+        self.assertIn("TZ hello", out)
+        self.assertIn("int num=0x204 cpu=0 count=4", out)
+
     def test_truncated_dump_still_parses_ladder(self):
         rc, out = self.run_main(self.build_dump(full=False))
         self.assertEqual(rc, 0)

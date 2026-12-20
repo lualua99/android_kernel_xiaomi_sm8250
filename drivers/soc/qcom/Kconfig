@@ -330,13 +330,18 @@ config ALIOTH_PON_REASON
 config ALIOTH_TZ_LOG
 	bool "alioth: read the TZ diagnostic area (TZ log ring)"
 	depends on ARCH_QCOM || COMPILE_TEST
+	select QCOM_SCM_LEGACY
 	help
 	  Read the Trusted Zone diagnostic area that the vendor tz_log driver
-	  uses ("qcom,tz-log"), and print TZ's own log ring into the kernel
-	  log so it lands in the minidump.  This is how the "who pulled
-	  PS_HOLD" question gets an answer from the secure side.  Read-only:
-	  no register writes, no shared memory, no encrypted log (this chip's
-	  TZ does not implement 0x3200010B, so the plain area is used).
+	  uses ("qcom,tz-log"), and print TZ's own log ring plus its live
+	  secure-interrupt / PSCI counters into the kernel log so they land in
+	  the minidump.  Also reads the EL2 (hyp) diag ring and registers the
+	  32K QSEE log buffer with TZ (SCM_QSEEOS_FNID(1, 6)), which is where
+	  this firmware writes its log (the diag ring is empty).  This is how
+	  the "who pulled PS_HOLD" question gets an answer from the secure
+	  side.  No register writes; the only SMC is the vendor-equivalent
+	  QSEE log buffer registration.  No encrypted log (this chip's TZ does
+	  not implement 0x3200010B).
 
 config ALIOTH_WATCHDOG
 	bool "alioth: ported vendor MSM watchdog (pet timer)"

@@ -309,13 +309,24 @@ extern bool alioth_is_display_tgid(int tgid);
 /*
  * TZ diagnostic area reader (drivers/soc/qcom/alioth_tz_log.c).  Copies the
  * bytes TZ appended to its log ring since the last call into out[], and
- * returns how many bytes that was (0 when TZ wrote nothing new).  Defined
- * only when CONFIG_ALIOTH_TZ_LOG is set.
+ * returns how many bytes that was (0 when TZ wrote nothing new).  Also polls
+ * the EL2 (hyp) log ring and the TZ/QSEE log buffer handed to TZ at probe.
+ * Defined only when CONFIG_ALIOTH_TZ_LOG is set.
  */
 #ifdef CONFIG_ALIOTH_TZ_LOG
 extern int alioth_tz_log_poll(char *out, size_t max);
+extern int alioth_hyp_log_poll(char *out, size_t max);
+extern int alioth_qsee_log_poll(char *out, size_t max);
 #else
 static inline int alioth_tz_log_poll(char *out, size_t max)
+{
+	return 0;
+}
+static inline int alioth_hyp_log_poll(char *out, size_t max)
+{
+	return 0;
+}
+static inline int alioth_qsee_log_poll(char *out, size_t max)
 {
 	return 0;
 }

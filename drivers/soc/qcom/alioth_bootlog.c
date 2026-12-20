@@ -6933,28 +6933,39 @@ static void alioth_sdam_report(void)
 #define ALIOTH_TZLOG_CHUNK	2048
 #define ALIOTH_TZLOG_MAX_PRINTED	(256 * 1024)
 
-static void alioth_tz_log_capture(void)
+static void alioth_tz_log_capture_one(const char *tag,
+				      int (*poll)(char *out, size_t max),
+				      u32 *printed)
 {
 	static char buf[ALIOTH_TZLOG_CHUNK];
-	static u32 printed;
 	int n;
 
-	if (printed >= ALIOTH_TZLOG_MAX_PRINTED)
+	if (*printed >= ALIOTH_TZLOG_MAX_PRINTED)
 		return;
 
-	n = alioth_tz_log_poll(buf, sizeof(buf) - 1);
+	n = poll(buf, sizeof(buf) - 1);
 	if (n <= 0)
 		return;
 
-	if ((u32)n > ALIOTH_TZLOG_MAX_PRINTED - printed) {
-		n = ALIOTH_TZLOG_MAX_PRINTED - printed;
+	if ((u32)n > ALIOTH_TZLOG_MAX_PRINTED - *printed) {
+		n = ALIOTH_TZLOG_MAX_PRINTED - *printed;
 		if (n <= 0)
 			return;
 	}
-	printed += n;
+	*printed += n;
 
 	/* One pr_info per chunk: the text is already line terminated. */
-	pr_info("alioth: tzlog: %s", buf);
+	pr_info("alioth: %s: %s", tag, buf);
+}
+
+static void alioth_tz_log_capture(void)
+{
+	static u32 printed_tz, printed_hyp, printed_qsee;
+
+	alioth_tz_log_capture_one("tzlog", alioth_tz_log_poll, &printed_tz);
+	alioth_tz_log_capture_one("hyplog", alioth_hyp_log_poll, &printed_hyp);
+	alioth_tz_log_capture_one("qseelog", alioth_qsee_log_poll,
+				  &printed_qsee);
 }
 
 /*

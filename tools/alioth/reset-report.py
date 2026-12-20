@@ -1170,7 +1170,7 @@ def main():
                 and "diag magic" not in ln and "offsets" not in ln
                 and "reset cpu=" not in ln and "boot cpu=" not in ln
                 and "int num=" not in ln and "int cpu=" not in ln
-                and "ring head" not in ln]
+                and "ring head" not in ln and "ring pos" not in ln]
         if text:
             print("  TZ log lines: %d" % len(text))
             for ln in text[-12:]:
@@ -1181,6 +1181,65 @@ def main():
             verdicts.append(("TZ log", "EMPTY", "TZ wrote nothing new"))
         for h in grep(lines, r"alioth: tzlog: ring wrapped")[:1]:
             print("  " + h.strip())
+
+    # EL2 (hyp) log ring + TZ/QSEE log buffer: the channels added in the
+    # "secure side / hardware" step.  They are independent of the diag ring
+    # above, so print them even when the diag header is absent.
+    hyp_hdr = grep(lines, r"alioth: hyplog: phys=")
+    if hyp_hdr:
+        print("  " + hyp_hdr[0].strip())
+        for h in grep(lines, r"alioth: hyplog: boot cpu=")[:8]:
+            print("  " + h.strip())
+        sf = grep(lines, r"alioth: hyplog: s2_fault")
+        for h in sf:
+            print("  " + h.strip())
+        if sf:
+            m = re.search(r"s2_fault (\d+) -> (\d+)\s*$", sf[-1].strip())
+            if m:
+                verdicts.append(("HYP s2 faults", m.group(2),
+                                 "last counter change seen by EL2"))
+        htext = [ln for ln in lines if "alioth: hyplog: " in ln
+                 and "phys=" not in ln and "boot cpu=" not in ln
+                 and "s2_fault" not in ln and "not enabled" not in ln
+                 and "properties missing" not in ln
+                 and "outside window" not in ln and "bad phys" not in ln
+                 and "ioremap" not in ln and "does not fit" not in ln
+                 and "ring wrapped" not in ln]
+        if htext:
+            print("  HYP log lines: %d" % len(htext))
+            for ln in htext[-12:]:
+                print("    " + ln.strip()[:160])
+            verdicts.append(("HYP log", "PRESENT", "%d lines" % len(htext)))
+        else:
+            print("  HYP log lines: none")
+    else:
+        print("  HYP log: not read (old build, or no qcom,hyplog-enabled)")
+
+    qreg = grep(lines, r"alioth: qseelog: buf=")
+    if qreg:
+        print("  " + qreg[0].strip())
+        if re.search(r"scm_ret=0 resp=0\b", qreg[0]):
+            verdicts.append(("QSEE log channel", "REGISTERED",
+                             "TZ accepted the log buffer"))
+        else:
+            verdicts.append(("QSEE log channel", "FAILED",
+                             "buffer was not registered with TZ"))
+    else:
+        print("  QSEE log: not registered (old build)")
+    qtext = [ln for ln in lines if "alioth: qseelog: " in ln
+             and "buf=" not in ln]
+    if qtext:
+        print("  QSEE log lines: %d" % len(qtext))
+        for ln in qtext[-16:]:
+            print("    " + ln.strip()[:160])
+        verdicts.append(("QSEE log", "PRESENT", "%d lines" % len(qtext)))
+    elif qreg:
+        print("  QSEE log lines: none (TZ wrote nothing)")
+
+    for h in grep(lines, r"alioth: tzdiag: "):
+        print("  " + h.strip())
+    for h in grep(lines, r"alioth: tzlog: ring pos")[:1]:
+        print("  " + h.strip())
 
     section("3c hang samples (v2 CRC-checked; v1 legacy best-effort)")
     hang = parse_hang_blob(blob[HANG_OFF:HANG_OFF + HANG_BYTES])
