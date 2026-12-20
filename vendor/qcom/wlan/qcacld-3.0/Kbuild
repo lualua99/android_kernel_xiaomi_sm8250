@@ -61,6 +61,9 @@ include $(WLAN_ROOT)/configs/$(patsubst "%",%,$(CONFIG_QCA_CLD_WLAN_PROFILE))_de
 # Force-included for every object in this Kbuild so that the few interfaces
 # whose shape changed keep their 4.19 call sites; see the header itself.
 ccflags-y += -include $(srctree)/vendor/qcom/wlan/compat/include/wlan_vendor_compat.h
+# Vendor 4.19 code relies on implicit switch fallthrough (gcc default);
+# clang -Werror flags 52 such sites.  Behaviour is unchanged.
+ccflags-y += -Wno-implicit-fallthrough
 
 ############ UAPI ############
 UAPI_DIR :=	uapi

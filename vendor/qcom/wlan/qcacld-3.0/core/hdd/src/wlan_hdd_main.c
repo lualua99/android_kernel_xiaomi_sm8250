@@ -4372,7 +4372,7 @@ static int __hdd_set_mac_address(struct net_device *dev, void *addr)
 
 	hdd_update_dynamic_mac(hdd_ctx, &adapter->mac_addr, &mac_addr);
 	memcpy(&adapter->mac_addr, psta_mac_addr->sa_data, ETH_ALEN);
-	memcpy(dev->dev_addr, psta_mac_addr->sa_data, ETH_ALEN);
+	eth_hw_addr_set(dev, psta_mac_addr->sa_data);
 
 	hdd_exit();
 	return qdf_ret_status;
@@ -4995,7 +4995,7 @@ hdd_alloc_station_adapter(struct hdd_context *hdd_ctx, tSirMacAddr mac_addr,
 	/* Init the net_device structure */
 	strlcpy(dev->name, name, IFNAMSIZ);
 
-	qdf_mem_copy(dev->dev_addr, mac_addr, sizeof(tSirMacAddr));
+	eth_hw_addr_set(dev, mac_addr);
 	qdf_mem_copy(adapter->mac_addr.bytes, mac_addr, sizeof(tSirMacAddr));
 	dev->watchdog_timeo = HDD_TX_TIMEOUT;
 
@@ -7648,14 +7648,14 @@ static void hdd_connect_done(struct net_device *dev, const u8 *bssid,
 		fils_params.status = WLAN_STATUS_UNSPECIFIED_FAILURE;
 	} else {
 		fils_params.status = status;
-		fils_params.bssid = bssid;
+		fils_params.links[0].bssid = bssid;
 		fils_params.timeout_reason =
 				hdd_convert_timeout_reason(timeout_reason);
 		fils_params.req_ie = req_ie;
 		fils_params.req_ie_len = req_ie_len;
 		fils_params.resp_ie = resp_ie;
 		fils_params.resp_ie_len = resp_ie_len;
-		fils_params.bss = bss;
+		fils_params.links[0].bss = bss;
 		hdd_populate_fils_params(&fils_params, roam_fils_params->kek,
 					 roam_fils_params->kek_len,
 					 roam_fils_params->fils_pmk,

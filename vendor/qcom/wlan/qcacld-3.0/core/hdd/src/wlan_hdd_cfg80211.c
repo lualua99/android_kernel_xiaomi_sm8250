@@ -17164,11 +17164,15 @@ static int __wlan_hdd_cfg80211_change_iface(struct wiphy *wiphy,
 				 * a randomized MAC address of the
 				 * form 02:1A:11:Fx:xx:xx
 				 */
-				get_random_bytes(&ndev->dev_addr[3], 3);
-				ndev->dev_addr[0] = 0x02;
-				ndev->dev_addr[1] = 0x1A;
-				ndev->dev_addr[2] = 0x11;
-				ndev->dev_addr[3] |= 0xF0;
+				u8 random_mac[QDF_MAC_ADDR_SIZE];
+
+				memcpy(random_mac, ndev->dev_addr, QDF_MAC_ADDR_SIZE);
+				get_random_bytes(&random_mac[3], 3);
+				random_mac[0] = 0x02;
+				random_mac[1] = 0x1A;
+				random_mac[2] = 0x11;
+				random_mac[3] |= 0xF0;
+				eth_hw_addr_set(ndev, random_mac);
 				memcpy(adapter->mac_addr.bytes, ndev->dev_addr,
 				       QDF_MAC_ADDR_SIZE);
 				pr_info("wlan: Generated HotSpot BSSID "
@@ -17761,6 +17765,7 @@ static int __wlan_hdd_cfg80211_add_key(struct wiphy *wiphy,
 
 static int wlan_hdd_cfg80211_add_key(struct wiphy *wiphy,
 				     struct net_device *ndev,
+				     int link_id,
 				     u8 key_index, bool pairwise,
 				     const u8 *mac_addr,
 				     struct key_params *params)
@@ -17881,6 +17886,7 @@ static int __wlan_hdd_cfg80211_get_key(struct wiphy *wiphy,
 
 static int wlan_hdd_cfg80211_get_key(struct wiphy *wiphy,
 				     struct net_device *ndev,
+				     int link_id,
 				     u8 key_index, bool pairwise,
 				     const u8 *mac_addr, void *cookie,
 				     void (*callback)(void *cookie,
@@ -17947,6 +17953,7 @@ static int __wlan_hdd_cfg80211_del_key(struct wiphy *wiphy,
  */
 static int wlan_hdd_cfg80211_del_key(struct wiphy *wiphy,
 					struct net_device *dev,
+					int link_id,
 					u8 key_index,
 					bool pairwise, const u8 *mac_addr)
 {
@@ -18040,6 +18047,7 @@ static int __wlan_hdd_cfg80211_set_default_key(struct wiphy *wiphy,
 
 static int wlan_hdd_cfg80211_set_default_key(struct wiphy *wiphy,
 					     struct net_device *ndev,
+					     int link_id,
 					     u8 key_index,
 					     bool unicast, bool multicast)
 {
@@ -21900,6 +21908,7 @@ static int __wlan_hdd_set_default_mgmt_key(struct wiphy *wiphy,
  */
 static int wlan_hdd_set_default_mgmt_key(struct wiphy *wiphy,
 					   struct net_device *netdev,
+					   int link_id,
 					   u8 key_index)
 {
 	int errno;
@@ -23625,6 +23634,7 @@ __wlan_hdd_cfg80211_set_ap_channel_width(struct wiphy *wiphy,
 static int
 wlan_hdd_cfg80211_set_ap_channel_width(struct wiphy *wiphy,
 				       struct net_device *dev,
+				       unsigned int link_id,
 				       struct cfg80211_chan_def *chandef)
 {
 	int errno;

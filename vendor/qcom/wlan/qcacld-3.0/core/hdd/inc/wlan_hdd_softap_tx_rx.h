@@ -65,7 +65,7 @@ QDF_STATUS hdd_softap_ipa_start_xmit(qdf_nbuf_t nbuf, qdf_netdev_t dev);
  *
  * Return: None
  */
-void hdd_softap_tx_timeout(struct net_device *dev);
+void hdd_softap_tx_timeout(struct net_device *dev, unsigned int txqueue);
 
 /**
  * hdd_softap_init_tx_rx() - Initialize Tx/Rx module

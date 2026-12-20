@@ -804,7 +804,7 @@ static void __hdd_softap_tx_timeout(struct net_device *dev)
 	}
 }
 
-void hdd_softap_tx_timeout(struct net_device *net_dev)
+void hdd_softap_tx_timeout(struct net_device *net_dev, unsigned int txqueue)
 {
 	struct osif_vdev_sync *vdev_sync;
 
@@ -1388,7 +1388,7 @@ QDF_STATUS hdd_softap_stop_bss(struct hdd_adapter *adapter)
 				      adapter->device_mode,
 				      adapter->vdev_id,
 				      WLAN_IPA_AP_DISCONNECT,
-				      adapter->dev->dev_addr) !=
+				      (uint8_t *)adapter->dev->dev_addr) !=
 		    QDF_STATUS_SUCCESS)
 			hdd_err("WLAN_AP_DISCONNECT event failed");
 	}

@@ -585,7 +585,7 @@ CONFIG_TRACE_RECORD_FEATURE := y
 CONFIG_WLAN_DFS_MASTER_ENABLE := y
 
 #Flag to enable WEXT support for STA/AP/P2P interfaces
-CONFIG_WLAN_WEXT_SUPPORT_ENABLE := y
+CONFIG_WLAN_WEXT_SUPPORT_ENABLE := n
 
 #Flag to enable nud tracking feature
 CONFIG_WLAN_NUD_TRACKING := y

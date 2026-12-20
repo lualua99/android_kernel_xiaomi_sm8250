@@ -1336,7 +1336,7 @@ static void __hdd_tx_timeout(struct net_device *dev)
  *
  * Return: none
  */
-void hdd_tx_timeout(struct net_device *net_dev)
+void hdd_tx_timeout(struct net_device *net_dev, unsigned int txqueue)
 {
 	struct osif_vdev_sync *vdev_sync;
 
