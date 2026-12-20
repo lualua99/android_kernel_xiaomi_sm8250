@@ -603,6 +603,42 @@ done_unlock:
 	return ret;
 }
 
+/*
+ * alioth: 4.19 include/linux/dma-iommu.h exported iommu_dma_reserve_iova();
+ * 6.1 removed that header and the helper.  The camera techpack still calls it
+ * to keep a context bank's secure/discard carveout out of the IOVA
+ * allocator, so restore the same semantics on top of the (unchanged)
+ * iova_domain embedded in struct iommu_dma_cookie.
+ */
+int iommu_dma_reserve_iova(struct device *dev, dma_addr_t base, u64 size)
+{
+	struct iommu_domain *domain;
+	struct iommu_dma_cookie *cookie;
+	struct iova_domain *iovad;
+	unsigned long pfn_lo, pfn_hi;
+
+	if (!size)
+		return -EINVAL;
+
+	domain = iommu_get_domain_for_dev(dev);
+	if (!domain || !domain->iova_cookie)
+		return -EINVAL;
+
+	cookie = domain->iova_cookie;
+	if (cookie->type != IOMMU_DMA_IOVA_COOKIE)
+		return -EINVAL;
+
+	iovad = &cookie->iovad;
+	/* iova will be freed automatically by put_iova_domain() */
+	pfn_lo = iova_pfn(iovad, base);
+	pfn_hi = iova_pfn(iovad, base + size - 1);
+	if (!reserve_iova(iovad, pfn_lo, pfn_hi))
+		return -EINVAL;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(iommu_dma_reserve_iova);
+
 /**
  * dma_info_to_prot - Translate DMA API directions and attributes to IOMMU API
  *                    page flags.

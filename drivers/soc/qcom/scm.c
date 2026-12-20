@@ -473,7 +473,7 @@ EXPORT_SYMBOL(scm_get_version);
 #define SCM_IO_READ	0x1
 #define SCM_IO_WRITE	0x2
 
-u32 scm_io_read(phys_addr_t address)
+int scm_io_read(phys_addr_t address, u32 *val)
 {
 	struct scm_desc desc = {
 		.args[0] = address,
@@ -482,19 +482,23 @@ u32 scm_io_read(phys_addr_t address)
 	int ret;
 
 	/*
-	 * Do not drop the SMC's return value.  The only caller today is the
-	 * camera techpack's CPAS TCSR errata workaround, which does
-	 * read-modify-write: if the read silently came back as 0 (desc.ret[0]
-	 * is unset when the call failed), that workaround would write a bogus
-	 * value into a TCSR register.  Warn loudly so at least the failure is
-	 * visible in the log; the caller still owns the decision of what to do.
+	 * 4.19 returned desc.ret[0] without looking at the SMC result, so a
+	 * failed read came back as 0 and the camera CPAS TCSR errata
+	 * workaround then wrote a bogus read-modify-write value.  Keep the
+	 * error visible to the caller: return the SMC status and only fill
+	 * *val on success.
 	 */
 	ret = scm_call2_atomic(SCM_SIP_FNID(SCM_SVC_IO, SCM_IO_READ), &desc);
-	if (ret)
-		pr_warn_ratelimited("alioth: scm_io_read(%pa) failed: %d, value is not valid\n",
+	if (ret) {
+		pr_warn_ratelimited("alioth: scm_io_read(%pa) failed: %d\n",
 				    &address, ret);
+		return ret;
+	}
 
-	return desc.ret[0];
+	if (val)
+		*val = desc.ret[0];
+
+	return 0;
 }
 EXPORT_SYMBOL(scm_io_read);
 

@@ -611,9 +611,21 @@ static int cam_cpastop_poweron(struct cam_hw_info *cpas_hw)
 	}
 
 	if (errata_wa->enable) {
-		reg_val = scm_io_read(errata_wa->data.reg_info.offset);
+		int rc;
+
+		rc = scm_io_read(errata_wa->data.reg_info.offset, &reg_val);
+		if (rc) {
+			CAM_ERR(CAM_CPAS,
+				"TCSR errata scm_io_read failed: %d", rc);
+			return rc;
+		}
 		reg_val |= errata_wa->data.reg_info.value;
-		scm_io_write(errata_wa->data.reg_info.offset, reg_val);
+		rc = scm_io_write(errata_wa->data.reg_info.offset, reg_val);
+		if (rc) {
+			CAM_ERR(CAM_CPAS,
+				"TCSR errata scm_io_write failed: %d", rc);
+			return rc;
+		}
 	}
 
 	return 0;

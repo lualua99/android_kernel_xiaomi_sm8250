@@ -70,29 +70,20 @@ static inline struct dma_buf *ion_alloc(size_t len, unsigned int heap_id_mask,
  * 3) iommu_dma_enable_best_fit_algo() / iommu_dma_reserve_iova()
  *
  * 4.19 include/linux/dma-iommu.h exported these two hooks into the IOMMU-DMA
- * layer.  6.1 deleted that header; the IOMMU-DMA internals moved into
- * drivers/iommu/dma-iommu.c and are no longer callable from drivers.
+ * layer.  6.1 deleted that header.
  *
- *   - iommu_dma_enable_best_fit_algo(dev) only flips the iova allocator from
- *     "first fit" to "best fit".  Allocation policy, not correctness.
  *   - iommu_dma_reserve_iova(dev, base, size) marks an iova window as
- *     unavailable.  cam_smmu uses it to keep cb->discard_iova_start (the
- *     secure/CMS carveout) out of the allocator.
- *
- * Both are no-ops here: phase 1 has no secure carveout to protect, and the
- * whole secure path is phase 2 anyway.  Risk is recorded in
- * notes/cam-port.md - once a CMS/secure context bank is brought up this has
- * to become a real iova reservation, or the secure buffer can land inside the
- * discard window.
+ *     unavailable; cam_smmu uses it to keep cb->discard_iova_start (the
+ *     secure/CMS carveout) out of the allocator.  It is restored in
+ *     drivers/iommu/dma-iommu.c and declared in <linux/iommu.h>, so the call
+ *     resolves to the real implementation.
+ *   - iommu_dma_enable_best_fit_algo(dev) only selected an iova allocation
+ *     policy hint; the policy knob was dropped upstream.  Allocation order is
+ *     not a correctness requirement, while the reserve window below is, so
+ *     this stays a documented no-op.
  */
 static inline void iommu_dma_enable_best_fit_algo(struct device *dev)
 {
-}
-
-static inline int iommu_dma_reserve_iova(struct device *dev, dma_addr_t base,
-					 u64 size)
-{
-	return 0;
 }
 
 /*
