@@ -2566,6 +2566,7 @@ static int adreno_stop(struct kgsl_device *device)
 	if (!test_bit(ADRENO_DEVICE_STARTED, &adreno_dev->priv))
 		return 0;
 
+	ALIOTH_RESET_NOTE(60);
 	error = gmu_core_dev_oob_set(device, oob_gpu);
 	if (error) {
 		gmu_core_dev_oob_clear(device, oob_gpu);
@@ -2573,6 +2574,7 @@ static int adreno_stop(struct kgsl_device *device)
 			error = -EINVAL;
 			goto no_gx_power;
 	}
+	ALIOTH_RESET_NOTE(61);
 
 	kgsl_pwrscale_update_stats(device);
 
@@ -2583,9 +2585,11 @@ static int adreno_stop(struct kgsl_device *device)
 
 	/* Save physical performance counter values before GPU power down*/
 	adreno_perfcounter_save(adreno_dev);
+	ALIOTH_RESET_NOTE(62);
 
 	gmu_core_dev_prepare_stop(device);
 	gmu_core_dev_oob_clear(device, oob_gpu);
+	ALIOTH_RESET_NOTE(63);
 
 	/*
 	 * Saving perfcounters will use an OOB to put the GMU into
@@ -2593,7 +2597,7 @@ static int adreno_stop(struct kgsl_device *device)
 	 * GMU to return to the lowest idle level. This is
 	 * because some idle level transitions require VBIF and MMU.
 	 */
-
+	ALIOTH_RESET_NOTE(64);
 	if (!error && gmu_core_dev_wait_for_lowest_idle(device)) {
 		gmu_core_snapshot(device);
 		/*
@@ -2604,13 +2608,17 @@ static int adreno_stop(struct kgsl_device *device)
 		 */
 		error = -EINVAL;
 	}
+	ALIOTH_RESET_NOTE(65);
 
 	adreno_clear_pending_transactions(device);
+	ALIOTH_RESET_NOTE(66);
 
 no_gx_power:
 	adreno_dispatcher_stop(adreno_dev);
+	ALIOTH_RESET_NOTE(67);
 
 	adreno_ringbuffer_stop(adreno_dev);
+	ALIOTH_RESET_NOTE(68);
 
 	if (!IS_ERR_OR_NULL(adreno_dev->gpu_llc_slice))
 		llcc_slice_deactivate(adreno_dev->gpu_llc_slice);
@@ -2629,6 +2637,7 @@ no_gx_power:
 		adreno_deassert_gbif_halt(adreno_dev);
 
 	kgsl_mmu_stop(&device->mmu);
+	ALIOTH_RESET_NOTE(69);
 
 	/*
 	 * At this point, MMU is turned off so we can safely
@@ -2641,6 +2650,7 @@ no_gx_power:
 			KGSL_GPU_CFG_PATH_OFF);
 
 	clear_bit(ADRENO_DEVICE_STARTED, &adreno_dev->priv);
+	ALIOTH_RESET_NOTE(70);
 
 	return error;
 }
@@ -3380,6 +3390,7 @@ int adreno_spin_idle(struct adreno_device *adreno_dev, unsigned int timeout)
 {
 	unsigned long wait = jiffies + msecs_to_jiffies(timeout);
 
+	ALIOTH_RESET_NOTE(55);
 	do {
 		/*
 		 * If we fault, stop waiting and return an error. The dispatcher
@@ -3388,11 +3399,15 @@ int adreno_spin_idle(struct adreno_device *adreno_dev, unsigned int timeout)
 		 * will never come.
 		 */
 
-		if (adreno_gpu_fault(adreno_dev) != 0)
+		if (adreno_gpu_fault(adreno_dev) != 0) {
+			ALIOTH_RESET_NOTE(58);
 			return -EDEADLK;
+		}
 
-		if (adreno_isidle(KGSL_DEVICE(adreno_dev)))
+		if (adreno_isidle(KGSL_DEVICE(adreno_dev))) {
+			ALIOTH_RESET_NOTE(56);
 			return 0;
+		}
 
 	} while (time_before(jiffies, wait));
 
@@ -3401,12 +3416,17 @@ int adreno_spin_idle(struct adreno_device *adreno_dev, unsigned int timeout)
 	 * without checking if the gpu is idle. check one last time before we
 	 * return failure.
 	 */
-	if (adreno_gpu_fault(adreno_dev) != 0)
+	if (adreno_gpu_fault(adreno_dev) != 0) {
+		ALIOTH_RESET_NOTE(58);
 		return -EDEADLK;
+	}
 
-	if (adreno_isidle(KGSL_DEVICE(adreno_dev)))
+	if (adreno_isidle(KGSL_DEVICE(adreno_dev))) {
+		ALIOTH_RESET_NOTE(56);
 		return 0;
+	}
 
+	ALIOTH_RESET_NOTE(57);
 	return -ETIMEDOUT;
 }
 
@@ -3431,6 +3451,7 @@ int kgsl_adreno_idle(struct kgsl_device *device)
 	if (WARN_ON(!mutex_is_locked(&device->mutex)))
 		return -EDEADLK;
 
+	ALIOTH_RESET_NOTE(54);
 	/* Check if we are already idle before idling dispatcher */
 	if (adreno_isidle(device))
 		return 0;

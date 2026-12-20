@@ -1927,6 +1927,7 @@ static void gmu_stop(struct kgsl_device *device)
 
 	if (!test_bit(GMU_CLK_ON, &device->gmu_core.flags))
 		return;
+	ALIOTH_RESET_NOTE(71);
 
 	/* Force suspend if gmu is already in fault */
 	if (test_bit(GMU_FAULT, &device->gmu_core.flags)) {
@@ -1937,28 +1938,34 @@ static void gmu_stop(struct kgsl_device *device)
 	/* Wait for the lowest idle level we requested */
 	if (gmu_core_dev_wait_for_lowest_idle(device))
 		goto error;
+	ALIOTH_RESET_NOTE(72);
 
 	ret = gmu_dev_ops->rpmh_gpu_pwrctrl(device,
 			GMU_NOTIFY_SLUMBER, 0, 0);
 	if (ret)
 		goto error;
+	ALIOTH_RESET_NOTE(73);
 
 	if (gmu_dev_ops->wait_for_gmu_idle &&
 			gmu_dev_ops->wait_for_gmu_idle(device))
 		goto error;
+	ALIOTH_RESET_NOTE(74);
 
 	/* Pending message in all queues are abandoned */
 	gmu_dev_ops->irq_disable(device);
 	hfi_stop(gmu);
+	ALIOTH_RESET_NOTE(75);
 
 	gmu_dev_ops->rpmh_gpu_pwrctrl(device, GMU_FW_STOP, 0, 0);
 	gmu_disable_clks(device);
 	gmu_disable_gdsc(device);
+	ALIOTH_RESET_NOTE(76);
 
 	msm_bus_scale_client_update_request(gmu->pcl, 0);
 	return;
 
 error:
+	ALIOTH_RESET_NOTE(77);
 	dev_err(&gmu->pdev->dev, "Failed to stop GMU\n");
 	gmu_core_snapshot(device);
 	/*

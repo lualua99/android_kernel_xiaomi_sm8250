@@ -6,6 +6,8 @@
 #ifndef __ADRENO_H
 #define __ADRENO_H
 
+#include <linux/alioth_probe.h>
+
 #include "adreno_dispatch.h"
 #include "adreno_drawctxt.h"
 #include "adreno_perfcounter.h"
@@ -1426,6 +1428,9 @@ static inline unsigned int adreno_gpu_fault(struct adreno_device *adreno_dev)
 static inline void adreno_set_gpu_fault(struct adreno_device *adreno_dev,
 	int state)
 {
+	if (!atomic_read(&adreno_dev->dispatcher.fault))
+		ALIOTH_RESET_NOTE(42);
+
 	/* only set the fault bit w/o overwriting other bits */
 	atomic_or(state, &adreno_dev->dispatcher.fault);
 

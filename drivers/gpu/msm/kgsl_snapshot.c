@@ -3,6 +3,7 @@
  * Copyright (c) 2012-2020, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/alioth_probe.h>
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/utsname.h>
@@ -656,6 +657,7 @@ void kgsl_device_snapshot(struct kgsl_device *device,
 	struct timespec64 boot;
 	phys_addr_t pa;
 
+	ALIOTH_RESET_NOTE(41);
 	set_isdb_breakpoint_registers(device);
 
 	if (device->snapshot_memory.ptr == NULL) {

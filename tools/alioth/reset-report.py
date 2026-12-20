@@ -937,7 +937,60 @@ def main():
                       3: "deassert_pshold, before the write",
                       4: "deassert_pshold, write returned",
                       5: "PS_HOLD write skipped (NO_PSHOLD)",
-                      9: "boot self-test (not a reset)"}
+                      9: "boot self-test (not a reset)",
+                      20: "kgsl open-stage enter",
+                      21: "kgsl open-stage private-create",
+                      22: "kgsl open-stage device-open",
+                      23: "kgsl open-stage process-private",
+                      24: "kgsl open-stage ftbl-init",
+                      25: "kgsl open-stage ftbl-start",
+                      26: "kgsl open-stage adreno-start",
+                      27: "kgsl open-stage pwr-aware",
+                      28: "kgsl open-stage gbif-halt",
+                      29: "kgsl open-stage gpu-fault",
+                      30: "kgsl open-stage rb-global",
+                      31: "kgsl open-stage mmu-start",
+                      32: "kgsl open-stage oob-set",
+                      33: "kgsl open-stage hfi-start",
+                      34: "kgsl open-stage state-active",
+                      35: "kgsl open-stage active-count-put",
+                      36: "kgsl open-stage device-open-done",
+                      37: "kgsl open success",
+                      38: "kgsl close",
+                      41: "kgsl snapshot (gpu fault)",
+                      42: "gpu fault bit set",
+                      43: "kgsl state INIT", 44: "kgsl state AWARE",
+                      45: "kgsl state ACTIVE", 46: "kgsl state NAP",
+                      47: "kgsl state SLUMBER",
+                      48: "kgsl state SUSPEND", 49: "kgsl state RESET",
+                      50: "_slumber after enable",
+                      51: "_slumber after idle wait",
+                      52: "_slumber after adreno_stop",
+                      53: "_slumber after disable",
+                      54: "kgsl_adreno_idle entry",
+                      55: "adreno_spin_idle entry",
+                      56: "adreno_spin_idle -> idle",
+                      57: "adreno_spin_idle TIMEOUT",
+                      58: "adreno_spin_idle -> gpu fault",
+                      59: "HFI timeout",
+                      60: "adreno_stop entry",
+                      61: "adreno_stop after oob_set",
+                      62: "adreno_stop after perfcounter_save",
+                      63: "adreno_stop after oob_clear",
+                      64: "adreno_stop before wait_for_lowest_idle",
+                      65: "adreno_stop after wait_for_lowest_idle",
+                      66: "adreno_stop after clear_pending_transactions",
+                      67: "adreno_stop after dispatcher_stop",
+                      68: "adreno_stop after ringbuffer_stop",
+                      69: "adreno_stop after mmu_stop",
+                      70: "adreno_stop done",
+                      71: "gmu_stop entry",
+                      72: "gmu_stop after lowest_idle",
+                      73: "gmu_stop after rpmh SLUMBER",
+                      74: "gmu_stop after wait_for_gmu_idle",
+                      75: "gmu_stop after hfi_stop",
+                      76: "gmu_stop after clks/gdsc off",
+                      77: "gmu_stop FAILED (error path)"}
         codes = []
         for h in sreset[-4:]:
             m = re.search(r"code=(\d+) cpu=(\d+)(?: t=(\d+)ms)?", h)
@@ -945,8 +998,14 @@ def main():
             t = m.group(3)
             if code != 9:      # 9 is the boot-time self-test, not a reset
                 codes.append(code)
+            if code in note_names:
+                name = note_names[code]
+            elif 100 <= code <= 199:
+                name = "kgsl open FAILED errno=%d" % (code - 100)
+            else:
+                name = "code %d" % code
             print("  -> note code=%d (%s) cpu=%d%s%s" %
-                  (code, note_names.get(code, "code %d" % code), cpu,
+                  (code, name, cpu,
                    " t=%sms" % t if t else "",
                    "  [record torn, verify]" if "torn" in h else ""))
         if 5 in codes:

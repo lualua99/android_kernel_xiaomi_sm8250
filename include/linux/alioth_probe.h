@@ -364,7 +364,16 @@ static inline int alioth_qsee_log_poll(char *out, size_t max)
  * transaction, so the panic path (IRQs off, other CPUs stopped) cannot tear
  * it: 1 = panic, 2 = machine_restart(), 3 = deassert_pshold() before the
  * write, 4 = after the write returned (the write did not power the PMIC
- * down).  The next boot reads the note back and names the writer.
+ * down), 5 = NO_PSHOLD skip, 9 = boot self-test.  The next boot reads the
+ * note back and names the writer.
+ *
+ * The same slot doubles as a progress note once the kmsg snapshot writer has
+ * wedged: 20..36 = kgsl open-stage steps, 37 = kgsl open success, 38 = kgsl
+ * close, 41 = kgsl snapshot (gpu fault), 42 = gpu fault bit set, 43..49 =
+ * kgsl power state INIT/AWARE/ACTIVE/NAP/SLUMBER/SUSPEND/RESET, 50..53 =
+ * _slumber steps, 54..58 = kgsl_adreno_idle/adreno_spin_idle steps, 59 = HFI
+ * timeout, 60..70 = adreno_stop steps, 71..77 = gmu_stop steps, 100+errno =
+ * kgsl open failed.
  */
 extern void alioth_reset_note(u8 code);
 

@@ -3,6 +3,7 @@
  * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/alioth_probe.h>
 #include <linux/delay.h>
 /*
  * 6.1: this file uses struct tasklet_struct / irqreturn_t / IRQ_HANDLED and
@@ -301,6 +302,7 @@ static int poll_adreno_gmu_reg(struct adreno_device *adreno_dev,
 	dev_err(&gmu->pdev->dev,
 			"Timed out waiting for HFI response. Wait start=%llx end=%llx\n",
 			ts1, ts2);
+	ALIOTH_RESET_NOTE(59);
 
 	return -ETIMEDOUT;
 }
@@ -331,6 +333,7 @@ static int hfi_send_cmd(struct gmu_device *gmu, uint32_t queue_idx,
 		dev_err(&gmu->pdev->dev,
 		"Timed out waiting on ack for 0x%8.8x (id %d, sequence %d)\n",
 		cmd[0], MSG_HDR_GET_ID(*cmd), MSG_HDR_GET_SEQNUM(*cmd));
+		ALIOTH_RESET_NOTE(59);
 		return rc;
 	}
 

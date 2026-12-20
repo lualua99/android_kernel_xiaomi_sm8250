@@ -4574,6 +4574,15 @@ static bool alioth_kgsl_is_tgid(int tgid)
  */
 void alioth_kgsl_open(int tgid, int ret)
 {
+	unsigned int err = ret < 0 ? (unsigned int)-ret : 0;
+
+	/* Reset note: 37 = success, 100+errno = failure (both survive a reset
+	 * even after the partition writer has wedged). */
+	if (!ret)
+		alioth_reset_note(37);
+	else
+		alioth_reset_note((u8)(100 + min_t(unsigned int, err, 99)));
+
 	if (ret && !alioth_kgsl_want_trace(ret, true))
 		return;
 
@@ -4586,6 +4595,8 @@ void alioth_kgsl_open(int tgid, int ret)
 
 void alioth_kgsl_close(int tgid, int ret)
 {
+	alioth_reset_note(38);
+
 	if (!alioth_kgsl_want_trace(ret, true))
 		return;
 
@@ -4620,8 +4631,41 @@ void alioth_kgsl_probe(const char *stage, long ret)
  * before the call they name, so the last one in a dump is the stage that hung.
  * Removed together with the rest of the forensic probes (AGENTS 6.3).
  */
+static u8 alioth_kgsl_stage_code(const char *stage)
+{
+	static const struct {
+		const char *name;
+		u8 code;
+	} map[] = {
+		{ "enter", 20 }, { "private-create", 21 },
+		{ "device-open", 22 }, { "process-private", 23 },
+		{ "ftbl-init", 24 }, { "ftbl-start", 25 },
+		{ "adreno-start", 26 }, { "pwr-aware", 27 },
+		{ "gbif-halt", 28 }, { "gpu-fault", 29 },
+		{ "rb-global", 30 }, { "mmu-start", 31 },
+		{ "oob-set", 32 }, { "hfi-start", 33 },
+		{ "state-active", 34 }, { "active-count-put", 35 },
+		{ "device-open-done", 36 },
+	};
+	unsigned int i;
+
+	if (!stage)
+		return 0;
+	for (i = 0; i < ARRAY_SIZE(map); i++)
+		if (!strcmp(stage, map[i].name))
+			return map[i].code;
+	return 0;
+}
+
 void alioth_kgsl_open_stage(const char *stage)
 {
+	u8 code = alioth_kgsl_stage_code(stage);
+
+	/* The kmsg snapshot writer stalls around the time the GPU starts, so
+	 * mirror the stage into the 8 B SDAM reset note (ver=18) as well: the
+	 * next boot prints the last code reached even if nothing else landed. */
+	if (code)
+		alioth_reset_note(code);
 	pr_info("alioth: kgsl open-stage %s pid=%d comm=%s\n",
 		stage ? stage : "?", task_pid_nr(current), current->comm);
 }
@@ -6075,11 +6119,16 @@ static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu)
  * time the next boot reads it.  Polling it here is the only way to catch
  * it.
  *
- * [0]=0xA5 [1]=13 [2..4]=t_ms (24 bit LE) [5]=RT_STS [6]=crc8 over 0..5. */
+ * [0]=0xA5 [1]=22 [2..4]=t_ms (24 bit LE) [5]=RT_STS [6]=crc8 over 0..5.
+ *
+ * ver=22: t_ms is ktime_get_ns()/1e6 (not jiffies).  With the jiffies clock a
+ * stopped tick freezes the recorded time even while this thread (which spins
+ * on CNTVCT) still writes; ktime keeps advancing in that case and tells
+ * "jiffies froze" apart from "this thread stopped".  ver=13 is still read. */
 static void alioth_sdam_put_live(u32 tick_mask)
 {
 	u8 buf[ALIOTH_SDAM_LIVE_LEN];
-	u32 t_ms = alioth_boot_ms();
+	u32 t_ms = (u32)(div_u64(ktime_get_ns(), NSEC_PER_MSEC));
 	int rt_sts = alioth_pon_rt_sts();
 	u32 sample = rt_sts < 0 ? 0xff : (u32)rt_sts;
 
@@ -6109,7 +6158,7 @@ static void alioth_sdam_put_live(u32 tick_mask)
 
 	alioth_sdam_slot_live_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 13;
+	buf[1] = 22;
 	buf[2] = (u8)t_ms;
 	buf[3] = (u8)(t_ms >> 8);
 	buf[4] = (u8)(t_ms >> 16);
@@ -6868,17 +6917,18 @@ static void alioth_sdam_report(void)
 			best_slot == 0 ? '1' : '2');
 	}
 
-	/* LIVE (ver=13): the liveness thread's last sample of the PMIC's
-	 * RT_STS.  bit0 KPDPWR_N_SET means the PMIC was being asked to
-	 * reset through KPDPWR when the machine died. */
+	/* LIVE (ver=13 jiffies / ver=22 ktime): the liveness thread's last
+	 * sample of the PMIC's RT_STS.  bit0 KPDPWR_N_SET means the PMIC was
+	 * being asked to reset through KPDPWR when the machine died. */
 	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_LIVE, buf, ALIOTH_SDAM_LIVE_LEN) >= 0 &&
-	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 13 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && (buf[1] == 13 || buf[1] == 22) &&
 	    alioth_sdam_crc8(buf, 6) == buf[6])
-		pr_info("alioth: slive t=%ums rt_sts=%#x%s%s\n",
+		pr_info("alioth: slive t=%ums rt_sts=%#x%s%s%s\n",
 			(u32)buf[2] | ((u32)buf[3] << 8) | ((u32)buf[4] << 16),
 			buf[5],
 			(buf[5] & 0x1) ? " KPDPWR_N_SET" : "",
-			(buf[5] & 0x20) ? " KPDPWR_RESIN_BARK_N_SET" : "");
+			(buf[5] & 0x20) ? " KPDPWR_RESIN_BARK_N_SET" : "",
+			buf[1] == 22 ? " ktime" : "");
 
 	/* Slot F: ver=10 is the kernel shutdown record (kernel_restart()/
 	 * kernel_power_off()/kernel_halt() call kmsg_dump(SHUTDOWN)), ver=14

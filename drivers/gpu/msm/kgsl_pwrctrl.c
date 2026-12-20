@@ -4,6 +4,7 @@
  * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/alioth_probe.h>
 #include <linux/msm-bus.h>
 #include <linux/msm-bus-board.h>
 #include <linux/msm_kgsl.h>
@@ -2998,10 +2999,14 @@ _slumber(struct kgsl_device *device)
 		kgsl_pwrctrl_irq(device, KGSL_PWRFLAGS_OFF);
 		/* make sure power is on to stop the device*/
 		status = kgsl_pwrctrl_enable(device);
+		ALIOTH_RESET_NOTE(50);
 		device->ftbl->suspend_context(device);
+		ALIOTH_RESET_NOTE(51);
 		device->ftbl->stop(device);
+		ALIOTH_RESET_NOTE(52);
 		kgsl_pwrctrl_clk_set_options(device, false);
 		kgsl_pwrctrl_disable(device);
+		ALIOTH_RESET_NOTE(53);
 		kgsl_pwrscale_sleep(device);
 		trace_gpu_frequency(0, 0);
 		kgsl_pwrctrl_set_state(device, KGSL_STATE_SLUMBER);
@@ -3096,6 +3101,32 @@ int kgsl_pwrctrl_change_state(struct kgsl_device *device, int state)
 
 	if (device->state == state)
 		return status;
+	/* SDAM note: last power-state transition attempted (43..49). */
+	switch (state) {
+	case KGSL_STATE_INIT:
+		ALIOTH_RESET_NOTE(43);
+		break;
+	case KGSL_STATE_AWARE:
+		ALIOTH_RESET_NOTE(44);
+		break;
+	case KGSL_STATE_ACTIVE:
+		ALIOTH_RESET_NOTE(45);
+		break;
+	case KGSL_STATE_NAP:
+		ALIOTH_RESET_NOTE(46);
+		break;
+	case KGSL_STATE_SLUMBER:
+		ALIOTH_RESET_NOTE(47);
+		break;
+	case KGSL_STATE_SUSPEND:
+		ALIOTH_RESET_NOTE(48);
+		break;
+	case KGSL_STATE_RESET:
+		ALIOTH_RESET_NOTE(49);
+		break;
+	default:
+		break;
+	}
 	kgsl_pwrctrl_request_state(device, state);
 
 	/* Work through the legal state transitions */
