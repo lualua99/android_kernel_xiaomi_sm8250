@@ -6694,11 +6694,12 @@ static void alioth_sdam_report(void)
 	 * note did not show up at 0x55 in the first two rounds while the panic
 	 * record at 0x65 did, so print the bytes instead of guessing. */
 	{
-		static const u32 dump_off[4] = { 0x40, 0x50, 0x60, 0x70 };
+		static const u32 dump_off[6] = { 0x40, 0x50, 0x60, 0x70,
+						 0x90, 0xa0 };
 		u8 raw[16];
 		u32 k;
 
-		for (k = 0; k < 4; k++) {
+		for (k = 0; k < ARRAY_SIZE(dump_off); k++) {
 			if (alioth_sdam_read_at(dump_off[k], raw,
 						sizeof(raw)) < 0)
 				continue;
@@ -6870,7 +6871,12 @@ static void alioth_sdam_report(void)
 	 * handler.  A CRC-valid record means the handler ran and sampled the
 	 * nodes; nr_valid=0 means all ERR<n>STATUS read back zero (the source
 	 * is outside the CPU's RAS coverage). */
-	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_RAS, buf, sizeof(buf)) >= 0 &&
+	{
+		int rrc = alioth_sdam_read_at(ALIOTH_SDAM_SLOT_RAS, buf,
+					      sizeof(buf));
+
+		pr_info("alioth: sras raw rc=%d %*phN\n", rrc, 16, buf);
+		if (rrc >= 0 &&
 	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 19 &&
 	    alioth_sdam_crc8(buf, 15) == buf[15])
 		pr_info("alioth: sras nr_nodes=%u nr_valid=%u mask=%#x "
@@ -6878,6 +6884,7 @@ static void alioth_sdam_report(void)
 			buf[2], buf[3], buf[4], buf[5],
 			get_unaligned_le32(buf + 6), buf[10],
 			get_unaligned_le32(buf + 11));
+	}
 
 	/* Note self-test.  The panic path writes the ver=18 record to 0x55 and
 	 * 0x5d, and three rounds produced no such record while slot F landed
