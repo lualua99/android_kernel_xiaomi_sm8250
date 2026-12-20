@@ -8,7 +8,8 @@
 #   <Image>   arch/arm64/boot/Image from CI (uncompressed, carries the
 #             "alioth.probe=", "alioth.grep=" and "alioth.opt=" fields)
 #   <gate>    1..2 decimal digits, the probe site (49 = the dump gate)
-#   <opt>     1..6 hex digits, the runtime option mask (bit20 = NO_PSHOLD)
+#   <opt>     1..8 hex digits, the runtime option mask (bit20 = NO_PSHOLD,
+#             bit24 = SKIP_LSN)
 #             bit0 NO_KGSL, bit1 NO_SPLASH, bit2 KGSL_VERBOSE, bit3 NO_TASKS
 #             bit8 HANG_SAMPLE, bit10 HB, bit11 QUIET_CONSOLE, bit12 NO_PAYLOAD
 #             bit15 CM3_STUB, bit16 NO_PARTITION_IO, bit17 NO_SDAM
@@ -64,11 +65,11 @@ esac
 OPT=${OPT#0x}
 OPT=${OPT#0X}
 case $OPT in
-''|*[!0-9a-fA-F]*) echo "opt must be 1-6 hex digits, got '$OPT'" >&2; exit 2 ;;
+''|*[!0-9a-fA-F]*) echo "opt must be 1-8 hex digits, got '$OPT'" >&2; exit 2 ;;
 esac
-[ ${#OPT} -le 6 ] || { echo "opt must fit in 6 hex digits, got '$OPT'" >&2; exit 2; }
-# Pad to at least five digits (the historical field width) and keep six when
-# the caller needs a bit above 19 (bit20 NO_PSHOLD).
+[ ${#OPT} -le 8 ] || { echo "opt must fit in 8 hex digits, got '$OPT'" >&2; exit 2; }
+# Pad to at least five digits (the historical field width) and keep the
+# caller's width up to 8 (bit20 NO_PSHOLD / bit24 SKIP_LSN need 6+).
 OPTW=${#OPT}
 [ "$OPTW" -lt 5 ] && OPTW=5
 OPTN=$(printf "%0${OPTW}x" "$((16#$OPT))")

@@ -13,7 +13,7 @@ struct task_struct;
  * so one build can be asked about any single point without rebuilding.  See
  * drivers/soc/qcom/alioth_bootlog.c for the gate itself.
  *
- * "alioth.opt=XXXXX" is the second patchable field: five hex digits of runtime
+ * "alioth.opt=XXXXXXXX" is the second patchable field: eight hex digits of runtime
  * option bits.  One image can therefore also be asked several different
  * questions (bind the GPU or not, seed the splash or not, ...) instead of
  * costing a CI round each.  tools/alioth/pack2.py writes both fields.

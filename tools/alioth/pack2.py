@@ -60,8 +60,8 @@ def parse_opt(text):
         value = int(s, 16)
     except ValueError:
         return None, f"opt '{text}' is not hexadecimal"
-    if value > 0xffffff:
-        return None, f"opt '{text}' does not fit in 24 bits"
+    if value > 0xffffffff:
+        return None, f"opt '{text}' does not fit in 32 bits"
     return value, None
 
 

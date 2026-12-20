@@ -4431,7 +4431,7 @@ static int __init alioth_gate_level(void)
  * device_initcall, which runs before alioth_bootlog_init().  Hence no lock,
  * no buffer allocation, no printk and no cached copy - just the field.
  */
-static const char alioth_opt_field[] = "alioth.opt=000000";
+static const char alioth_opt_field[] = "alioth.opt=00000000";
 
 unsigned int alioth_opt_bits(void)
 {
@@ -4444,11 +4444,12 @@ unsigned int alioth_opt_bits(void)
 	if (*p == '=')
 		p++;
 
-	/* Six digits, high nibble first (bits 0..23; bit 20 is NO_PSHOLD).
+	/* Eight digits, high nibble first (bits 0..31; bit 20 is NO_PSHOLD,
+	 * bit 24 is SKIP_LSN).
 	 * A digit that is not hex ends the parse, so an unpatched or
 	 * truncated field reads back as the digits it does contain (0 for a
 	 * field with no digits at all). */
-	for (digits = 0; digits < 6; digits++, p++) {
+	for (digits = 0; digits < 8; digits++, p++) {
 		unsigned int nibble;
 
 		if (*p >= '0' && *p <= '9')
