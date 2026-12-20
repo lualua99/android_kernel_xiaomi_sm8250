@@ -4230,10 +4230,10 @@
 			};
 
 			/*
-			 * Kept for binding completeness; CONFIG_QCOM_FASTRPC is
-			 * still =m in alioth_android_defconfig and the ADSP
-			 * compute-cb SIDs need a working apps_smmu, which this
-			 * tree does not have yet.  Inert for the audio path.
+			 * ADSP fastrpc with the vendor adsprpc SIDs
+			 * (0x1803..0x1805).  CONFIG_QCOM_FASTRPC=y and
+			 * apps_smmu now registers, so these compute Cbs can
+			 * bind; inert for the upstream audio path.
 			 */
 			fastrpc {
 				compatible = "qcom,fastrpc";
@@ -4264,54 +4264,119 @@
 		};
 	};
 
-	qcom,turing@8300000 {
-		compatible = "qcom,pil-tz-generic";
-		reg = <0x8300000 0x100000>;
+	/*
+	 * CDSP (vendor "qcom,turing@8300000"): upstream sm8250-cdsp-pas +
+	 * glink-edge, because qcom,pil-tz-generic has no driver in 6.1.
+	 * Vendor resources kept:
+	 *   reg		0x8300000 0x100000 (PAS only needs the block)
+	 *   wdog	<&intc GIC_SPI 578>
+	 *   smp2p	cdsp_smp2p_in 0..3 / out 0 (order fatal,ready,handover,stop)
+	 *   memory	&pil_cdsp_mem
+	 *   pas-id 18, smem-id 601, sysmon "cdsp", ssctl 0x17, fw cdsp.mdt are
+	 *   built into sm8250_cdsp_resource; proxy PD is CX (vendor vdd_cx).
+	 *
+	 * The fastrpc children carry the same cdsp SIDs as the vendor
+	 * msm_fastrpc node (0x1001..0x1009 mask 0x460) so the 6.1 fastrpc
+	 * driver can bind compute context banks once apps_smmu is up.
+	 */
+	cdsp: remoteproc@8300000 {
+		compatible = "qcom,sm8250-cdsp-pas";
+		reg = <0x0 0x08300000 0x0 0x10000>;
+		status = "ok";
 
-		vdd_cx-supply = <&VDD_CX_LEVEL>;
-		qcom,proxy-reg-names = "vdd_cx";
-		qcom,vdd_cx-uV-uA = <RPMH_REGULATOR_LEVEL_TURBO 100000>;
+		interrupts-extended = <&intc GIC_SPI 578 IRQ_TYPE_LEVEL_HIGH>,
+				      <&cdsp_smp2p_in 0 IRQ_TYPE_EDGE_RISING>,
+				      <&cdsp_smp2p_in 1 IRQ_TYPE_EDGE_RISING>,
+				      <&cdsp_smp2p_in 2 IRQ_TYPE_EDGE_RISING>,
+				      <&cdsp_smp2p_in 3 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "wdog",
+				  "fatal",
+				  "ready",
+				  "handover",
+				  "stop-ack";
 
 		clocks = <&clock_rpmh RPMH_CXO_CLK>;
 		clock-names = "xo";
-		qcom,proxy-clock-names = "xo";
 
-		qcom,pas-id = <18>;
-		qcom,proxy-timeout-ms = <10000>;
-		qcom,smem-id = <601>;
-		qcom,sysmon-id = <7>;
-		qcom,ssctl-instance-id = <0x17>;
-		qcom,firmware-name = "cdsp";
+		power-domains = <&rpmhpd SM8250_CX>;
+
 		memory-region = <&pil_cdsp_mem>;
-		qcom,signal-aop;
-		qcom,complete-ramdump;
 
-		qcom,msm-bus,name = "pil-cdsp";
-		qcom,msm-bus,num-cases = <2>;
-		qcom,msm-bus,num-paths = <1>;
-		qcom,msm-bus,vectors-KBps =
-			<154 10070 0 0>,
-			<154 10070 0 1>;
-
-		/* Inputs from turing */
-		interrupts-extended = <&intc GIC_SPI 578 IRQ_TYPE_LEVEL_HIGH>,
-				<&cdsp_smp2p_in 0 0>,
-				<&cdsp_smp2p_in 2 0>,
-				<&cdsp_smp2p_in 1 0>,
-				<&cdsp_smp2p_in 3 0>;
-
-		interrupt-names = "qcom,wdog",
-				"qcom,err-fatal",
-				"qcom,proxy-unvote",
-				"qcom,err-ready",
-				"qcom,stop-ack";
-
-		/* Outputs to turing */
 		qcom,smem-states = <&cdsp_smp2p_out 0>;
-		qcom,smem-state-names = "qcom,force-stop";
+		qcom,smem-state-names = "stop";
 
-		mboxes = <&qmp_aop 0>;
-		mbox-names = "cdsp-pil";
+		glink-edge {
+			interrupts-extended = <&ipcc_mproc IPCC_CLIENT_CDSP
+						      IPCC_MPROC_SIGNAL_GLINK_QMP
+						      IRQ_TYPE_EDGE_RISING>;
+			mboxes = <&ipcc_mproc IPCC_CLIENT_CDSP
+					 IPCC_MPROC_SIGNAL_GLINK_QMP>;
+			label = "cdsp";
+			qcom,remote-pid = <5>;
+
+			fastrpc {
+				compatible = "qcom,fastrpc";
+				qcom,glink-channels = "fastrpcglink-apps-dsp";
+				label = "cdsp";
+				qcom,non-secure-domain;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				compute-cb@1 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <1>;
+					iommus = <&apps_smmu 0x1001 0x0460>;
+				};
+
+				compute-cb@2 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <2>;
+					iommus = <&apps_smmu 0x1002 0x0460>;
+				};
+
+				compute-cb@3 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <3>;
+					iommus = <&apps_smmu 0x1003 0x0460>;
+				};
+
+				compute-cb@4 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <4>;
+					iommus = <&apps_smmu 0x1004 0x0460>;
+				};
+
+				compute-cb@5 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <5>;
+					iommus = <&apps_smmu 0x1005 0x0460>;
+				};
+
+				compute-cb@6 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <6>;
+					iommus = <&apps_smmu 0x1006 0x0460>;
+				};
+
+				compute-cb@7 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <7>;
+					iommus = <&apps_smmu 0x1007 0x0460>;
+				};
+
+				compute-cb@8 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <8>;
+					iommus = <&apps_smmu 0x1008 0x0460>;
+				};
+
+				compute-cb@9 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <9>;
+					iommus = <&apps_smmu 0x1009 0x0460>;
+				};
+			};
+		};
 	};
 
 	qcom,venus@aab0000 {
@@ -5036,11 +5101,10 @@
 	 * handover, stop-ack == vendor err-fatal, err-ready, proxy-unvote,
 	 * stop-ack (vendor listed them 0,2,1,3).
 	 *
-	 * No power-domains: sm8250_slpi_resource asks for "lcx"/"lmx" but this
-	 * tree has no rpmhpd provider yet, and adsp_pds_attach() tolerates a
-	 * missing domain (see qcom_q6v5_pas.c).  Until LCX/MX are voted the
-	 * authentication may succeed while SLPI stays silent - see
-	 * notes/sensors-port.md.
+	 * sm8250_slpi_resource asks for "lcx"/"lmx"; the rpmhpd provider was
+	 * added together with the ADSP node, so attach them here too (a missing
+	 * proxy PD makes adsp_pds_attach() hard-fail and the firmware never
+	 * gets its vote).
 	 */
 	slpi: remoteproc@5c00000 {
 		compatible = "qcom,sm8250-slpi-pas";
@@ -5061,6 +5125,10 @@
 
 		clocks = <&clock_rpmh RPMH_CXO_CLK>;
 		clock-names = "xo";
+
+		power-domains = <&rpmhpd SM8250_LCX>,
+				<&rpmhpd SM8250_LMX>;
+		power-domain-names = "lcx", "lmx";
 
 		memory-region = <&pil_slpi_mem>;
 
@@ -5091,10 +5159,9 @@
 			};
 
 			/*
-			 * SLPI fastrpc.  Kept for binding completeness only:
-			 * CONFIG_QCOM_FASTRPC is a module here and the compute
-			 * SIDs need a working apps_smmu, which this tree does
-			 * not have yet.  Inert for the sensor path.
+			 * SLPI fastrpc with the vendor sdsprpc SIDs
+			 * (0x541..0x543, mask 0).  The compute Cbs bind once
+			 * apps_smmu is registered.
 			 */
 			fastrpc {
 				compatible = "qcom,fastrpc";
@@ -5103,6 +5170,24 @@
 				qcom,non-secure-domain;
 				#address-cells = <1>;
 				#size-cells = <0>;
+
+				compute-cb@1 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <1>;
+					iommus = <&apps_smmu 0x0541 0x0>;
+				};
+
+				compute-cb@2 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <2>;
+					iommus = <&apps_smmu 0x0542 0x0>;
+				};
+
+				compute-cb@3 {
+					compatible = "qcom,fastrpc-compute-cb";
+					reg = <3>;
+					iommus = <&apps_smmu 0x0543 0x0>;
+				};
 			};
 		};
 	};
