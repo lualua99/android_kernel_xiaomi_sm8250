@@ -39,7 +39,13 @@
  * Kept identical to the 4.19 uapi-less vendor header so call sites do not
  * change: ENABLE_REGULATOR / DISABLE_REGULATOR / QUERY_MAX_AVAIL_CURRENT /
  * QUERY_MAX_CURRENT are the "options" bits cam_flash_core.c passes in.
+ * When the vendor LED drivers are enabled (CONFIG_LEDS_QPNP_FLASH_V2 /
+ * CONFIG_BACKLIGHT_QCOM_SPMI_WLED) defer to their real prototypes.
  */
+#if defined(CONFIG_LEDS_QPNP_FLASH_V2)
+#define SPECTRA_CAMERA_HAVE_QPNP_FLASH
+#include <linux/leds-qpnp-flash.h>
+#else
 #define ENABLE_REGULATOR		BIT(0)
 #define DISABLE_REGULATOR		BIT(1)
 #define QUERY_MAX_AVAIL_CURRENT		BIT(2)
@@ -47,9 +53,6 @@
 
 #define FLASH_LED_PREPARE_OPTIONS_MASK	GENMASK(3, 0)
 
-#if defined(SPECTRA_CAMERA_HAVE_QPNP_FLASH)
-#include <linux/leds-qpnp-flash.h>
-#else
 static inline int qpnp_flash_led_prepare(struct led_trigger *trig, int options,
 					 int *max_current)
 {
@@ -57,14 +60,8 @@ static inline int qpnp_flash_led_prepare(struct led_trigger *trig, int options,
 }
 #endif
 
-/*
- * The same 4.19 header gated wled_flash_led_prepare() on
- * CONFIG_BACKLIGHT_QCOM_SPMI_WLED, which is absent here too (this tree's
- * drivers/video/backlight is plain upstream).  cam_flash_core.c and
- * cam_flash_soc.c call it unconditionally, so 4.19 would have compiled the
- * -EINVAL stub as well.
- */
-#if defined(SPECTRA_CAMERA_HAVE_SPMI_WLED)
+#if defined(CONFIG_BACKLIGHT_QCOM_SPMI_WLED)
+#define SPECTRA_CAMERA_HAVE_SPMI_WLED
 #include <linux/backlight.h>
 int wled_flash_led_prepare(struct led_trigger *trig, int options,
 			   int *max_current);

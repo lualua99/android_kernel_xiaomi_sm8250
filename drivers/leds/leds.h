@@ -17,6 +17,29 @@ static inline int led_get_brightness(struct led_classdev *led_cdev)
 	return led_cdev->brightness;
 }
 
+/*
+ * Vendor 4.19 helper (drivers/leds/leds.h): find the LED device that was
+ * registered with @trig as its default trigger.  The QPNP flash and SPMI WLED
+ * drivers use it from qpnp_flash_led_prepare() to resolve the user-supplied
+ * trigger back to the LED they registered.
+ */
+static inline struct led_classdev *trigger_to_lcdev(struct led_trigger *trig)
+{
+	struct led_classdev *led_cdev;
+	unsigned long flags;
+
+	spin_lock_irqsave(&trig->leddev_list_lock, flags);
+	list_for_each_entry(led_cdev, &trig->led_cdevs, trig_list) {
+		if (led_cdev->default_trigger &&
+		    !strcmp(led_cdev->default_trigger, trig->name)) {
+			spin_unlock_irqrestore(&trig->leddev_list_lock, flags);
+			return led_cdev;
+		}
+	}
+	spin_unlock_irqrestore(&trig->leddev_list_lock, flags);
+	return NULL;
+}
+
 void led_init_core(struct led_classdev *led_cdev);
 void led_stop_software_blink(struct led_classdev *led_cdev);
 void led_set_brightness_nopm(struct led_classdev *led_cdev, unsigned int value);
