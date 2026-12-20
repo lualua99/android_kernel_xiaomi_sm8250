@@ -597,14 +597,31 @@ def main():
     # v1 (current) records: "sdam v1 seq=... t=...ms ... (slot A/B)".
     # The old "pmic sdam last beat=..." format is still accepted so dumps
     # from earlier builds remain readable.
-    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown|spanic) (.*)")
+    hits = grep(lines, r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown|spanic|hits) (.*)")
     if not hits:
         print("  missing: this dump predates 720c0d22f (SDAM black box)")
     else:
         for h in hits[-8:]:
-            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown|spanic) (.*)", h)
+            m = re.search(r"alioth: (?:pmic sdam|sdam v1|sdam hang|sdam merged|sdiag|slive|sdown|spanic|hits) (.*)", h)
             rest = m.group(1)
             print("  " + rest)
+            if rest.startswith("hits "):
+                hm = re.search(r"mask=(\S+) last=(\d+)(?: t=(\d+)ms)?", rest)
+                if hm:
+                    mask = int(hm.group(1), 0x10 if "x" in hm.group(1).lower() else 10)
+                    names = []
+                    for bit, name in ((0, "reg_work"), (1, "bufio_work"),
+                                      (2, "reg_disable"),
+                                      (3, "reg_logonly"), (4, "reg_disabled")):
+                        if mask & (1 << bit):
+                            names.append(name)
+                    print("  -> 31.6s work hits: %s (mask=%#x, last=%s%s)" %
+                          (", ".join(names) if names else "none", mask,
+                           hm.group(2),
+                           " t=%sms" % hm.group(3) if hm.group(3) else ""))
+                    verdicts.append(("31.6s work hits", "MEASURED",
+                                     ",".join(names) if names else "none"))
+                continue
             hang = re.search(r"seq=(\d+) t=(\d+)ms hseq=(\d+) "
                              r"miss=([0-9a-fx]+) ncpu=(\d+) "
                              r"miss_total=(\d+)", rest)

@@ -163,6 +163,7 @@ void __init alioth_probe_paint_band(u32 color, unsigned int bytes);
  * there, so the post-heartbeat window survives PS_HOLD too. */
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
+static void alioth_sdam_put_hits(void);
 static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 				  u32 esr, u32 far, bool serror,
 				  u32 pc, u8 cpu);
@@ -5745,6 +5746,11 @@ static void __init alioth_report_wdt(void)
  * (cycle count 0x81+20, cap-learn 0x91, cookie 0x95..0x98), so 0x99..0xff
  * is free; 0x9c is 16-byte aligned. */
 #define ALIOTH_SDAM_SLOT_RAS	0x9c
+/* Hit map of the candidate 31.6 s callbacks (ver=21), 8 B at 0xac:
+ * [0]=0xA5 [1]=21 [2]=hit mask [3]=last hit id [4..6]=last hit t_ms low 24
+ * [7]=crc8.  8 B is one SPMI transaction, so it survives the panic path. */
+#define ALIOTH_SDAM_SLOT_HITS	0xac
+#define ALIOTH_SDAM_HITS_LEN	8
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
@@ -5921,6 +5927,23 @@ static u32 alioth_boot_ms(void)
 	if (!alioth_boot_ms_base)
 		alioth_boot_ms_base = now;
 	return now - alioth_boot_ms_base;
+}
+
+/* Candidate 31.6 s callbacks record their progress here.  The panic and
+ * shutdown dumpers write this byte to SDAM, so the answer survives even when
+ * the printk lines that follow the hit never make it to the partition. */
+static atomic_t alioth_hit_mask = ATOMIC_INIT(0);
+static atomic_t alioth_hit_last = ATOMIC_INIT(0);
+static atomic_t alioth_hit_last_t = ATOMIC_INIT(0);
+
+void alioth_hit(unsigned int id)
+{
+	u32 t = alioth_boot_ms();
+
+	if (id < 32)
+		atomic_fetch_or(1U << id, &alioth_hit_mask);
+	atomic_set(&alioth_hit_last, (int)id);
+	atomic_set(&alioth_hit_last_t, (int)t);
 }
 
 /*
@@ -6343,6 +6366,7 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
 		return;
+	alioth_sdam_put_hits();
 	/* The shutdown record is the one write that must NOT wait for the
 	 * report: it happens at the end of this boot, long after the report
 	 * has run, and it must not be lost because the read phase was
@@ -6388,6 +6412,27 @@ static void alioth_sdam_put_shutdown(u8 reason, u8 state)
  *   (EC[31:26] + ISS[24:0], parsed from the panic text) and the FAR low
  *   32 bits go to the 4 free bytes at 0x7c.  The caller of panic() is
  *   always nmi_panic for SError (already known), so nothing is lost. */
+/* 8 B, single SPMI transaction: the hit map of the candidate works. */
+static void alioth_sdam_put_hits(void)
+{
+	u8 buf[ALIOTH_SDAM_HITS_LEN];
+	u32 t = (u32)atomic_read(&alioth_hit_last_t);
+
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_regmap)
+		return;
+	buf[0] = ALIOTH_SDAM_V1_MAGIC;
+	buf[1] = 21;
+	buf[2] = (u8)atomic_read(&alioth_hit_mask);
+	buf[3] = (u8)atomic_read(&alioth_hit_last);
+	buf[4] = (u8)t;
+	buf[5] = (u8)(t >> 8);
+	buf[6] = (u8)(t >> 16);
+	buf[7] = alioth_sdam_crc8(buf, 7);
+	regmap_bulk_write(alioth_sdam_regmap,
+			  alioth_sdam_base + ALIOTH_SDAM_SLOT_HITS, buf,
+			  sizeof(buf));
+}
+
 static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 				  u32 esr, u32 far, bool serror,
 				  u32 pc, u8 cpu)
@@ -6396,6 +6441,8 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 
 	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_regmap)
 		return;
+
+	alioth_sdam_put_hits();
 
 	alioth_sdam_slot_f_seq++;
 	buf[0] = ALIOTH_SDAM_V1_MAGIC;
@@ -6887,6 +6934,27 @@ static void alioth_sdam_report(void)
 			get_unaligned_le32(buf + 11));
 	}
 
+	/* Candidate-work hit map (ver=21 at 0xac): which of the two 30 s
+	 * delayed works (regulator cleanup / dm-bufio cleanup) and how far
+	 * into regulator_late_cleanup this boot got before the SError. */
+	{
+		int hrc = alioth_sdam_read_at(ALIOTH_SDAM_SLOT_HITS, buf,
+					      ALIOTH_SDAM_HITS_LEN);
+
+		if (hrc == ALIOTH_SDAM_HITS_LEN &&
+		    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 21 &&
+		    alioth_sdam_crc8(buf, 7) == buf[7])
+			pr_info("alioth: hits mask=%#x last=%u t=%ums\n",
+				buf[2], buf[3],
+				(u32)buf[4] | ((u32)buf[5] << 8) |
+					((u32)buf[6] << 16));
+		else if (hrc == ALIOTH_SDAM_HITS_LEN &&
+			 buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 21)
+			pr_info("alioth: hits torn crc=%#x (calc=%#x) mask=%#x last=%u\n",
+				buf[7], alioth_sdam_crc8(buf, 7), buf[2],
+				buf[3]);
+	}
+
 	/* Note self-test.  The panic path writes the ver=18 record to 0x55 and
 	 * 0x5d, and three rounds produced no such record while slot F landed
 	 * fine.  Write the same record once here, in normal context with the
@@ -7341,6 +7409,23 @@ static int alioth_hb_thread(void *unused)
 	return 0;
 }
 
+/*
+ * Auto-exit for the 31.6 s source A/B: if the SError is gone, a round would
+ * otherwise stay alive indefinitely and the host tracker would time out.
+ * At 75 s call kernel_restart(), which writes the ver=10 shutdown record to
+ * slot F (sdown) -- the next boot then reports "sdown" instead of "spanic".
+ */
+#define ALIOTH_AUTO_EXIT_MS	75000
+
+static int alioth_autoexit_thread(void *unused)
+{
+	while (alioth_boot_ms() < ALIOTH_AUTO_EXIT_MS)
+		alioth_spin_ms(100);
+	pr_info("alioth: auto-exit at %ums, restarting\n", alioth_boot_ms());
+	kernel_restart("alioth-auto");
+	return 0;
+}
+
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
@@ -7482,6 +7567,15 @@ static int __init alioth_bootlog_init(void)
 			task = kthread_run(alioth_hb_thread, NULL, "alioth-hb");
 			if (IS_ERR(task))
 				pr_emerg("alioth-bootlog: no hb thread\n");
+		}
+		if (alioth_opt(ALIOTH_OPT_AUTO_EXIT)) {
+			task = kthread_run(alioth_autoexit_thread, NULL,
+					   "alioth-auto");
+			if (IS_ERR(task))
+				pr_emerg("alioth-bootlog: no auto-exit thread\n");
+			else
+				pr_info("alioth: auto-exit armed at %ums\n",
+					ALIOTH_AUTO_EXIT_MS);
 		}
 		if (alioth_opt(ALIOTH_OPT_NO_TASKS)) {
 			/* The task dumper busy-waits on a CPU for ~200 s; skip it

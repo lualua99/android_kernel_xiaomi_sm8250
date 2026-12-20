@@ -19,6 +19,7 @@
 #include <linux/rbtree.h>
 #include <linux/stacktrace.h>
 #include <linux/jump_label.h>
+#include <linux/alioth_probe.h>
 
 #include <trace/hooks/mm.h>
 
@@ -2099,10 +2100,13 @@ static void cleanup_old_buffers(void)
 
 static void work_fn(struct work_struct *w)
 {
+	ALIOTH_HIT(ALIOTH_HIT_BUFIO_WORK);
+	pr_info("alioth: bufio cleanup work start\n");
 	cleanup_old_buffers();
 
-	queue_delayed_work(dm_bufio_wq, &dm_bufio_cleanup_old_work,
-			   DM_BUFIO_WORK_TIMER_SECS * HZ);
+	if (!ALIOTH_OPT(ALIOTH_OPT_NO_BUFIO_WORK))
+		queue_delayed_work(dm_bufio_wq, &dm_bufio_cleanup_old_work,
+				   DM_BUFIO_WORK_TIMER_SECS * HZ);
 }
 
 /*
@@ -2147,8 +2151,12 @@ static int __init dm_bufio_init(void)
 
 	INIT_DELAYED_WORK(&dm_bufio_cleanup_old_work, work_fn);
 	INIT_WORK(&dm_bufio_replacement_work, do_global_cleanup);
-	queue_delayed_work(dm_bufio_wq, &dm_bufio_cleanup_old_work,
-			   DM_BUFIO_WORK_TIMER_SECS * HZ);
+	if (ALIOTH_OPT(ALIOTH_OPT_NO_BUFIO_WORK)) {
+		pr_info("alioth: bufio cleanup skipped by opt\n");
+	} else {
+		queue_delayed_work(dm_bufio_wq, &dm_bufio_cleanup_old_work,
+				   DM_BUFIO_WORK_TIMER_SECS * HZ);
+	}
 
 	return 0;
 }

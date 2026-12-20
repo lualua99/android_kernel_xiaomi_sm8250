@@ -112,7 +112,34 @@ struct task_struct;
  * listener (0xc000, kept by the same rule as alioth_tz_keep_ops).  Used to
  * test whether the QSEECom listener burst at 4.5 s arms the 31.6 s SError. */
 #define ALIOTH_OPT_SKIP_LSN		(1U << 24)
-#define ALIOTH_OPT_ALL		0xffffU
+/*
+ * Bits 25..28: 31.6 s SError source A/B.
+ *
+ * At HZ=250 the two 30 s delayed works armed during boot (dm-bufio
+ * work_fn at t~0.7 s and the regulator core's
+ * regulator_init_complete_work_function at t~1.2 s) land in the same
+ * timer-wheel bucket, which expires at alioth_boot_ms()==31608 ms -- the
+ * exact tick at which the SError fires.  These bits separate them:
+ *   bit25  skip queueing regulator_init_complete_work
+ *   bit26  skip queueing dm-bufio's cleanup work
+ *   bit27  auto-exit at 75 s (kernel_restart -> sdown slot F) so a round
+ *          without the SError can be told apart from one that panicked
+ *   bit28  run regulator cleanup in log-only mode: enumerate and print
+ *          the regulators it would disable, but do not call
+ *          _regulator_do_disable()
+ */
+#define ALIOTH_OPT_NO_REG_CLEANUP	(1U << 25)
+#define ALIOTH_OPT_NO_BUFIO_WORK	(1U << 26)
+#define ALIOTH_OPT_AUTO_EXIT		(1U << 27)
+#define ALIOTH_OPT_REG_CLEANUP_LOG_ONLY	(1U << 28)
+#define ALIOTH_OPT_ALL		0xffffffffU
+
+/* Hit ids for the SDAM work-progress byte (alioth_hit()). */
+#define ALIOTH_HIT_REG_WORK		0
+#define ALIOTH_HIT_BUFIO_WORK		1
+#define ALIOTH_HIT_REG_DISABLE		2
+#define ALIOTH_HIT_REG_LOGONLY		3
+#define ALIOTH_HIT_REG_DISABLED		4
 
 /*
  * Bit 16: never touch the minidump partition.  The write ladder, the text
@@ -349,6 +376,14 @@ extern void alioth_reset_note(u8 code);
  */
 extern void alioth_smmu_hw_geom(u32 ncb, u32 pgshift, u32 numpage);
 
+/*
+ * Record that a candidate 31.6 s callback reached a point of interest.  Kept
+ * as an atomic bitmask (plus last hit time) and written to SDAM by the panic
+ * and shutdown dumpers, so it survives even when the last printk never
+ * reaches the partition.
+ */
+extern void alioth_hit(unsigned int id);
+
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
 /* Paint the whole panel in a stage colour; the last colour reached is where
@@ -377,6 +412,7 @@ extern void alioth_smmu_hw_geom(u32 ncb, u32 pgshift, u32 numpage);
 #define ALIOTH_MARK(t, a)		alioth_mark(t, a)
 #define ALIOTH_RESET_NOTE(c)		alioth_reset_note(c)
 #define ALIOTH_SMMU_HW_GEOM(n, p, u)	alioth_smmu_hw_geom(n, p, u)
+#define ALIOTH_HIT(i)			alioth_hit(i)
 #define ALIOTH_NOTE_TICK()		alioth_tick()
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
@@ -413,6 +449,7 @@ extern void alioth_smmu_hw_geom(u32 ncb, u32 pgshift, u32 numpage);
 #define ALIOTH_MARK(t, a)		do { } while (0)
 #define ALIOTH_RESET_NOTE(c)		do { } while (0)
 #define ALIOTH_SMMU_HW_GEOM(n, p, u)	do { } while (0)
+#define ALIOTH_HIT(i)			do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)
 #define ALIOTH_NOTE_TICK()		do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)

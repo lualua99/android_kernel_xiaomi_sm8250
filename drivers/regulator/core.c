@@ -27,6 +27,7 @@
 #include <linux/regulator/machine.h>
 #include <linux/module.h>
 #include <linux/workqueue.h>
+#include <linux/alioth_probe.h>
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/regulator.h>
@@ -6284,10 +6285,22 @@ static int regulator_late_cleanup(struct device *dev, void *data)
 		/* We log since this may kill the system if it goes
 		 * wrong.
 		 */
-		rdev_info(rdev, "disabling\n");
-		ret = _regulator_do_disable(rdev);
-		if (ret != 0)
-			rdev_err(rdev, "couldn't disable: %pe\n", ERR_PTR(ret));
+		if (ALIOTH_OPT(ALIOTH_OPT_REG_CLEANUP_LOG_ONLY)) {
+			ALIOTH_HIT(ALIOTH_HIT_REG_LOGONLY);
+			pr_info("alioth: regcleanup would disable %s (use=%d)\n",
+				rdev_get_name(rdev), rdev->use_count);
+		} else {
+			ALIOTH_HIT(ALIOTH_HIT_REG_DISABLE);
+			pr_info("alioth: regcleanup disabling %s (use=%d)\n",
+				rdev_get_name(rdev), rdev->use_count);
+			rdev_info(rdev, "disabling\n");
+			ret = _regulator_do_disable(rdev);
+			if (ret != 0)
+				rdev_err(rdev, "couldn't disable: %pe\n",
+					 ERR_PTR(ret));
+			else
+				ALIOTH_HIT(ALIOTH_HIT_REG_DISABLED);
+		}
 	} else {
 		/* The intention is that in future we will
 		 * assume that full constraints are provided
@@ -6305,6 +6318,7 @@ unlock:
 
 static void regulator_init_complete_work_function(struct work_struct *work)
 {
+	ALIOTH_HIT(ALIOTH_HIT_REG_WORK);
 	/*
 	 * Regulators may had failed to resolve their input supplies
 	 * when were registered, either because the input supply was
@@ -6349,9 +6363,13 @@ static int __init regulator_init_complete(void)
 	 * we'd only do this on systems that need it, and a kernel
 	 * command line option might be useful.
 	 */
-	queue_delayed_work(system_freezable_wq,
-			   &regulator_init_complete_work,
-			   msecs_to_jiffies(30000));
+	if (ALIOTH_OPT(ALIOTH_OPT_NO_REG_CLEANUP)) {
+		pr_info("alioth: regcleanup skipped by opt\n");
+	} else {
+		queue_delayed_work(system_freezable_wq,
+				   &regulator_init_complete_work,
+				   msecs_to_jiffies(30000));
+	}
 
 	return 0;
 }
