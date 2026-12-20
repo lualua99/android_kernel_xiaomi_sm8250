@@ -273,6 +273,9 @@ CONFIG_BT_MRVL=m
 CONFIG_BT_MRVL_SDIO=m
 CONFIG_BT_QCOMSMD=m
 CONFIG_CFG80211=y
+# Vendor 4.19 cfg80211 had WEXT built in (wireless_send_event etc.);
+# qcacld hdd still calls wireless_send_event and 6.1 defaults it off.
+CONFIG_CFG80211_WEXT=y
 CONFIG_MAC80211=m
 
 #
