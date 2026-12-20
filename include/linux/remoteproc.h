@@ -311,6 +311,15 @@ struct rproc {
 	size_t table_sz;
 	bool has_iommu;
 	bool auto_boot;
+	/*
+	 * alioth: firmware lives on the vendor firmware partition which
+	 * Android mounts after late_initcall, so the auto-boot firmware
+	 * request can fail with -ENOENT before the files exist.  Retry it
+	 * from a delayed work until auto_boot_deadline.
+	 */
+	struct delayed_work auto_boot_retry;
+	unsigned long auto_boot_deadline;
+	unsigned int auto_boot_attempts;
 	bool sysfs_read_only;
 	struct list_head dump_segments;
 	int nb_vdev;

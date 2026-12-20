@@ -1666,10 +1666,56 @@ disable_iommu:
  * to unregister the device. one other option is just to use kref here,
  * that might be cleaner).
  */
+static void rproc_auto_boot_callback(const struct firmware *fw, void *context);
+
+static void rproc_auto_boot_retry_work(struct work_struct *work)
+{
+	struct rproc *rproc = container_of(to_delayed_work(work),
+					   struct rproc, auto_boot_retry);
+	int ret;
+
+	if (rproc->state == RPROC_DELETED || !rproc->auto_boot)
+		return;
+
+	if (time_after_eq(jiffies, rproc->auto_boot_deadline)) {
+		dev_warn(&rproc->dev,
+			 "firmware %s not found after %u attempts, giving up\n",
+			 rproc->firmware, rproc->auto_boot_attempts);
+		return;
+	}
+
+	ret = request_firmware_nowait(THIS_MODULE, FW_ACTION_UEVENT,
+				      rproc->firmware, &rproc->dev, GFP_KERNEL,
+				      rproc, rproc_auto_boot_callback);
+	if (ret < 0)
+		dev_err(&rproc->dev, "request_firmware_nowait err: %d\n", ret);
+}
+
 static void rproc_auto_boot_callback(const struct firmware *fw, void *context)
 {
 	struct rproc *rproc = context;
 
+	if (!fw) {
+		/*
+		 * alioth: the firmware files are on the vendor firmware_mnt
+		 * partition and are not reachable at late_initcall (vendor
+		 * mounted ~1.5 s in).  Keep retrying instead of leaving the
+		 * remote processor permanently offline.
+		 */
+		if (rproc->state != RPROC_DELETED &&
+		    time_before(jiffies, rproc->auto_boot_deadline)) {
+			if (!rproc->auto_boot_attempts)
+				dev_info(&rproc->dev,
+					 "firmware %s not available yet, retrying\n",
+					 rproc->firmware);
+			rproc->auto_boot_attempts++;
+			schedule_delayed_work(&rproc->auto_boot_retry,
+					      msecs_to_jiffies(500));
+		}
+		return;
+	}
+
+	rproc->auto_boot_attempts = 0;
 	rproc_boot(rproc);
 
 	release_firmware(fw);
@@ -1687,6 +1733,9 @@ static int rproc_trigger_auto_boot(struct rproc *rproc)
 	 */
 	if (rproc->state == RPROC_DETACHED)
 		return rproc_boot(rproc);
+
+	if (!rproc->auto_boot_deadline)
+		rproc->auto_boot_deadline = jiffies + msecs_to_jiffies(60000);
 
 	/*
 	 * We're initiating an asynchronous firmware loading, so we can
@@ -2513,6 +2562,8 @@ struct rproc *rproc_alloc(struct device *dev, const char *name,
 	INIT_LIST_HEAD(&rproc->dump_segments);
 
 	INIT_WORK(&rproc->crash_handler, rproc_crash_handler_work);
+	INIT_DELAYED_WORK(&rproc->auto_boot_retry,
+			  rproc_auto_boot_retry_work);
 
 	rproc->state = RPROC_OFFLINE;
 
@@ -2574,6 +2625,8 @@ int rproc_del(struct rproc *rproc)
 {
 	if (!rproc)
 		return -EINVAL;
+
+	cancel_delayed_work_sync(&rproc->auto_boot_retry);
 
 	/* TODO: make sure this works with rproc->power > 1 */
 	rproc_shutdown(rproc);
