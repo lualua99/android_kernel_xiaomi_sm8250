@@ -41,6 +41,7 @@
 #include <asm/insn.h>
 #include <asm/kprobes.h>
 #include <asm/patching.h>
+#include <asm/sysreg.h>		/* ERRSELR_EL1 / ERXSTATUS_EL1 for RAS probe */
 #include <asm/traps.h>
 #include <asm/smp.h>
 #include <asm/stack_pointer.h>
@@ -918,6 +919,43 @@ void panic_bad_stack(struct pt_regs *regs, unsigned long esr, unsigned long far)
 
 void __noreturn arm64_serror_panic(struct pt_regs *regs, unsigned long esr)
 {
+	/* Sample the ARM RAS error-record nodes while still on the faulting
+	 * CPU with IRQs off.  AET=UC means "silently propagated": the source
+	 * may not have reported to any PE, but the RAS nodes often still hold
+	 * a valid ERR<n>STATUS.  Read-only (we never write STATUS/CTLR), so
+	 * this is safe even though firmware owns the nodes.  Bounded to 16
+	 * indices: an unimplemented node reads back 0 and is skipped. */
+	struct alioth_ras_rec ras = { 0 };
+	unsigned int i, nvalid = 0;
+	u32 saved_sel = (u32)read_sysreg_s(SYS_ERRSELR_EL1);
+
+	for (i = 0; i < 16; i++) {
+		u64 status;
+
+		write_sysreg_s(i, SYS_ERRSELR_EL1);
+		isb();
+		status = read_sysreg_s(SYS_ERXSTATUS_EL1);
+		/* ERR<n>STATUS: bit 63 = V (node valid), bit 62 = AV (error
+		 * valid).  A zero status means an unimplemented/idle node. */
+		if (!status)
+			continue;
+		/* mask is 8 bits wide: only nodes 0..7 are represented.  The
+		 * full count is in nr_valid and the first two nodes in
+		 * index[]/status[], so no information is lost. */
+		if (i < 8)
+			ras.valid_mask |= BIT(i);
+		ras.nr_valid++;
+		if (nvalid < 2) {
+			ras.status[nvalid] = (u32)status;
+			ras.index[nvalid] = (u8)i;
+			nvalid++;
+		}
+	}
+	ras.nr_nodes = 16;
+	write_sysreg_s(saved_sel, SYS_ERRSELR_EL1);
+	isb();
+	alioth_ras_note(&ras);
+
 	/* Capture the fault before anything else can clobber FAR_EL1 or
 	 * stop the machine.  The panic text has no durable channel, so
 	 * bootlog carries ESR/FAR across the reset in the SDAM record. */

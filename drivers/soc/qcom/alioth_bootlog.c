@@ -3247,6 +3247,15 @@ static u64 alioth_serror_far;
 static u64 alioth_serror_pc;
 static u8  alioth_serror_cpu;
 static bool alioth_serror_seen;
+/* RAS nodes sampled in the SError handler, written to SDAM 0x9c by the
+ * panic dumper.  Kept separate from the ESR/FAR globals: the RAS probe is
+ * best-effort and a zero rec means "no valid nodes". */
+static struct alioth_ras_rec alioth_ras_snapshot;
+
+void alioth_ras_note(const struct alioth_ras_rec *rec)
+{
+	alioth_ras_snapshot = *rec;
+}
 
 void alioth_serror_note(unsigned long esr, unsigned long far,
 			unsigned long pc, unsigned long cpu, const char *comm)
@@ -5731,6 +5740,10 @@ static void __init alioth_report_wdt(void)
 /* Last 4 free bytes of the gauge-free range: low 32 bits of the SError
  * FAR, written by the panic path alongside the ver=15 slot F record. */
 #define ALIOTH_SDAM_SLOT_SFAR	0x7c
+/* RAS error-record nodes (ver=19), 0x9c..0xab.  fm-gen4 owns 0x81..0x98
+ * (cycle count 0x81+20, cap-learn 0x91, cookie 0x95..0x98), so 0x99..0xff
+ * is free; 0x9c is 16-byte aligned. */
+#define ALIOTH_SDAM_SLOT_RAS	0x9c
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
@@ -6437,6 +6450,29 @@ static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 		regmap_bulk_write(alioth_sdam_regmap,
 				  alioth_sdam_base + ALIOTH_SDAM_SLOT_M1,
 				  buf, sizeof(buf));
+
+		/* RAS error-record nodes, ver=19, 16 B at 0x9c:
+		 * [0]=magic [1]=19 [2]=nr_nodes [3]=nr_valid [4]=valid_mask
+		 * [5]=index0 [6..9]=status0 [10]=index1 [11..14]=status1
+		 * [15]=crc8.  All from the SError handler snapshot. */
+		{
+			const struct alioth_ras_rec *r = &alioth_ras_snapshot;
+			u8 rbuf[16];
+
+			rbuf[0] = ALIOTH_SDAM_V1_MAGIC;
+			rbuf[1] = 19;
+			rbuf[2] = r->nr_nodes;
+			rbuf[3] = r->nr_valid;
+			rbuf[4] = r->valid_mask;
+			rbuf[5] = r->index[0];
+			put_unaligned_le32(r->status[0], rbuf + 6);
+			rbuf[10] = r->index[1];
+			put_unaligned_le32(r->status[1], rbuf + 11);
+			rbuf[15] = alioth_sdam_crc8(rbuf, 15);
+			regmap_bulk_write(alioth_sdam_regmap,
+					  alioth_sdam_base + ALIOTH_SDAM_SLOT_RAS,
+					  rbuf, sizeof(rbuf));
+		}
 	}
 }
 
@@ -6829,6 +6865,19 @@ static void alioth_sdam_report(void)
 			pr_info("alioth: sdown none (magic=%#x ver=%u crc=%#x)\n",
 				buf[0], buf[1], buf[15]);
 	}
+
+	/* RAS error-record nodes (ver=19 at 0x9c), written by the SError
+	 * handler.  A CRC-valid record means the handler ran and sampled the
+	 * nodes; nr_valid=0 means all ERR<n>STATUS read back zero (the source
+	 * is outside the CPU's RAS coverage). */
+	if (alioth_sdam_read_at(ALIOTH_SDAM_SLOT_RAS, buf, sizeof(buf)) >= 0 &&
+	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 19 &&
+	    alioth_sdam_crc8(buf, 15) == buf[15])
+		pr_info("alioth: sras nr_nodes=%u nr_valid=%u mask=%#x "
+			"n0=%u s0=%#x n1=%u s1=%#x\n",
+			buf[2], buf[3], buf[4], buf[5],
+			get_unaligned_le32(buf + 6), buf[10],
+			get_unaligned_le32(buf + 11));
 
 	/* Note self-test.  The panic path writes the ver=18 record to 0x55 and
 	 * 0x5d, and three rounds produced no such record while slot F landed
