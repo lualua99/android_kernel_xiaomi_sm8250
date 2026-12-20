@@ -855,6 +855,8 @@ static struct iommu_domain *qsmmu_alloc_domain(unsigned int type)
 	d->cbndx = -1;
 	d->qs = qsmmu_singleton;
 	d->domain.ops = &qsmmu_domain_ops;
+	/* iommu_domain_alloc() sets this; __iommu_map() requires the flag. */
+	d->domain.type = type;
 	if (d->qs)
 		d->domain.pgsize_bitmap = d->qs->pgsize_bitmap;
 
