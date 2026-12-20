@@ -177,10 +177,6 @@ msm_bus_pdata_from_node(struct device_node *np, const char *name)
 	return NULL;
 }
 
-static inline void msm_bus_cl_clear_pdata(struct msm_bus_scale_pdata *pdata)
-{
-}
-
 #endif /* CONFIG_ALIOTH_MSM_BUS_ICC */
 
 /* ------------------------------------------------------------------ */
