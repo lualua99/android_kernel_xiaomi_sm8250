@@ -152,19 +152,25 @@ static int request_erp_irq(struct platform_device *pdev, const char *propname,
 			void *ed, int percpu)
 {
 	int rc;
-	struct resource *r;
+	int irq;
 	struct erp_drvdata *drv = ed;
 
-	r = platform_get_resource_byname(pdev, IORESOURCE_IRQ, propname);
+	/*
+	 * 6.1's of_device_alloc() no longer fills dev->resource[] with the DT
+	 * interrupts (4.19 did via of_irq_to_resource_table()), so
+	 * platform_get_resource_byname(pdev, IORESOURCE_IRQ, ...) always
+	 * returns NULL here.  Resolve the named IRQ through the OF lookup.
+	 */
+	irq = platform_get_irq_byname(pdev, propname);
 
-	if (!r) {
-		pr_err("ARM64 CPU ERP: Could not find <%s> IRQ property. Proceeding anyway.\n",
-			propname);
+	if (irq < 0) {
+		pr_err("ARM64 CPU ERP: Could not find <%s> IRQ property: %d. Proceeding anyway.\n",
+			propname, irq);
 		goto out;
 	}
 
 	if (!percpu) {
-		rc = devm_request_threaded_irq(&pdev->dev, r->start, NULL,
+		rc = devm_request_threaded_irq(&pdev->dev, irq, NULL,
 					       handler,
 					       IRQF_ONESHOT | IRQF_TRIGGER_HIGH,
 					       desc,
@@ -172,7 +178,7 @@ static int request_erp_irq(struct platform_device *pdev, const char *propname,
 
 		if (rc) {
 			pr_err("ARM64 CPU ERP: Failed to request IRQ %d: %d (%s / %s). Proceeding anyway.\n",
-			       (int) r->start, rc, propname, desc);
+			       irq, rc, propname, desc);
 			goto out;
 		}
 
@@ -184,17 +190,17 @@ static int request_erp_irq(struct platform_device *pdev, const char *propname,
 		}
 
 		*raw_cpu_ptr(drv->erp_cpu_drvdata) = drv;
-		rc = request_percpu_irq(r->start, handler, desc,
+		rc = request_percpu_irq(irq, handler, desc,
 				drv->erp_cpu_drvdata);
 
 		if (rc) {
 			pr_err("ARM64 CPU ERP: Failed to request IRQ %d: %d (%s / %s). Proceeding anyway.\n",
-			       (int) r->start, rc, propname, desc);
+			       irq, rc, propname, desc);
 			goto out_free;
 		}
 
-		drv->ppi = r->start;
-		on_each_cpu(l1_l2_irq_enable, &(r->start), 1);
+		drv->ppi = irq;
+		on_each_cpu(l1_l2_irq_enable, &irq, 1);
 	}
 
 	return 0;
@@ -517,13 +523,13 @@ static int kryo_cpu_erp_probe(struct platform_device *pdev)
 	drv->edev_ctl->panic_on_ue = ARM64_ERP_PANIC_ON_UE;
 	drv->nb_pm.notifier_call = kryo_pmu_cpu_pm_notify;
 	drv->nb_panic.notifier_call = kryo_cpu_panic_notify;
-	atomic_notifier_chain_register(&panic_notifier_list,
-				       &drv->nb_panic);
 	platform_set_drvdata(pdev, drv);
 
 	rc = edac_device_add_device(drv->edev_ctl);
-	if (rc)
+	if (rc) {
+		rc = -ENODEV;
 		goto out_mem;
+	}
 
 	panic_handler_drvdata = drv;
 
@@ -537,12 +543,20 @@ static int kryo_cpu_erp_probe(struct platform_device *pdev)
 			kryo_l3_scu_handler, drv, 0))
 		fail++;
 
-	if (fail == of_irq_count(dev->of_node)) {
+	if (fail == 2) {
 		pr_err("KRYO ERP: Could not request any IRQs. Giving up.\n");
 		rc = -ENODEV;
 		goto out_dev;
 	}
 
+	/*
+	 * Register the notifiers only after the IRQ setup has succeeded.
+	 * nb_panic/nb_pm live in devm memory, which the driver core frees
+	 * when probe fails; a notifier left in a chain after that is a
+	 * dangling pointer that the next register/unregister traverses.
+	 */
+	atomic_notifier_chain_register(&panic_notifier_list,
+				       &drv->nb_panic);
 	cpu_pm_register_notifier(&(drv->nb_pm));
 
 	edac_printk(KERN_INFO, EDAC_CPU,
@@ -554,6 +568,7 @@ static int kryo_cpu_erp_probe(struct platform_device *pdev)
 out_dev:
 	edac_device_del_device(dev);
 out_mem:
+	panic_handler_drvdata = NULL;
 	edac_device_free_ctl_info(drv->edev_ctl);
 	return rc;
 }
@@ -563,6 +578,9 @@ static int kryo_cpu_erp_remove(struct platform_device *pdev)
 	struct erp_drvdata *drv = dev_get_drvdata(&pdev->dev);
 	struct edac_device_ctl_info *edac_ctl = drv->edev_ctl;
 
+	atomic_notifier_chain_unregister(&panic_notifier_list, &drv->nb_panic);
+	cpu_pm_unregister_notifier(&(drv->nb_pm));
+	panic_handler_drvdata = NULL;
 
 	if (drv->erp_cpu_drvdata != NULL) {
 		free_percpu_irq(drv->ppi, drv->erp_cpu_drvdata);
