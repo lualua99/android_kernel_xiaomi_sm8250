@@ -1623,15 +1623,20 @@ static bool alioth_tz_skip_listener(uint32_t id)
 	/* Printed on first use so it survives in the log window. */
 	if (!alioth_tz_diag_done) {
 		alioth_tz_diag_done = true;
-		pr_info("alioth: tz skip raw='%s' listed=%u all=%d keep_ops=%d\n",
+		pr_info("alioth: tz skip raw='%s' listed=%u all=%d keep_ops=%d opt_skip=%d\n",
 			alioth_tz_skip_raw, alioth_tz_skip_nr,
-			alioth_tz_skip_all, alioth_tz_keep_ops);
+			alioth_tz_skip_all, alioth_tz_keep_ops,
+			!!alioth_opt(ALIOTH_OPT_SKIP_LSN));
 	}
 
-	if (id == 0xc000 && alioth_tz_keep_ops)
+	/* Keep the ops listener (0xc000) so keymaster and /data decryption
+	 * still work: without it userspace never comes up and the SError
+	 * would disappear for the wrong reason (false negative). */
+	if (id == 0xc000 && (alioth_tz_keep_ops ||
+			     alioth_opt(ALIOTH_OPT_SKIP_LSN)))
 		return false;
 
-	if (alioth_tz_skip_all)
+	if (alioth_tz_skip_all || alioth_opt(ALIOTH_OPT_SKIP_LSN))
 		return true;
 
 	if (!alioth_tz_skip_lsn)

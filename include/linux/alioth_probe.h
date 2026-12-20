@@ -108,6 +108,10 @@ struct task_struct;
 #define ALIOTH_OPT_FREEZE_USER_10	(1U << 21)
 #define ALIOTH_OPT_FREEZE_USER_20	(1U << 22)
 #define ALIOTH_OPT_FREEZE_USER_30	(1U << 23)
+/* Bit 24: refuse every secure listener registration except the ops
+ * listener (0xc000, kept by the same rule as alioth_tz_keep_ops).  Used to
+ * test whether the QSEECom listener burst at 4.5 s arms the 31.6 s SError. */
+#define ALIOTH_OPT_SKIP_LSN		(1U << 24)
 #define ALIOTH_OPT_ALL		0xffffU
 
 /*
