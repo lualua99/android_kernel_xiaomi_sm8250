@@ -24,6 +24,10 @@
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "kgsl."
 
+#if IS_ENABLED(CONFIG_QCOM_QSMMUV500)
+struct iommu_domain *qsmmu_domain_alloc(unsigned int type);
+#endif
+
 struct gmu_iommu_context {
 	const char *name;
 	struct device *dev;
@@ -353,7 +357,11 @@ static int gmu_iommu_cb_probe(struct gmu_device *gmu,
 	of_dma_configure(dev, node, true);
 
 	ctx->dev = dev;
-	ctx->domain = iommu_domain_alloc(&platform_bus_type);
+	/*
+	 * platform_bus_type.iommu_ops is owned by apps_smmu, so ask the
+	 * qsmmuv500 provider for the GMU context-bank domain directly.
+	 */
+	ctx->domain = qsmmu_domain_alloc(IOMMU_DOMAIN_UNMANAGED);
 	if (ctx->domain == NULL) {
 		dev_err(&gmu->pdev->dev, "gmu iommu fail to alloc %s domain\n",
 			ctx->name);

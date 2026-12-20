@@ -91,6 +91,9 @@ static int iommu_alloc_default_domain(struct iommu_group *group,
 				      struct device *dev);
 static struct iommu_domain *__iommu_domain_alloc(struct bus_type *bus,
 						 unsigned type);
+static struct iommu_domain *__iommu_domain_alloc_ops(const struct iommu_ops *ops,
+						     unsigned type);
+static const struct iommu_ops *iommu_ops_for_dev(struct device *dev);
 static int __iommu_attach_device(struct iommu_domain *domain,
 				 struct device *dev);
 static int __iommu_attach_group(struct iommu_domain *domain,
@@ -220,13 +223,20 @@ int iommu_device_register(struct iommu_device *iommu,
 	if (WARN_ON(is_module_address((unsigned long)ops) && !ops->owner))
 		return -EINVAL;
 	/*
-	 * Temporarily enforce global restriction to a single driver. This was
-	 * already the de-facto behaviour, since any possible combination of
-	 * existing drivers would compete for at least the PCI or platform bus.
+	 * alioth: several IOMMU providers share the platform bus (apps_smmu
+	 * for the system SMMUs and qcom-qsmmuv500 for the GPU/GMU SMMU
+	 * blocks).  The legacy single-driver rule below made whichever
+	 * driver probed second fail with -EBUSY, which is why apps_smmu
+	 * never registered on this board.  Devices are now dispatched to
+	 * their own provider by the ops recorded in their DT fwspec
+	 * (iommu_ops_for_dev()), so the bus-wide pointer only acts as the
+	 * fallback for callers of iommu_domain_alloc(bus); the last
+	 * fully-registered driver (apps_smmu) still owns it.
 	 */
-	if (iommu_buses[0]->iommu_ops && iommu_buses[0]->iommu_ops != ops
-				&& !trace_android_vh_bus_iommu_probe_enabled())
-		return -EBUSY;
+	if (iommu_buses[0]->iommu_ops && iommu_buses[0]->iommu_ops != ops &&
+	    !trace_android_vh_bus_iommu_probe_enabled())
+		pr_debug("iommu: multiple drivers on %s, per-device ops in use\n",
+			 iommu_buses[0]->name);
 
 	iommu->ops = ops;
 	if (hwdev)
@@ -250,6 +260,31 @@ int iommu_device_register(struct iommu_device *iommu,
 	return err;
 }
 EXPORT_SYMBOL_GPL(iommu_device_register);
+
+/*
+ * alioth: register an IOMMU provider whose devices are matched through the
+ * device tree "iommus" phandle (iommu_ops_from_fwnode()) without making it
+ * the bus-wide default provider.  qcom-qsmmuv500 uses this so it can coexist
+ * with apps_smmu on platform_bus_type; per-device dispatch and domain
+ * allocation go through the fwspec ops recorded by of_iommu_configure().
+ */
+int iommu_device_register_secondary(struct iommu_device *iommu,
+				    const struct iommu_ops *ops,
+				    struct device *hwdev)
+{
+	if (WARN_ON(is_module_address((unsigned long)ops) && !ops->owner))
+		return -EINVAL;
+
+	iommu->ops = ops;
+	if (hwdev)
+		iommu->fwnode = dev_fwnode(hwdev);
+
+	spin_lock(&iommu_device_lock);
+	list_add_tail(&iommu->list, &iommu_device_list);
+	spin_unlock(&iommu_device_lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(iommu_device_register_secondary);
 
 void iommu_device_unregister(struct iommu_device *iommu)
 {
@@ -310,9 +345,23 @@ static u32 dev_iommu_get_max_pasids(struct device *dev)
 
 DEFINE_MUTEX(iommu_probe_device_lock);
 
+/*
+ * alioth: a device described by an "iommus" phandle belongs to the provider
+ * that of_iommu_configure() resolved from that phandle (fwspec->ops).  Only
+ * devices without a fwspec fall back to the bus-wide provider.
+ */
+static const struct iommu_ops *iommu_ops_for_dev(struct device *dev)
+{
+	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+
+	if (fwspec && fwspec->ops)
+		return fwspec->ops;
+	return dev->bus ? dev->bus->iommu_ops : NULL;
+}
+
 static int __iommu_probe_device(struct device *dev, struct list_head *group_list)
 {
-	const struct iommu_ops *ops = dev->bus->iommu_ops;
+	const struct iommu_ops *ops = iommu_ops_for_dev(dev);
 	struct iommu_device *iommu_dev;
 	struct iommu_group *group;
 	int ret;
@@ -1630,15 +1679,32 @@ static int iommu_get_def_domain_type(struct device *dev)
 	return 0;
 }
 
+static const struct iommu_ops *iommu_group_ops(struct iommu_group *group)
+{
+	struct group_device *device;
+
+	list_for_each_entry(device, &group->devices, list) {
+		const struct iommu_ops *ops = iommu_ops_for_dev(device->dev);
+
+		if (ops)
+			return ops;
+	}
+	return NULL;
+}
+
 static int iommu_group_alloc_default_domain(struct bus_type *bus,
 					    struct iommu_group *group,
 					    unsigned int type)
 {
+	const struct iommu_ops *ops = iommu_group_ops(group);
 	struct iommu_domain *dom;
 
-	dom = __iommu_domain_alloc(bus, type);
+	if (!ops && bus)
+		ops = bus->iommu_ops;
+
+	dom = __iommu_domain_alloc_ops(ops, type);
 	if (!dom && type != IOMMU_DOMAIN_DMA) {
-		dom = __iommu_domain_alloc(bus, IOMMU_DOMAIN_DMA);
+		dom = __iommu_domain_alloc_ops(ops, IOMMU_DOMAIN_DMA);
 		if (dom)
 			pr_warn("Failed to allocate default IOMMU domain of type %u for group %s - Falling back to IOMMU_DOMAIN_DMA",
 				type, group->name);
@@ -1935,15 +2001,15 @@ void iommu_set_fault_handler(struct iommu_domain *domain,
 }
 EXPORT_SYMBOL_GPL(iommu_set_fault_handler);
 
-static struct iommu_domain *__iommu_domain_alloc(struct bus_type *bus,
-						 unsigned type)
+static struct iommu_domain *__iommu_domain_alloc_ops(const struct iommu_ops *ops,
+						     unsigned type)
 {
 	struct iommu_domain *domain;
 
-	if (bus == NULL || bus->iommu_ops == NULL)
+	if (!ops || !ops->domain_alloc)
 		return NULL;
 
-	domain = bus->iommu_ops->domain_alloc(type);
+	domain = ops->domain_alloc(type);
 	if (!domain)
 		return NULL;
 
@@ -1953,16 +2019,24 @@ static struct iommu_domain *__iommu_domain_alloc(struct bus_type *bus,
 	 * may override this later
 	 */
 	if (!domain->pgsize_bitmap)
-		domain->pgsize_bitmap = bus->iommu_ops->pgsize_bitmap;
+		domain->pgsize_bitmap = ops->pgsize_bitmap;
 
 	if (!domain->ops)
-		domain->ops = bus->iommu_ops->default_domain_ops;
+		domain->ops = ops->default_domain_ops;
 
 	if (iommu_is_dma_domain(domain) && iommu_get_dma_cookie(domain)) {
 		iommu_domain_free(domain);
 		domain = NULL;
 	}
 	return domain;
+}
+
+static struct iommu_domain *__iommu_domain_alloc(struct bus_type *bus,
+						 unsigned type)
+{
+	if (bus == NULL)
+		return NULL;
+	return __iommu_domain_alloc_ops(bus->iommu_ops, type);
 }
 
 struct iommu_domain *iommu_domain_alloc(struct bus_type *bus)

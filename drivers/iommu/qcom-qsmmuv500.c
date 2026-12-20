@@ -861,6 +861,18 @@ static struct iommu_domain *qsmmu_alloc_domain(unsigned int type)
 	return &d->domain;
 }
 
+/*
+ * For clients that know they need this provider (the GPS/GMU context banks on
+ * the GPU SMMU): platform_bus_type.iommu_ops belongs to apps_smmu, so the
+ * generic iommu_domain_alloc(&platform_bus_type) call cannot reach us any
+ * more.  Exported for drivers/gpu/msm/kgsl_gmu.c.
+ */
+struct iommu_domain *qsmmu_domain_alloc(unsigned int type)
+{
+	return qsmmu_alloc_domain(type);
+}
+EXPORT_SYMBOL_GPL(qsmmu_domain_alloc);
+
 static struct iommu_device *qsmmu_probe_device(struct device *dev)
 {
 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
@@ -1200,7 +1212,14 @@ static int qsmmu_probe(struct platform_device *pdev)
 
 	qsmmu_singleton = qs;
 
-	ret = iommu_device_register(&qs->iommu, &qsmmu_iommu_ops, &pdev->dev);
+	/*
+	 * Secondary registration: this provider is matched per device through
+	 * the "iommus" phandle (iommu_ops_from_fwnode), while apps_smmu owns
+	 * the bus-wide iommu_ops.  Registering as the bus default here used to
+	 * make arm-smmu fail with -EBUSY.
+	 */
+	ret = iommu_device_register_secondary(&qs->iommu, &qsmmu_iommu_ops,
+					      &pdev->dev);
 	if (ret) {
 		dev_err(&pdev->dev, "failed to register iommu: %d\n", ret);
 		qsmmu_singleton = NULL;
