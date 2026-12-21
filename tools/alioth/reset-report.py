@@ -1023,7 +1023,11 @@ def main():
                 codes.append(code)
             if code in note_names:
                 name = note_names[code]
-            elif 100 <= code <= 199:
+            elif 100 <= code <= 255:
+                # 100+errno, capped at 155 (max that fits the byte).  The
+                # six markers stay above; an errno of 100..103 would collide
+                # with them (decoded as the marker instead), the rest is
+                # unambiguous: e.g. 210 = -ETIMEDOUT (110).
                 name = "kgsl open FAILED errno=%d" % (code - 100)
             else:
                 name = "code %d" % code
@@ -1031,6 +1035,30 @@ def main():
                   (code, name, cpu,
                    " t=%sms" % t if t else "",
                    "  [record torn, verify]" if "torn" in h else ""))
+        # ver=23 progress-code trace at SDAM 0xb4: the union of every code
+        # alioth_reset_note() saw this boot (bit i = code 20+i for 20..99,
+        # bits 80..83 = codes 200..203).  Survives the final code overwriting
+        # the single reset-note slot.
+        tre = grep(lines, r"alioth: trace bits=([0-9a-f]+)", limit=4)
+        if tre:
+            hx = re.search(r"bits=([0-9a-f]+)", tre[-1]).group(1)
+            try:
+                bt = bytes.fromhex(hx)
+            except ValueError:
+                bt = b""
+            if len(bt) >= 11:
+                got = []
+                for i in range(84):
+                    if bt[i >> 3] & (1 << (i & 7)):
+                        got.append(20 + i if i < 80 else 200 + i - 80)
+                print("  -> code trace: %s" %
+                      (", ".join("%d %s" % (c, note_names.get(c, ""))
+                                 for c in got) if got else "EMPTY"))
+                verdicts.append(("code trace", "MEASURED",
+                                 "codes %s" %
+                                 (",".join(str(c) for c in got) or "none")))
+            else:
+                print("  -> code trace: bad hex (%s)" % hx)
         if 5 in codes:
             print("     -> the handler ran but the PS_HOLD write was "/
                   "skipped (NO_PSHOLD): this build's restart path cannot "

@@ -31,6 +31,7 @@
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/bitops.h>
 #include <linux/irqflags.h>
 #include <linux/irq_work.h>
 #include <linux/jiffies.h>
@@ -4577,11 +4578,13 @@ void alioth_kgsl_open(int tgid, int ret)
 	unsigned int err = ret < 0 ? (unsigned int)-ret : 0;
 
 	/* Reset note: 37 = success, 100+errno = failure (both survive a reset
-	 * even after the partition writer has wedged). */
+	 * even after the partition writer has wedged).  errno used to be capped
+	 * at 99 (anything >= 99 came back as 199); 155 is the largest value
+	 * that still fits one byte, so -ETIMEDOUT (110) now reads back as 210. */
 	if (!ret)
 		alioth_reset_note(37);
 	else
-		alioth_reset_note((u8)(100 + min_t(unsigned int, err, 99)));
+		alioth_reset_note((u8)(100 + min_t(unsigned int, err, 155)));
 
 	if (ret && !alioth_kgsl_want_trace(ret, true))
 		return;
@@ -5795,6 +5798,18 @@ static void __init alioth_report_wdt(void)
  * [7]=crc8.  8 B is one SPMI transaction, so it survives the panic path. */
 #define ALIOTH_SDAM_SLOT_HITS	0xac
 #define ALIOTH_SDAM_HITS_LEN	8
+/* Progress-code trace (ver=23, 16 B at 0xb4).  alioth_reset_note() keeps
+ * overwriting the same 8 B slot, so the last code (e.g. the kgsl open
+ * failure 100+errno at ~26.5 s) erased every stage that came before it and
+ * the 78..84/88..99/200..203 markers never showed up in the next boot.
+ * Mirror every progress code into one bitmap that is ORed, never replaced:
+ *   [0]=0xA5 [1]=23 [2..12]=bitmap (bit (code-20) for 20..99 = bits 0..79,
+ *   bits 80..83 for codes 200..203) [13..14]=0 [15]=crc8 over 0..14.
+ * 0xb4..0xc3 sits above the HITS slot and below the SDAM end (0xe0). */
+#define ALIOTH_SDAM_SLOT_TRACE	0xb4
+#define ALIOTH_SDAM_TRACE_LEN	16
+#define ALIOTH_SDAM_TRACE_BASE	20
+#define ALIOTH_SDAM_TRACE_N	84
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
@@ -5821,6 +5836,11 @@ static unsigned int alioth_sdam_slot_live_tries;
 static bool alioth_sdam_slot_f_ok;
 static u16 alioth_sdam_slot_f_seq;
 static unsigned int alioth_sdam_slot_f_tries;
+/* Union of every progress code passed to alioth_reset_note() this boot; see
+ * ALIOTH_SDAM_SLOT_TRACE.  Zeroed by BSS at boot and rewritten to SDAM on
+ * every note, so the first note of the boot (code 9, the self-test) also
+ * replaces the previous boot's bitmap. */
+static unsigned long alioth_trace_bits[BITS_TO_LONGS(ALIOTH_SDAM_TRACE_N)];
 
 /* CRC-8 (poly 0x07, init 0): enough to catch a torn 16-byte SPMI write. */
 static u8 alioth_sdam_crc8(const u8 *p, size_t len)
@@ -6034,6 +6054,29 @@ void alioth_reset_note(u8 code)
 	regmap_bulk_write(alioth_sdam_regmap,
 			  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET2,
 			  buf, sizeof(buf));
+
+	/* Accumulate the code into the trace bitmap (ver=23, 0xb4).  The
+	 * single reset-note slot only ever holds the LAST code, so the open
+	 * failure (100+errno) wiped the stage markers that led to it; the
+	 * bitmap keeps the union of every code this boot reached. */
+	if (code >= ALIOTH_SDAM_TRACE_BASE &&
+	    code < ALIOTH_SDAM_TRACE_BASE + 80)
+		set_bit(code - ALIOTH_SDAM_TRACE_BASE, alioth_trace_bits);
+	else if (code >= 200 && code <= 203)
+		set_bit(80 + (code - 200), alioth_trace_bits);
+	{
+		u8 tb[ALIOTH_SDAM_TRACE_LEN];
+
+		tb[0] = ALIOTH_SDAM_V1_MAGIC;
+		tb[1] = 23;
+		memcpy(tb + 2, alioth_trace_bits, 11);
+		tb[13] = 0;
+		tb[14] = 0;
+		tb[15] = alioth_sdam_crc8(tb, 15);
+		regmap_bulk_write(alioth_sdam_regmap,
+				  alioth_sdam_base + ALIOTH_SDAM_SLOT_TRACE,
+				  tb, sizeof(tb));
+	}
 }
 
 /* Called once per SDAM write (1 Hz).  xchg hands us the window delta and
@@ -7003,6 +7046,20 @@ static void alioth_sdam_report(void)
 			pr_info("alioth: hits torn crc=%#x (calc=%#x) mask=%#x last=%u\n",
 				buf[7], alioth_sdam_crc8(buf, 7), buf[2],
 				buf[3]);
+	}
+
+	/* Progress-code trace (ver=23 at 0xb4): the union of the reset-note
+	 * codes seen this boot.  Printed before the self-test below, which
+	 * rewrites it for this boot. */
+	{
+		u8 tb[ALIOTH_SDAM_TRACE_LEN];
+		int trc = alioth_sdam_read_at(ALIOTH_SDAM_SLOT_TRACE, tb,
+					      sizeof(tb));
+
+		if (trc == ALIOTH_SDAM_TRACE_LEN &&
+		    tb[0] == ALIOTH_SDAM_V1_MAGIC && tb[1] == 23 &&
+		    alioth_sdam_crc8(tb, 15) == tb[15])
+			pr_info("alioth: trace bits=%*phN\n", 11, tb + 2);
 	}
 
 	/* Note self-test.  The panic path writes the ver=18 record to 0x55 and

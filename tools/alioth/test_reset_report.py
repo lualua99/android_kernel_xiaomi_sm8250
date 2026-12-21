@@ -716,6 +716,37 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("no reset-path note", out)
         self.assertTrue(re.search(r"PS_HOLD writer\s+UNKNOWN", out))
 
+    def test_reset_note_errno_uncapped(self):
+        # 100+errno with the cap raised to 155: 210 = -ETIMEDOUT (110).
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: sreset code=210 cpu=3 t=26488ms\n"
+                + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("kgsl open FAILED errno=110", out)
+
+    def test_code_trace_parsed(self):
+        # ver=23 bitmap: codes 20..99 at bits 0..79 and 200..203 at 80..83.
+        codes = [33, 41, 59, 78, 79, 80, 81, 82, 99, 200, 203]
+        bm = bytearray(11)
+        for c in codes:
+            i = c - 20 if c <= 99 else 80 + c - 200
+            bm[i >> 3] |= 1 << (i & 7)
+        blob = bytearray(self.build_dump(full=True))
+        text = ((b"<6>[    0.900000] alioth: trace bits=" +
+                 bm.hex().encode() + b"\n") +
+                b"<6>[    0.900000] alioth: sreset code=9 cpu=0 t=1012ms\n" +
+                base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("code trace:", out)
+        self.assertIn("hfi-start", out)
+        self.assertIn("hfi_send_cmd before poll", out)
+        self.assertIn("a6xx_start after hwcg_set", out)
+        self.assertTrue(re.search(r"code trace\s+MEASURED", out))
+
     def test_sdam_merged_record_parsed(self):
         # New layout: the merged continuous record in the gauge-free SDAM
         # range, alternating between slot 1 (0x85) and slot 2 (0x95).
