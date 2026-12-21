@@ -509,10 +509,12 @@ static void a6xx_start(struct adreno_device *adreno_dev)
 		ADRENO_GPU_DEVICE(adreno_dev)->hw_isidle = NULL;
 	/* enable hardware clockgating */
 	a6xx_hwcg_set(adreno_dev, true);
+	ALIOTH_RESET_NOTE(200);
 
 	/* Set up VBIF registers from the GPU core definition */
 	adreno_reglist_write(adreno_dev, a6xx_core->vbif,
 		a6xx_core->vbif_count);
+	ALIOTH_RESET_NOTE(201);
 
 	if (ADRENO_QUIRK(adreno_dev, ADRENO_QUIRK_LIMIT_UCHE_GBIF_RW))
 		kgsl_regwrite(device, A6XX_UCHE_GBIF_GX_CONFIG, 0x10200F9);
@@ -582,6 +584,7 @@ static void a6xx_start(struct adreno_device *adreno_dev)
 
 	/* Turn on performance counters */
 	kgsl_regwrite(device, A6XX_RBBM_PERFCTR_CNTL, 0x1);
+	ALIOTH_RESET_NOTE(202);
 
 	/* Turn on the IFPC counter (countable 4 on XOCLK4) */
 	if (gmu_core_isenabled(device))
@@ -647,6 +650,7 @@ static void a6xx_start(struct adreno_device *adreno_dev)
 
 	kgsl_regwrite(device, A6XX_RBBM_INTERFACE_HANG_INT_CNTL,
 				(1 << 30) | a6xx_core->hang_detect_cycles);
+	ALIOTH_RESET_NOTE(203);
 
 	kgsl_regwrite(device, A6XX_UCHE_CLIENT_PF, 1);
 

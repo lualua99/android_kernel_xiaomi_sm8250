@@ -149,6 +149,7 @@ static int hfi_queue_write(struct gmu_device *gmu, uint32_t queue_idx,
 		return -ENOSPC;
 	}
 
+	ALIOTH_RESET_NOTE(78);
 	write = hdr->write_index;
 
 	for (i = 0; i < size; i++) {
@@ -173,8 +174,10 @@ static int hfi_queue_write(struct gmu_device *gmu, uint32_t queue_idx,
 	wmb();
 
 	/* Send interrupt to GMU to receive the message */
+	ALIOTH_RESET_NOTE(79);
 	adreno_write_gmureg(ADRENO_DEVICE(hfi->kgsldev),
 		ADRENO_REG_GMU_HOST2GMU_INTR_SET, 0x1);
+	ALIOTH_RESET_NOTE(80);
 
 	return 0;
 }
@@ -282,11 +285,16 @@ static int poll_adreno_gmu_reg(struct adreno_device *adreno_dev,
 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
 	unsigned long timeout = jiffies + msecs_to_jiffies(timeout_ms);
 	u64 ts1, ts2;
+	bool first = true;
 
 	ts1 = gmu_core_dev_read_ao_counter(device);
 
 	while (time_is_after_jiffies(timeout)) {
 		adreno_read_gmureg(adreno_dev, offset_name, &val);
+		if (first) {
+			ALIOTH_RESET_NOTE(82);
+			first = false;
+		}
 		if ((val & mask) == expected_val)
 			return 0;
 		usleep_range(10, 100);
@@ -326,6 +334,7 @@ static int hfi_send_cmd(struct gmu_device *gmu, uint32_t queue_idx,
 	if (rc)
 		return rc;
 
+	ALIOTH_RESET_NOTE(81);
 	rc = poll_adreno_gmu_reg(adreno_dev, ADRENO_REG_GMU_GMU2HOST_INTR_INFO,
 		HFI_IRQ_MSGQ_MASK, HFI_IRQ_MSGQ_MASK, HFI_RSP_TIMEOUT);
 
@@ -336,6 +345,7 @@ static int hfi_send_cmd(struct gmu_device *gmu, uint32_t queue_idx,
 		ALIOTH_RESET_NOTE(59);
 		return rc;
 	}
+	ALIOTH_RESET_NOTE(83);
 
 	/* Clear the interrupt */
 	adreno_write_gmureg(adreno_dev, ADRENO_REG_GMU_GMU2HOST_INTR_CLR,
@@ -343,6 +353,7 @@ static int hfi_send_cmd(struct gmu_device *gmu, uint32_t queue_idx,
 
 	hfi_process_queue(gmu, HFI_MSG_ID, ret_cmd);
 
+	ALIOTH_RESET_NOTE(84);
 	return rc;
 }
 

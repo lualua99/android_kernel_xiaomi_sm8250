@@ -990,7 +990,30 @@ def main():
                       74: "gmu_stop after wait_for_gmu_idle",
                       75: "gmu_stop after hfi_stop",
                       76: "gmu_stop after clks/gdsc off",
-                      77: "gmu_stop FAILED (error path)"}
+                      77: "gmu_stop FAILED (error path)",
+                      78: "hfi_queue_write entry",
+                      79: "hfi_queue_write before GMU intr write",
+                      80: "hfi_queue_write after GMU intr write",
+                      81: "hfi_send_cmd before poll",
+                      82: "hfi poll first GMU reg read returned",
+                      83: "hfi_send_cmd got ack",
+                      84: "hfi_send_cmd returned",
+                      88: "adreno_start hfi_start_msg done",
+                      89: "adreno_start after _set_secvid",
+                      90: "adreno_start after enable_64bit",
+                      91: "adreno_start after bus/perfcounter block",
+                      92: "adreno_start after perfcounter_restore",
+                      93: "adreno_start after gpudev->start (a6xx_start)",
+                      94: "adreno_start after llc/coresight/irq/perfcounter",
+                      95: "adreno_start after mmu_clear_fsr",
+                      96: "adreno_start after ringbuffer_start",
+                      97: "adreno_start after dispatcher_start",
+                      98: "adreno_start done (return 0)",
+                      99: "adreno_start error path",
+                      200: "a6xx_start after hwcg_set",
+                      201: "a6xx_start after vbif reglist",
+                      202: "a6xx_start after RBBM_PERFCTR_CNTL",
+                      203: "a6xx_start after RBBM_INTERFACE_HANG_INT_CNTL"}
         codes = []
         for h in sreset[-4:]:
             m = re.search(r"code=(\d+) cpu=(\d+)(?: t=(\d+)ms)?", h)

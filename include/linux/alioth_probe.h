@@ -372,8 +372,9 @@ static inline int alioth_qsee_log_poll(char *out, size_t max)
  * close, 41 = kgsl snapshot (gpu fault), 42 = gpu fault bit set, 43..49 =
  * kgsl power state INIT/AWARE/ACTIVE/NAP/SLUMBER/SUSPEND/RESET, 50..53 =
  * _slumber steps, 54..58 = kgsl_adreno_idle/adreno_spin_idle steps, 59 = HFI
- * timeout, 60..70 = adreno_stop steps, 71..77 = gmu_stop steps, 100+errno =
- * kgsl open failed.
+ * timeout, 60..70 = adreno_stop steps, 71..77 = gmu_stop steps, 78..84 = HFI
+ * send/poll steps, 88..99 = _adreno_start steps after hfi_start, 200..203 =
+ * a6xx_start steps, 100+errno = kgsl open failed.
  */
 extern void alioth_reset_note(u8 code);
 

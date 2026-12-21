@@ -2318,13 +2318,16 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 		gmu_core_snapshot(device);
 		goto error_oob_clear;
 	}
+	ALIOTH_RESET_NOTE(88);
 
 	_set_secvid(device);
+	ALIOTH_RESET_NOTE(89);
 
 	/* Enable 64 bit gpu addr if feature is set */
 	if (gpudev->enable_64bit &&
 			adreno_support_64bit(adreno_dev))
 		gpudev->enable_64bit(adreno_dev);
+	ALIOTH_RESET_NOTE(90);
 
 	if (device->pwrctrl.bus_control) {
 		/* VBIF waiting for RAM */
@@ -2440,12 +2443,15 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 	adreno_dev->busy_data.bif_starved_ram = 0;
 	adreno_dev->busy_data.bif_starved_ram_ch1 = 0;
 	adreno_dev->busy_data.num_ifpc = 0;
+	ALIOTH_RESET_NOTE(91);
 
 	/* Restore performance counter registers with saved values */
 	adreno_perfcounter_restore(adreno_dev);
+	ALIOTH_RESET_NOTE(92);
 
 	/* Start the GPU */
 	gpudev->start(adreno_dev);
+	ALIOTH_RESET_NOTE(93);
 
 	/*
 	 * The system cache control registers
@@ -2461,13 +2467,16 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 	adreno_irqctrl(adreno_dev, 1);
 
 	adreno_perfcounter_start(adreno_dev);
+	ALIOTH_RESET_NOTE(94);
 
 	/* Clear FSR here in case it is set from a previous pagefault */
 	kgsl_mmu_clear_fsr(&device->mmu);
+	ALIOTH_RESET_NOTE(95);
 
 	status = adreno_ringbuffer_start(adreno_dev);
 	if (status)
 		goto error_oob_clear;
+	ALIOTH_RESET_NOTE(96);
 
 	/*
 	 * At this point it is safe to assume that we recovered. Setting
@@ -2479,6 +2488,7 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 
 	/* Start the dispatcher */
 	adreno_dispatcher_start(device);
+	ALIOTH_RESET_NOTE(97);
 
 	device->reset_counter++;
 
@@ -2505,9 +2515,11 @@ static int _adreno_start(struct adreno_device *adreno_dev)
 		msm_bus_scale_client_update_request(device->pwrctrl.gpu_cfg,
 			KGSL_GPU_CFG_PATH_LOW);
 
+	ALIOTH_RESET_NOTE(98);
 	return 0;
 
 error_oob_clear:
+	ALIOTH_RESET_NOTE(99);
 	gmu_core_dev_oob_clear(device, oob_gpu);
 
 error_mmu_off:
