@@ -957,6 +957,8 @@ def main():
                       36: "kgsl open-stage device-open-done",
                       37: "kgsl open success",
                       38: "kgsl close",
+                      39: "a6xx_rb_start before send_cp_init",
+                      40: "a6xx_send_cp_init ok (CP_ME_INIT passed)",
                       41: "kgsl snapshot (gpu fault)",
                       42: "gpu fault bit set",
                       43: "kgsl state INIT", 44: "kgsl state AWARE",
@@ -998,6 +1000,9 @@ def main():
                       82: "hfi poll first GMU reg read returned",
                       83: "hfi_send_cmd got ack",
                       84: "hfi_send_cmd returned",
+                      85: "a6xx_post_start entry",
+                      86: "a6xx_rb_start done (return 0)",
+                      87: "a6xx_rb_start failed (send_cp_init/post_start)",
                       88: "adreno_start hfi_start_msg done",
                       89: "adreno_start after _set_secvid",
                       90: "adreno_start after enable_64bit",
@@ -1088,6 +1093,48 @@ def main():
               "trigger), or this build predates the note (ver=18)")
         verdicts.append(("PS_HOLD writer", "UNKNOWN",
                          "no note: external writer or a dump without ver=18"))
+
+    section("0b5 kgsl spin-idle register snapshot (SDAM pdiag)")
+    pd = {}
+    pd_torn = []
+    for h in grep(lines, r"alioth: pdiag \w+(?:=| torn )", limit=16):
+        m = re.search(r"alioth: pdiag (\w+)=0x([0-9a-f]+)", h)
+        if m:
+            pd[m.group(1)] = int(m.group(2), 16)
+        else:
+            pd_torn.append(h)
+    if pd or pd_torn:
+        for k in ("sGFSR", "sGFSYNR0", "RBBM_STATUS", "CP_HW_FAULT",
+                  "RBBM_INT0", "CP_RPTR", "SPTPRAC_PWR"):
+            if k in pd:
+                print("  %-12s = 0x%08x" % (k, pd[k]))
+        for h in pd_torn:
+            print("  torn: " + h.strip())
+        if "sGFSR" in pd:
+            g = pd["sGFSR"]
+            if g & 0x2:
+                print("  -> sGFSR.USF set: the GPU SMMU aborted an "
+                      "unmatched stream (sGFSYNR0=0x%x)" %
+                      pd.get("sGFSYNR0", 0))
+                verdicts.append(("GPU SMMU fault", "USF",
+                                 "sGFSR=%#x SID=%#x" %
+                                 (g, pd.get("sGFSYNR0", 0))))
+            else:
+                print("  -> sGFSR.USF clear: no unmatched-stream fault "
+                      "latched at the timeout")
+                verdicts.append(("GPU SMMU fault", "NONE",
+                                 "sGFSR=%#x" % g))
+        if "SPTPRAC_PWR" in pd:
+            pwr = pd["SPTPRAC_PWR"]
+            print("  -> gx_on=%d (SPTPRAC_PWR_CLK_STATUS bits 6:7 = 0x%x)" %
+                  (0 if (pwr & 0xC0) else 1, pwr & 0xC0))
+        if "CP_RPTR" in pd and "CP_HW_FAULT" in pd:
+            verdicts.append(("spin-idle snapshot", "MEASURED",
+                             "rptr=%d hwfault=%#x" %
+                             (pd["CP_RPTR"], pd["CP_HW_FAULT"])))
+    else:
+        print("  missing: no pdiag records (no spin timeout, or a build "
+              "without the timeout snapshot)")
 
     section("0b2 imem panic log -- panic text saved across the reset")
     imem_hdr = grep(lines, r"alioth: imem panic log (.*)", limit=4)

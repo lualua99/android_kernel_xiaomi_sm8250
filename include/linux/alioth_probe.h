@@ -132,6 +132,23 @@ struct task_struct;
 #define ALIOTH_OPT_NO_BUFIO_WORK	(1U << 26)
 #define ALIOTH_OPT_AUTO_EXIT		(1U << 27)
 #define ALIOTH_OPT_REG_CLEANUP_LOG_ONLY	(1U << 28)
+/*
+ * Bit 29: route the GPU's own stream IDs through the qsmmuv500 stream table
+ * with S2CR.TYPE=BYPASS (gfx3d_user SID 0 mask 0x401, gfx3d_secure SID 2
+ * mask 0x400).
+ *
+ * kgsl's MMU runs nommu (kgsl_iommu_probe returns -ENODEV because the vendor
+ * SMMU register API is gone), so every address the GPU is handed -- CP_RB_BASE,
+ * CP_SQE_INSTR_BASE, scratch, pwrup_reglist -- is a physical address.  Only
+ * gmu_user (SID 4) and gmu_kernel (SID 5) are attached to the SMMU, and
+ * sCR0.USFCFG is locked at 1 (unmatched streams abort), so the CP's first
+ * fetch (CP_ME_INIT) hits an unmatched stream and never completes: R14/R15
+ * show adreno_spin_idle timing out inside a6xx_send_cp_init with the GPU
+ * fault bit clear.  Bypass keeps the physical addresses valid without a
+ * page table; the stream table is still per-stream writable (SID 4/5 attach
+ * writes SMR[0..1] fine).
+ */
+#define ALIOTH_OPT_SMMU_GPU_BYPASS	(1U << 29)
 #define ALIOTH_OPT_ALL		0xffffffffU
 
 /* Hit ids for the SDAM work-progress byte (alioth_hit()). */
@@ -379,6 +396,27 @@ static inline int alioth_qsee_log_poll(char *out, size_t max)
 extern void alioth_reset_note(u8 code);
 
 /*
+ * Spin-idle timeout register snapshot (drivers/soc/qcom/alioth_bootlog.c).
+ * By the time adreno_spin_idle_debug() runs the partition writers are already
+ * wedged, so the registers it reads cannot reach a dump through printk.
+ * Mirror the ones that separate "CP never fetched" (GPU SMMU stream fault /
+ * GX off) from "CP ran but did not finish" into SDAM slots that are unused on
+ * a non-panic round, one 7 B record each (magic 0x5C, index, u32 LE, crc8).
+ * The next boot prints "alioth: pdiag <name>=0x...".
+ */
+enum alioth_pdiag_idx {
+	ALIOTH_PDIAG_SGFSR = 0,		/* GPU SMMU sGFSR (0x3da0048) */
+	ALIOTH_PDIAG_SGFSYNR0 = 1,	/* GPU SMMU sGFSYNR0 (0x3da0050) */
+	ALIOTH_PDIAG_RBBM_STATUS = 2,
+	ALIOTH_PDIAG_CP_HW_FAULT = 3,
+	ALIOTH_PDIAG_RBBM_INT0 = 4,
+	ALIOTH_PDIAG_CP_RPTR = 5,	/* scratch rptr the spin loop compares */
+	ALIOTH_PDIAG_SPTPRAC_PWR = 6,	/* GMU SPTPRAC_PWR_CLK_STATUS (gx_on) */
+	ALIOTH_PDIAG_NR = 7,
+};
+extern void alioth_sdam_put_pdiag(unsigned int idx, u32 val);
+
+/*
  * Hand the boot-log latch sampler the apps-SMMU geometry arm-smmu read while
  * it had the block powered (drivers/iommu/arm/arm-smmu/arm-smmu.c).
  * Measured: reading IDR1 from the heartbeat returns 0 for the whole boot, so
@@ -421,6 +459,7 @@ extern void alioth_hit(unsigned int id);
 #define ALIOTH_USER_MILESTONE()		alioth_user_milestone()
 #define ALIOTH_MARK(t, a)		alioth_mark(t, a)
 #define ALIOTH_RESET_NOTE(c)		alioth_reset_note(c)
+#define ALIOTH_PDIAG(i, v)		alioth_sdam_put_pdiag((i), (v))
 #define ALIOTH_SMMU_HW_GEOM(n, p, u)	alioth_smmu_hw_geom(n, p, u)
 #define ALIOTH_HIT(i)			alioth_hit(i)
 #define ALIOTH_NOTE_TICK()		alioth_tick()
@@ -458,6 +497,7 @@ extern void alioth_hit(unsigned int id);
 #define ALIOTH_USER_MILESTONE()		do { } while (0)
 #define ALIOTH_MARK(t, a)		do { } while (0)
 #define ALIOTH_RESET_NOTE(c)		do { } while (0)
+#define ALIOTH_PDIAG(i, v)		do { } while (0)
 #define ALIOTH_SMMU_HW_GEOM(n, p, u)	do { } while (0)
 #define ALIOTH_HIT(i)			do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)

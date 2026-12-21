@@ -3364,6 +3364,39 @@ void adreno_spin_idle_debug(struct adreno_device *adreno_dev,
 	adreno_readreg(adreno_dev, ADRENO_REG_RBBM_INT_0_STATUS, &intstatus);
 	adreno_readreg(adreno_dev, ADRENO_REG_CP_HW_FAULT, &hwfault);
 
+	/*
+	 * By the time a spin timeout fires the partition writers are already
+	 * wedged, so the dev_err lines above never reach a dump.  Mirror the
+	 * registers that separate "CP never fetched" (GPU SMMU unmatched-stream
+	 * fault / GX off) from "CP ran but did not finish" into SDAM pdiag
+	 * slots; the next boot prints them as "alioth: pdiag ...".
+	 */
+	{
+		void __iomem *smmu = ioremap(0x3da0000, 0x1000);
+		u32 sgfsr = 0, sgfsyn0 = 0;
+
+		if (smmu) {
+			sgfsr = readl_relaxed(smmu + 0x048);
+			sgfsyn0 = readl_relaxed(smmu + 0x050);
+			iounmap(smmu);
+		}
+		ALIOTH_PDIAG(ALIOTH_PDIAG_SGFSR, sgfsr);
+		ALIOTH_PDIAG(ALIOTH_PDIAG_SGFSYNR0, sgfsyn0);
+	}
+	ALIOTH_PDIAG(ALIOTH_PDIAG_RBBM_STATUS, status);
+	ALIOTH_PDIAG(ALIOTH_PDIAG_CP_HW_FAULT, hwfault);
+	ALIOTH_PDIAG(ALIOTH_PDIAG_RBBM_INT0, intstatus);
+	ALIOTH_PDIAG(ALIOTH_PDIAG_CP_RPTR,
+		     adreno_get_rptr(adreno_dev->cur_rb));
+	{
+		u32 pwr = 0;
+
+		if (gmu_core_isenabled(device))
+			gmu_core_regread(device,
+					 A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, &pwr);
+		ALIOTH_PDIAG(ALIOTH_PDIAG_SPTPRAC_PWR, pwr);
+	}
+
 
 	/*
 	 * If CP is stuck, gmu may not perform as expected. So force a gmu

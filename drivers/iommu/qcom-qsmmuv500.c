@@ -30,6 +30,7 @@
  * kernel before late_initcall.
  */
 
+#include <linux/alioth_probe.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
@@ -431,6 +432,63 @@ static int qsmmu_route_sid(struct qsmmu_device *qs, u16 sid, u16 mask, int cb)
 		FIELD_PREP(QSMMU_SMR_MASK, mask) | QSMMU_SMR_VALID;
 	qsmmu_gr0_write(qs, QSMMU_GR0_SMR(free_smr), smr);
 	qsmmu_tlb_sync_global(qs);
+
+	return 0;
+}
+
+/**
+ * qsmmu_route_sid_bypass() - route @sid to S2CR.TYPE=BYPASS
+ *
+ * The GPU's own stream IDs are never attached when kgsl runs nommu, and
+ * sCR0.USFCFG is locked at 1 (unmatched streams abort).  With the GPU handed
+ * physical addresses, a bypass stream entry is exactly the right translation
+ * model: the transaction reaches DDR unchanged.  Per-stream registers are the
+ * same ones qsmmu_route_sid() writes for the GMU streams; sCR0/sACR stay
+ * untouched.
+ */
+static int qsmmu_route_sid_bypass(struct qsmmu_device *qs, u16 sid, u16 mask)
+{
+	unsigned int i, free_smr = qs->num_smr;
+	u32 smr, s2cr, rsmr, rs2cr;
+
+	for (i = 0; i < qs->num_smr; i++) {
+		smr = qsmmu_gr0_read(qs, QSMMU_GR0_SMR(i));
+		if (!(smr & QSMMU_SMR_VALID)) {
+			if (free_smr == qs->num_smr)
+				free_smr = i;
+			continue;
+		}
+		if (qsmmu_sid_match(&(struct qsmmu_sid) {
+				.sid = FIELD_GET(QSMMU_SMR_ID, smr),
+				.mask = FIELD_GET(QSMMU_SMR_MASK, smr),
+				.valid = true,
+			}, sid, mask)) {
+			free_smr = i;
+			break;
+		}
+	}
+	if (free_smr >= qs->num_smr) {
+		dev_err(qs->dev, "bypass SID 0x%x: no free SMR slot\n", sid);
+		return -ENOSPC;
+	}
+
+	/* SHCFG = NSH (3 << 8), privcfg = DEFAULT, as vendor arm_smmu_write_s2cr */
+	s2cr = FIELD_PREP(QSMMU_S2CR_TYPE, QSMMU_S2CR_TYPE_BYPASS) |
+		FIELD_PREP(QSMMU_S2CR_PRIVCFG, 0) |
+		(3U << 8);
+	qsmmu_gr0_write(qs, QSMMU_GR0_S2CR(free_smr), s2cr);
+	smr = FIELD_PREP(QSMMU_SMR_ID, sid) |
+		FIELD_PREP(QSMMU_SMR_MASK, mask) | QSMMU_SMR_VALID;
+	qsmmu_gr0_write(qs, QSMMU_GR0_SMR(free_smr), smr);
+	qsmmu_tlb_sync_global(qs);
+
+	rsmr = qsmmu_gr0_read(qs, QSMMU_GR0_SMR(free_smr));
+	rs2cr = qsmmu_gr0_read(qs, QSMMU_GR0_S2CR(free_smr));
+	dev_info(qs->dev,
+		 "DIAG bypass: SID 0x%x mask 0x%x -> SMR[%u]=0x%08x (read 0x%08x) S2CR=0x%08x (read 0x%08x)\n",
+		 sid, mask, free_smr, smr, rsmr, s2cr, rs2cr);
+	if (rsmr != smr || rs2cr != s2cr)
+		dev_warn(qs->dev, "bypass SID 0x%x did not stick\n", sid);
 
 	return 0;
 }
@@ -1165,6 +1223,21 @@ no_clocks:
 		 "qsmmu-v500 at %pa: %u CBs, %u SMRs, %d SIDs inherited, %u-bit VA, %u-bit PA, coherent walk %d\n",
 		 &qs->ioaddr, qs->num_cb, qs->num_smr, qs->num_sids,
 		 qs->ias, qs->oas, qs->coherent_walk);
+
+	/*
+	 * opt bit 29: the GPU's gfx3d_user (SID 0 mask 0x401) and gfx3d_secure
+	 * (SID 2 mask 0x400) streams have no page table (kgsl runs nommu), so
+	 * route them to bypass.  Done after read_stream_table() so the
+	 * firmware handoff snapshot stays untouched, and before the GMU
+	 * attach below picks its SMR slots.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_GPU_BYPASS)) {
+		int b0 = qsmmu_route_sid_bypass(qs, 0x0, 0x401);
+		int b2 = qsmmu_route_sid_bypass(qs, 0x2, 0x400);
+
+		dev_info(qs->dev, "DIAG gpu bypass: SID0 ret=%d SID2 ret=%d\n",
+			 b0, b2);
+	}
 
 	qs->hw_ready = true;
 	return 0;

@@ -747,6 +747,26 @@ class TestFullDump(unittest.TestCase):
         self.assertIn("a6xx_start after hwcg_set", out)
         self.assertTrue(re.search(r"code trace\s+MEASURED", out))
 
+    def test_pdiag_snapshot_parsed(self):
+        # Spin-idle timeout snapshot: sGFSR.USF set names an unmatched GPU
+        # SMMU stream; the other registers must be printed as well.
+        blob = bytearray(self.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: pdiag sGFSR=0x00000002\n"
+                b"<6>[    0.900000] alioth: pdiag sGFSYNR0=0x00000000\n"
+                b"<6>[    0.900000] alioth: pdiag RBBM_STATUS=0x00000000\n"
+                b"<6>[    0.900000] alioth: pdiag CP_HW_FAULT=0x00000000\n"
+                b"<6>[    0.900000] alioth: pdiag RBBM_INT0=0x00000000\n"
+                b"<6>[    0.900000] alioth: pdiag CP_RPTR=0x00000000\n"
+                b"<6>[    0.900000] alioth: pdiag SPTPRAC_PWR=0x00000000\n"
+                + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_main(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("0b5 kgsl spin-idle register snapshot", out)
+        self.assertIn("sGFSR", out)
+        self.assertIn("gx_on=1", out)
+        self.assertTrue(re.search(r"GPU SMMU fault\s+USF", out))
+
     def test_sdam_merged_record_parsed(self):
         # New layout: the merged continuous record in the gauge-free SDAM
         # range, alternating between slot 1 (0x85) and slot 2 (0x95).

@@ -5814,6 +5814,16 @@ static void __init alioth_report_wdt(void)
 #define ALIOTH_SDAM_TRACE_LEN	12
 #define ALIOTH_SDAM_TRACE_BASE	20
 #define ALIOTH_SDAM_TRACE_N	84
+/* Spin-idle timeout snapshot: one 7 B record per register value,
+ * [0]=0x5C magic [1]=index [2..5]=u32 LE [6]=crc8 over 0..5.  Written by
+ * adreno_spin_idle_debug() once the partition writers are wedged.  The slots
+ * are the ones unused on a non-panic round with HANG_SAMPLE off: M1 (0x45,
+ * 16 B), F (0x65, 16 B), RAS (0x9c, 16 B) and HITS (0xac, 8 B); two 7 B
+ * records fit in each 16 B slot.  The reader prints them as "alioth: pdiag". */
+#define ALIOTH_SDAM_PDIAG_MAGIC	0x5C
+static const u8 alioth_pdiag_off[ALIOTH_PDIAG_NR] = {
+	0x45, 0x4d, 0x65, 0x6d, 0x9c, 0xa4, 0xac
+};
 
 static struct nvmem_device *alioth_sdam;
 static struct regmap *alioth_sdam_regmap;
@@ -6078,6 +6088,38 @@ void alioth_reset_note(u8 code)
 				  alioth_sdam_base + ALIOTH_SDAM_SLOT_TRACE,
 				  tb, sizeof(tb));
 	}
+}
+
+/*
+ * One register value of the spin-idle timeout snapshot, 7 B, single SPMI
+ * transaction.  Called from adreno_spin_idle_debug() in process context after
+ * the partition writers have wedged, so this is the only channel that carries
+ * the timeout registers to the next boot.
+ */
+void alioth_sdam_put_pdiag(unsigned int idx, u32 val)
+{
+	u8 buf[7];
+
+	if (idx >= ALIOTH_PDIAG_NR)
+		return;
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM))
+		return;
+	if (!alioth_sdam_regmap) {
+		alioth_sdam_resolve();
+		if (!alioth_sdam_regmap)
+			return;
+	}
+
+	buf[0] = ALIOTH_SDAM_PDIAG_MAGIC;
+	buf[1] = (u8)idx;
+	buf[2] = (u8)val;
+	buf[3] = (u8)(val >> 8);
+	buf[4] = (u8)(val >> 16);
+	buf[5] = (u8)(val >> 24);
+	buf[6] = alioth_sdam_crc8(buf, 6);
+	regmap_bulk_write(alioth_sdam_regmap,
+			  alioth_sdam_base + alioth_pdiag_off[idx],
+			  buf, sizeof(buf));
 }
 
 /* Called once per SDAM write (1 Hz).  xchg hands us the window delta and
@@ -7066,6 +7108,33 @@ static void alioth_sdam_report(void)
 				ALIOTH_SDAM_TRACE_LEN, tb);
 		else
 			pr_info("alioth: trace read rc=%d\n", trc);
+	}
+
+	/* Spin-idle timeout snapshot (7 B records, magic 0x5C).  Written by
+	 * adreno_spin_idle_debug() after the partition writers have wedged. */
+	{
+		static const char * const pnames[ALIOTH_PDIAG_NR] = {
+			"sGFSR", "sGFSYNR0", "RBBM_STATUS", "CP_HW_FAULT",
+			"RBBM_INT0", "CP_RPTR", "SPTPRAC_PWR"
+		};
+		u8 pb[7];
+		unsigned int k;
+
+		for (k = 0; k < ALIOTH_PDIAG_NR; k++) {
+			int prc = alioth_sdam_read_at(alioth_pdiag_off[k],
+						      pb, sizeof(pb));
+
+			if (prc != sizeof(pb) ||
+			    pb[0] != ALIOTH_SDAM_PDIAG_MAGIC || pb[1] != k)
+				continue;
+			if (alioth_sdam_crc8(pb, 6) == pb[6])
+				pr_info("alioth: pdiag %s=0x%08x\n", pnames[k],
+					(u32)pb[2] | ((u32)pb[3] << 8) |
+					((u32)pb[4] << 16) | ((u32)pb[5] << 24));
+			else
+				pr_info("alioth: pdiag %s torn crc=%#x calc=%#x\n",
+					pnames[k], pb[6], alioth_sdam_crc8(pb, 6));
+		}
 	}
 
 	/* Note self-test.  The panic path writes the ver=18 record to 0x55 and

@@ -918,6 +918,8 @@ static int a6xx_post_start(struct adreno_device *adreno_dev)
 	struct adreno_ringbuffer *rb = adreno_dev->cur_rb;
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 
+	ALIOTH_RESET_NOTE(85);
+
 	if (!adreno_is_preemption_enabled(adreno_dev))
 		return 0;
 
@@ -995,10 +997,14 @@ static int a6xx_rb_start(struct adreno_device *adreno_dev)
 
 	/* Clear the SQE_HALT to start the CP engine */
 	kgsl_regwrite(device, A6XX_CP_SQE_CNTL, 1);
+	ALIOTH_RESET_NOTE(39);
 
 	ret = a6xx_send_cp_init(adreno_dev, rb);
-	if (ret)
+	if (ret) {
+		ALIOTH_RESET_NOTE(87);
 		return ret;
+	}
+	ALIOTH_RESET_NOTE(40);
 
 	ret = a6xx_zap_load(adreno_dev);
 	if (ret)
@@ -1009,7 +1015,13 @@ static int a6xx_rb_start(struct adreno_device *adreno_dev)
 	if (ret)
 		return ret;
 
-	return a6xx_post_start(adreno_dev);
+	ret = a6xx_post_start(adreno_dev);
+	if (ret) {
+		ALIOTH_RESET_NOTE(87);
+		return ret;
+	}
+	ALIOTH_RESET_NOTE(86);
+	return 0;
 }
 
 /*
