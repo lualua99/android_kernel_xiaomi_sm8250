@@ -5798,16 +5798,20 @@ static void __init alioth_report_wdt(void)
  * [7]=crc8.  8 B is one SPMI transaction, so it survives the panic path. */
 #define ALIOTH_SDAM_SLOT_HITS	0xac
 #define ALIOTH_SDAM_HITS_LEN	8
-/* Progress-code trace (ver=23, 16 B at 0xb4).  alioth_reset_note() keeps
+/* Progress-code trace (12 B at 0xb4..0xbf).  alioth_reset_note() keeps
  * overwriting the same 8 B slot, so the last code (e.g. the kgsl open
  * failure 100+errno at ~26.5 s) erased every stage that came before it and
  * the 78..84/88..99/200..203 markers never showed up in the next boot.
- * Mirror every progress code into one bitmap that is ORed, never replaced:
- *   [0]=0xA5 [1]=23 [2..12]=bitmap (bit (code-20) for 20..99 = bits 0..79,
- *   bits 80..83 for codes 200..203) [13..14]=0 [15]=crc8 over 0..14.
- * 0xb4..0xc3 sits above the HITS slot and below the SDAM end (0xe0). */
+ * Mirror every progress code into one bitmap that is ORed, never replaced.
+ * SDAM_SIZE (reg 0x44, read in qcom-spmi-sdam) is 4 -> 128 B, so the SDAM
+ * window is 0x40..0xbf; above the HITS slot only 12 bytes remain, which is
+ * exactly what fits (a 16 B record at 0xb4 was rejected on read with
+ * "Invalid SDAM offset 0xb4 len=16" on the 50797995249 runs):
+ *   [0..9]=bitmap bits 0..79 (bit (code-20) for 20..99),
+ *   [10]=bits 80..83 (codes 200..203) in the low nibble + 0xA magic nibble,
+ *   [11]=crc8 over 0..10. */
 #define ALIOTH_SDAM_SLOT_TRACE	0xb4
-#define ALIOTH_SDAM_TRACE_LEN	16
+#define ALIOTH_SDAM_TRACE_LEN	12
 #define ALIOTH_SDAM_TRACE_BASE	20
 #define ALIOTH_SDAM_TRACE_N	84
 
@@ -6055,10 +6059,10 @@ void alioth_reset_note(u8 code)
 			  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET2,
 			  buf, sizeof(buf));
 
-	/* Accumulate the code into the trace bitmap (ver=23, 0xb4).  The
-	 * single reset-note slot only ever holds the LAST code, so the open
-	 * failure (100+errno) wiped the stage markers that led to it; the
-	 * bitmap keeps the union of every code this boot reached. */
+	/* Accumulate the code into the trace bitmap (0xb4).  The single
+	 * reset-note slot only ever holds the LAST code, so the open failure
+	 * (100+errno) wiped the stage markers that led to it; the bitmap
+	 * keeps the union of every code this boot reached. */
 	if (code >= ALIOTH_SDAM_TRACE_BASE &&
 	    code < ALIOTH_SDAM_TRACE_BASE + 80)
 		set_bit(code - ALIOTH_SDAM_TRACE_BASE, alioth_trace_bits);
@@ -6067,12 +6071,9 @@ void alioth_reset_note(u8 code)
 	{
 		u8 tb[ALIOTH_SDAM_TRACE_LEN];
 
-		tb[0] = ALIOTH_SDAM_V1_MAGIC;
-		tb[1] = 23;
-		memcpy(tb + 2, alioth_trace_bits, 11);
-		tb[13] = 0;
-		tb[14] = 0;
-		tb[15] = alioth_sdam_crc8(tb, 15);
+		memcpy(tb, alioth_trace_bits, 11);
+		tb[10] = (tb[10] & 0x0f) | 0xa0;
+		tb[11] = alioth_sdam_crc8(tb, 11);
 		regmap_bulk_write(alioth_sdam_regmap,
 				  alioth_sdam_base + ALIOTH_SDAM_SLOT_TRACE,
 				  tb, sizeof(tb));
@@ -7048,18 +7049,23 @@ static void alioth_sdam_report(void)
 				buf[3]);
 	}
 
-	/* Progress-code trace (ver=23 at 0xb4): the union of the reset-note
-	 * codes seen this boot.  Printed before the self-test below, which
-	 * rewrites it for this boot. */
+	/* Progress-code trace (0xb4): the union of the reset-note codes seen
+	 * this boot.  Printed before the self-test below, which rewrites it
+	 * for this boot. */
 	{
 		u8 tb[ALIOTH_SDAM_TRACE_LEN];
 		int trc = alioth_sdam_read_at(ALIOTH_SDAM_SLOT_TRACE, tb,
 					      sizeof(tb));
 
 		if (trc == ALIOTH_SDAM_TRACE_LEN &&
-		    tb[0] == ALIOTH_SDAM_V1_MAGIC && tb[1] == 23 &&
-		    alioth_sdam_crc8(tb, 15) == tb[15])
-			pr_info("alioth: trace bits=%*phN\n", 11, tb + 2);
+		    (tb[10] & 0xf0) == 0xa0 &&
+		    alioth_sdam_crc8(tb, 11) == tb[11])
+			pr_info("alioth: trace bits=%*phN\n", 11, tb);
+		else if (trc == ALIOTH_SDAM_TRACE_LEN)
+			pr_info("alioth: trace torn %*phN\n",
+				ALIOTH_SDAM_TRACE_LEN, tb);
+		else
+			pr_info("alioth: trace read rc=%d\n", trc);
 	}
 
 	/* Note self-test.  The panic path writes the ver=18 record to 0x55 and
