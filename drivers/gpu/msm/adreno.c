@@ -3373,15 +3373,15 @@ void adreno_spin_idle_debug(struct adreno_device *adreno_dev,
 	 */
 	{
 		void __iomem *smmu = ioremap(0x3da0000, 0x1000);
-		u32 sgfsr = 0, sgfsyn0 = 0;
+		u32 sgfsr = 0, cpint = 0;
 
 		if (smmu) {
 			sgfsr = readl_relaxed(smmu + 0x048);
-			sgfsyn0 = readl_relaxed(smmu + 0x050);
 			iounmap(smmu);
 		}
+		kgsl_regread(device, A6XX_CP_INTERRUPT_STATUS, &cpint);
 		ALIOTH_PDIAG(ALIOTH_PDIAG_SGFSR, sgfsr);
-		ALIOTH_PDIAG(ALIOTH_PDIAG_SGFSYNR0, sgfsyn0);
+		ALIOTH_PDIAG(ALIOTH_PDIAG_CP_INT, cpint);
 	}
 	ALIOTH_PDIAG(ALIOTH_PDIAG_RBBM_STATUS, status);
 	ALIOTH_PDIAG(ALIOTH_PDIAG_CP_HW_FAULT, hwfault);

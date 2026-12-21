@@ -752,7 +752,7 @@ class TestFullDump(unittest.TestCase):
         # SMMU stream; the other registers must be printed as well.
         blob = bytearray(self.build_dump(full=True))
         text = (b"<6>[    0.900000] alioth: pdiag sGFSR=0x00000002\n"
-                b"<6>[    0.900000] alioth: pdiag sGFSYNR0=0x00000000\n"
+                b"<6>[    0.900000] alioth: pdiag CP_INT=0x00000000\n"
                 b"<6>[    0.900000] alioth: pdiag RBBM_STATUS=0x00000000\n"
                 b"<6>[    0.900000] alioth: pdiag CP_HW_FAULT=0x00000000\n"
                 b"<6>[    0.900000] alioth: pdiag RBBM_INT0=0x00000000\n"

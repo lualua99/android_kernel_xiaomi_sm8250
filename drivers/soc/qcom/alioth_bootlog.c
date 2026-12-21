@@ -7114,7 +7114,7 @@ static void alioth_sdam_report(void)
 	 * adreno_spin_idle_debug() after the partition writers have wedged. */
 	{
 		static const char * const pnames[ALIOTH_PDIAG_NR] = {
-			"sGFSR", "sGFSYNR0", "RBBM_STATUS", "CP_HW_FAULT",
+			"sGFSR", "CP_INT", "RBBM_STATUS", "CP_HW_FAULT",
 			"RBBM_INT0", "CP_RPTR", "SPTPRAC_PWR"
 		};
 		u8 pb[7];

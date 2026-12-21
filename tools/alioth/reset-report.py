@@ -1104,7 +1104,7 @@ def main():
         else:
             pd_torn.append(h)
     if pd or pd_torn:
-        for k in ("sGFSR", "sGFSYNR0", "RBBM_STATUS", "CP_HW_FAULT",
+        for k in ("sGFSR", "CP_INT", "RBBM_STATUS", "CP_HW_FAULT",
                   "RBBM_INT0", "CP_RPTR", "SPTPRAC_PWR"):
             if k in pd:
                 print("  %-12s = 0x%08x" % (k, pd[k]))
@@ -1114,16 +1114,29 @@ def main():
             g = pd["sGFSR"]
             if g & 0x2:
                 print("  -> sGFSR.USF set: the GPU SMMU aborted an "
-                      "unmatched stream (sGFSYNR0=0x%x)" %
-                      pd.get("sGFSYNR0", 0))
-                verdicts.append(("GPU SMMU fault", "USF",
-                                 "sGFSR=%#x SID=%#x" %
-                                 (g, pd.get("sGFSYNR0", 0))))
+                      "unmatched stream")
+                verdicts.append(("GPU SMMU fault", "USF", "sGFSR=%#x" % g))
             else:
                 print("  -> sGFSR.USF clear: no unmatched-stream fault "
                       "latched at the timeout")
                 verdicts.append(("GPU SMMU fault", "NONE",
                                  "sGFSR=%#x" % g))
+        if "CP_INT" in pd:
+            ci = pd["CP_INT"]
+            cp_bits = ((0, "CP_OPCODE_ERROR"), (1, "CP_UCODE_ERROR"),
+                       (2, "CP_HW_FAULT_ERROR"),
+                       (4, "CP_REGISTER_PROTECTION_ERROR"),
+                       (5, "CP_AHB_ERROR"), (6, "CP_VSD_PARITY_ERROR"),
+                       (7, "CP_ILLEGAL_INSTR_ERROR"))
+            names = [n for b, n in cp_bits if ci & (1 << b)]
+            if ci:
+                print("  -> CP_INTERRUPT_STATUS=0x%x: %s" %
+                      (ci, ",".join(names) if names else "unknown bits"))
+                if ci & (1 << 5):
+                    verdicts.append(("CP bus error", "CP_AHB_ERROR",
+                                     "CP_INT=%#x" % ci))
+            else:
+                print("  -> CP_INTERRUPT_STATUS=0x0")
         if "SPTPRAC_PWR" in pd:
             pwr = pd["SPTPRAC_PWR"]
             print("  -> gx_on=%d (SPTPRAC_PWR_CLK_STATUS bits 6:7 = 0x%x)" %

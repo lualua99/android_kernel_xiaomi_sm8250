@@ -406,7 +406,7 @@ extern void alioth_reset_note(u8 code);
  */
 enum alioth_pdiag_idx {
 	ALIOTH_PDIAG_SGFSR = 0,		/* GPU SMMU sGFSR (0x3da0048) */
-	ALIOTH_PDIAG_SGFSYNR0 = 1,	/* GPU SMMU sGFSYNR0 (0x3da0050) */
+	ALIOTH_PDIAG_CP_INT = 1,	/* CP_INTERRUPT_STATUS (0x823) */
 	ALIOTH_PDIAG_RBBM_STATUS = 2,
 	ALIOTH_PDIAG_CP_HW_FAULT = 3,
 	ALIOTH_PDIAG_RBBM_INT0 = 4,

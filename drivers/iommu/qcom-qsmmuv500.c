@@ -437,16 +437,42 @@ static int qsmmu_route_sid(struct qsmmu_device *qs, u16 sid, u16 mask, int cb)
 }
 
 /**
- * qsmmu_route_sid_bypass() - route @sid to S2CR.TYPE=BYPASS
+ * qsmmu_setup_bypass_cb() - turn context bank @cb into a pass-through bank
+ *
+ * The firmware on this SMMU coerces an S2CR.TYPE=BYPASS write into FAULT
+ * (measured: writing 0x00010300 reads back 0x00020300, TYPE 1 -> 2; the
+ * same "S2CR bypass quirk" arm-smmu-qcom detects on the apps SMMU).  Emulate
+ * bypass the way that driver does: give the stream a dedicated context bank
+ * whose CBAR selects stage-1 translation with stage 2 bypassed, and leave
+ * SCTLR.M clear so stage 1 is disabled as well.  With both stages off the
+ * transaction exits the SMMU untranslated.
+ */
+static void qsmmu_setup_bypass_cb(struct qsmmu_device *qs, int cb)
+{
+	u32 cbar, rcbar;
+
+	qsmmu_cb_write(qs, cb, QSMMU_CB_SCTLR, 0);
+	cbar = FIELD_PREP(QSMMU_CBAR_TYPE, QSMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+	qsmmu_gr1_write(qs, QSMMU_GR1_CBAR(cb), cbar);
+	qsmmu_tlb_sync_cb(qs, cb);
+	rcbar = qsmmu_gr1_read(qs, QSMMU_GR1_CBAR(cb));
+	dev_info(qs->dev,
+		 "DIAG bypass cb: CB%d SCTLR=0 CBAR=0x%08x (read 0x%08x)\n",
+		 cb, cbar, rcbar);
+}
+
+/**
+ * qsmmu_route_sid_bypass() - route @sid through the pass-through bank @cb
  *
  * The GPU's own stream IDs are never attached when kgsl runs nommu, and
  * sCR0.USFCFG is locked at 1 (unmatched streams abort).  With the GPU handed
- * physical addresses, a bypass stream entry is exactly the right translation
- * model: the transaction reaches DDR unchanged.  Per-stream registers are the
- * same ones qsmmu_route_sid() writes for the GMU streams; sCR0/sACR stay
- * untouched.
+ * physical addresses, a pass-through stream entry is exactly the right
+ * translation model: the transaction reaches DDR unchanged.  Per-stream
+ * registers are the same ones qsmmu_route_sid() writes for the GMU streams;
+ * sCR0/sACR stay untouched.
  */
-static int qsmmu_route_sid_bypass(struct qsmmu_device *qs, u16 sid, u16 mask)
+static int qsmmu_route_sid_bypass(struct qsmmu_device *qs, u16 sid, u16 mask,
+				  int cb)
 {
 	unsigned int i, free_smr = qs->num_smr;
 	u32 smr, s2cr, rsmr, rs2cr;
@@ -472,9 +498,13 @@ static int qsmmu_route_sid_bypass(struct qsmmu_device *qs, u16 sid, u16 mask)
 		return -ENOSPC;
 	}
 
-	/* SHCFG = NSH (3 << 8), privcfg = DEFAULT, as vendor arm_smmu_write_s2cr */
-	s2cr = FIELD_PREP(QSMMU_S2CR_TYPE, QSMMU_S2CR_TYPE_BYPASS) |
+	/*
+	 * TYPE=TRANS to the pass-through bank: the BYPASS type does not stick
+	 * on this firmware.  SHCFG = NSH (3 << 8), privcfg = DEFAULT.
+	 */
+	s2cr = FIELD_PREP(QSMMU_S2CR_TYPE, QSMMU_S2CR_TYPE_TRANS) |
 		FIELD_PREP(QSMMU_S2CR_PRIVCFG, 0) |
+		FIELD_PREP(QSMMU_S2CR_CBNDX, cb) |
 		(3U << 8);
 	qsmmu_gr0_write(qs, QSMMU_GR0_S2CR(free_smr), s2cr);
 	smr = FIELD_PREP(QSMMU_SMR_ID, sid) |
@@ -1227,16 +1257,39 @@ no_clocks:
 	/*
 	 * opt bit 29: the GPU's gfx3d_user (SID 0 mask 0x401) and gfx3d_secure
 	 * (SID 2 mask 0x400) streams have no page table (kgsl runs nommu), so
-	 * route them to bypass.  Done after read_stream_table() so the
-	 * firmware handoff snapshot stays untouched, and before the GMU
-	 * attach below picks its SMR slots.
+	 * route them through a dedicated pass-through context bank.  Done after
+	 * read_stream_table() so the firmware handoff snapshot stays untouched,
+	 * and before the GMU attach below picks its SMR slots (which allocates
+	 * CBs from the bottom, so reserve this one from the top).
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_GPU_BYPASS)) {
-		int b0 = qsmmu_route_sid_bypass(qs, 0x0, 0x401);
-		int b2 = qsmmu_route_sid_bypass(qs, 0x2, 0x400);
+		int bcb = -1, b0 = -ENOSPC, b2 = -ENOSPC;
+		unsigned int i;
 
-		dev_info(qs->dev, "DIAG gpu bypass: SID0 ret=%d SID2 ret=%d\n",
-			 b0, b2);
+		/*
+		 * Skip the last CB: CB5 on this SMMU is protected by HYP and
+		 * its first write wedges the caller (measured back when
+		 * pick_cb still used the SID number as a CB index).
+		 */
+		for (i = qs->num_cb; i-- > 0; ) {
+			if (i == qs->num_cb - 1)
+				continue;
+			if (!test_bit(i, qs->cb_used)) {
+				bcb = i;
+				break;
+			}
+		}
+		if (bcb >= 0) {
+			set_bit(bcb, qs->cb_used);
+			qsmmu_setup_bypass_cb(qs, bcb);
+			b0 = qsmmu_route_sid_bypass(qs, 0x0, 0x401, bcb);
+			b2 = qsmmu_route_sid_bypass(qs, 0x2, 0x400, bcb);
+		} else {
+			dev_err(qs->dev, "gpu bypass: no free context bank\n");
+		}
+		dev_info(qs->dev,
+			 "DIAG gpu bypass: cb=%d SID0 ret=%d SID2 ret=%d\n",
+			 bcb, b0, b2);
 	}
 
 	qs->hw_ready = true;
