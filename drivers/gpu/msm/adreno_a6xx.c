@@ -6,8 +6,10 @@
 #include <linux/firmware.h>
 #include <linux/libfdt.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/of_fdt.h>
-#include <soc/qcom/subsystem_restart.h>
+#include <linux/qcom_scm.h>
+#include <linux/soc/qcom/mdt_loader.h>
 #include <linux/clk/qcom.h>
 
 #include "adreno.h"
@@ -717,40 +719,145 @@ static void a6xx_start(struct adreno_device *adreno_dev)
 /*
  * a6xx_zap_load() - Load zap shader
  * @adreno_dev: Pointer to adreno device
+ *
+ * alioth 6.1: vendor 4.19 loads the zap shader through subsystem_get()
+ * (vendor PIL: drivers/soc/qcom/subsystem_restart.c + subsys-pil-tz.c).
+ * That stack is not ported here, so subsystem_get() used to be a shim that
+ * returned -ENODEV, and this function swallowed that error.  As a result
+ * zap_loaded stayed 0 and adreno_set_unsecured_mode() fell back to writing
+ * RBBM_SECVID_TRUST_CONTROL directly.  On this firmware that register is
+ * write-protected from EL1, the write takes a stage-2 permission fault
+ * (hyplog: "Data abort from EL1, Permission fault 3rd level / Write
+ * operation / Faulting Address: 0x3d3d000", ELR adreno_regwrite+0x54) and
+ * the calling thread never returns.
+ *
+ * Load the shader the upstream way (zap_shader_load_mdt() in
+ * drivers/gpu/drm/msm/adreno/adreno_gpu.c) on top of the legacy qcom_scm
+ * transport this tree already runs (drivers/soc/qcom/scm_pas.c):
+ *   - DT child "zap-shader": memory-region is the GPU carveout that holds
+ *     the MDT image (pil_gpu_mem, 0x8681a000 + 0x2000), firmware-name is
+ *     "a650_zap.mdt" (vendor /vendor/firmware);
+ *   - qcom_mdt_load(): metadata to TZ (qcom_scm_pas_init_image), optional
+ *     relocation setup, segments copied into the carveout;
+ *   - qcom_scm_pas_auth_and_reset(): authenticate and release the shader.
+ * The GPU PAS id is 13 (vendor kona-gpu.dtsi, pil_gpu node).
+ *
+ * On success zap_loaded=1 makes adreno_set_unsecured_mode() submit
+ * CP_SET_SECURE_MODE(0) on the ringbuffer instead of touching
+ * RBBM_SECVID_TRUST_CONTROL.  On any failure the error is returned: GPU
+ * start fails cleanly and can be retried, rather than wedging a CPU in a
+ * faulting register write.
  */
+#define A6XX_GPU_PAS_ID	13
+
 static int a6xx_zap_load(struct adreno_device *adreno_dev)
 {
 	const struct adreno_a6xx_core *a6xx_core = to_a6xx_core(adreno_dev);
-	void *zap;
-	int ret = 0;
+	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+	struct device *dev = &device->pdev->dev;
+	struct device_node *np, *mem_np;
+	struct resource r;
+	const struct firmware *fw;
+	const char *fw_name;
+	char fw_name_buf[40];
+	phys_addr_t mem_phys;
+	ssize_t mem_size;
+	void *mem_region;
+	int ret;
 
-	/* Load the zap shader firmware through PIL if its available */
-	if (a6xx_core->zap_name && !adreno_dev->zap_loaded) {
-		zap = subsystem_get(a6xx_core->zap_name);
+	if (!a6xx_core->zap_name || adreno_dev->zap_loaded)
+		return 0;
 
-		/* Return error if the zap shader cannot be loaded */
-		if (IS_ERR_OR_NULL(zap)) {
-			ret = (zap == NULL) ? -ENODEV : PTR_ERR(zap);
-			zap = NULL;
-			/*
-			 * alioth 6.1: the vendor PIL stack (subsystem_restart) is
-			 * not ported, so subsystem_get() reports -ENODEV for every
-			 * request.  Keep going without the zap shader instead of
-			 * failing GPU start: adreno_set_unsecured_mode() then takes
-			 * the RBBM_SECVID_TRUST_CONTROL = 0 path, the same fallback
-			 * the vendor driver uses when no zap name is configured.
-			 *
-			 * TODO: load the zap shader through qcom_scm PAS (upstream
-			 * adreno route) once qcom_scm is usable on this tree.
-			 * Risk: if TZ write-protects TRUST_CONTROL the CP stays
-			 * secure and the first ringbuffer submit faults.
-			 */
-			if (ret == -ENODEV)
-				ret = 0;
-		} else
-			adreno_dev->zap_loaded = 1;
+	if (!qcom_scm_is_available()) {
+		dev_err(dev, "zap: SCM is not available\n");
+		return -ENODEV;
 	}
 
+	np = of_get_child_by_name(dev->of_node, "zap-shader");
+	if (!np) {
+		dev_err(dev, "zap: no zap-shader node in %pOF\n", dev->of_node);
+		return -ENODEV;
+	}
+
+	mem_np = of_parse_phandle(np, "memory-region", 0);
+	if (!mem_np) {
+		of_node_put(np);
+		dev_err(dev, "zap: zap-shader has no memory-region\n");
+		return -EINVAL;
+	}
+
+	ret = of_address_to_resource(mem_np, 0, &r);
+	of_node_put(mem_np);
+	if (ret) {
+		of_node_put(np);
+		dev_err(dev, "zap: cannot resolve the zap memory region: %d\n",
+			ret);
+		return ret;
+	}
+
+	if (of_property_read_string_index(np, "firmware-name", 0, &fw_name)) {
+		snprintf(fw_name_buf, sizeof(fw_name_buf), "%s.mdt",
+			 a6xx_core->zap_name);
+		fw_name = fw_name_buf;
+	}
+	of_node_put(np);
+
+	mem_phys = r.start;
+
+	ret = request_firmware_direct(&fw, fw_name, dev);
+	if (ret) {
+		dev_err(dev, "zap: request_firmware(%s) failed: %d\n",
+			fw_name, ret);
+		return ret;
+	}
+
+	mem_size = qcom_mdt_get_size(fw);
+	if (mem_size < 0) {
+		dev_err(dev, "zap: %s is not a valid MDT image: %zd\n",
+			fw_name, mem_size);
+		ret = mem_size;
+		goto out_release;
+	}
+
+	if (mem_size > resource_size(&r)) {
+		dev_err(dev, "zap: %s needs %zd bytes, the memory region is too small\n",
+			fw_name, mem_size);
+		ret = -E2BIG;
+		goto out_release;
+	}
+
+	mem_region = memremap(mem_phys, mem_size, MEMREMAP_WC);
+	if (!mem_region) {
+		dev_err(dev, "zap: cannot map %pa (%zd bytes)\n",
+			&mem_phys, mem_size);
+		ret = -ENOMEM;
+		goto out_release;
+	}
+
+	ret = qcom_mdt_load(dev, fw, fw_name, A6XX_GPU_PAS_ID, mem_region,
+			    mem_phys, mem_size, NULL);
+	if (ret) {
+		dev_err(dev, "zap: loading %s (PAS %d) failed: %d\n",
+			fw_name, A6XX_GPU_PAS_ID, ret);
+		goto out_unmap;
+	}
+
+	ret = qcom_scm_pas_auth_and_reset(A6XX_GPU_PAS_ID);
+	if (ret) {
+		dev_err(dev, "zap: PAS %d auth and reset failed: %d\n",
+			A6XX_GPU_PAS_ID, ret);
+		qcom_scm_pas_shutdown(A6XX_GPU_PAS_ID);
+		goto out_unmap;
+	}
+
+	adreno_dev->zap_loaded = 1;
+	dev_info(dev, "zap: %s loaded at %pa (PAS %d)\n",
+		 fw_name, &mem_phys, A6XX_GPU_PAS_ID);
+
+out_unmap:
+	memunmap(mem_region);
+out_release:
+	release_firmware(fw);
 	return ret;
 }
 
@@ -1007,13 +1114,17 @@ static int a6xx_rb_start(struct adreno_device *adreno_dev)
 	ALIOTH_RESET_NOTE(40);
 
 	ret = a6xx_zap_load(adreno_dev);
-	if (ret)
+	if (ret) {
+		ALIOTH_RESET_NOTE(87);
 		return ret;
+	}
 
 	/* GPU comes up in secured mode, make it unsecured by default */
 	ret = adreno_set_unsecured_mode(adreno_dev, rb);
-	if (ret)
+	if (ret) {
+		ALIOTH_RESET_NOTE(87);
 		return ret;
+	}
 
 	ret = a6xx_post_start(adreno_dev);
 	if (ret) {

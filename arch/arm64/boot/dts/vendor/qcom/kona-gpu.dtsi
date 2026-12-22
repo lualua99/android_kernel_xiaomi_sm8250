@@ -321,6 +321,22 @@
 				qcom,bus-max = <0>;
 			};
 		};
+
+		/*
+		 * alioth 6.1: the zap shader has to be authenticated through
+		 * the qcom_scm PAS API (PAS id 13), which is what upstream
+		 * sm8250.dtsi describes with this child node.  The MDT image
+		 * is loaded into the pil_gpu_mem carveout (0x8681a000, 8 KiB)
+		 * and the segments come from the vendor firmware partition as
+		 * a650_zap.mdt + a650_zap.b00..b02.  Without this node
+		 * a6xx_zap_load() fails and the GPU stays in secure mode; the
+		 * old direct RBBM_SECVID_TRUST_CONTROL write is not usable
+		 * here (TZ/HYP blocks it, see adreno_a6xx.c).
+		 */
+		zap-shader {
+			memory-region = <&pil_gpu_mem>;
+			firmware-name = "a650_zap.mdt";
+		};
 	};
 
 	kgsl_msm_iommu: qcom,kgsl-iommu@3da0000 {

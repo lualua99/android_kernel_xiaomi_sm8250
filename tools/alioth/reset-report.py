@@ -1002,7 +1002,7 @@ def main():
                       84: "hfi_send_cmd returned",
                       85: "a6xx_post_start entry",
                       86: "a6xx_rb_start done (return 0)",
-                      87: "a6xx_rb_start failed (send_cp_init/post_start)",
+                      87: "a6xx_rb_start failed (send_cp_init/zap/unsecure/post_start)",
                       88: "adreno_start hfi_start_msg done",
                       89: "adreno_start after _set_secvid",
                       90: "adreno_start after enable_64bit",
