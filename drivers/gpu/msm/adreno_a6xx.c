@@ -866,6 +866,7 @@ static int a6xx_zap_load(struct adreno_device *adreno_dev)
 	 * faults in arch_dma_prep_coherent.  Vendor 4.19's pil_boot() also
 	 * keeps its region on success.
 	 */
+	release_firmware(fw);
 	return 0;
 
 out_free:
