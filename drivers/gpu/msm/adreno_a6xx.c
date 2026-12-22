@@ -4,6 +4,7 @@
  */
 
 #include <linux/firmware.h>
+#include <linux/dma-mapping.h>
 #include <linux/libfdt.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -734,13 +735,27 @@ static void a6xx_start(struct adreno_device *adreno_dev)
  * Load the shader the upstream way (zap_shader_load_mdt() in
  * drivers/gpu/drm/msm/adreno/adreno_gpu.c) on top of the legacy qcom_scm
  * transport this tree already runs (drivers/soc/qcom/scm_pas.c):
- *   - DT child "zap-shader": memory-region is the GPU carveout that holds
- *     the MDT image (pil_gpu_mem, 0x8681a000 + 0x2000), firmware-name is
- *     "a650_zap.mdt" (vendor /vendor/firmware);
+ *   - DT child "zap-shader": firmware-name is "a650_zap.mdt" (vendor
+ *     /vendor/firmware);
  *   - qcom_mdt_load(): metadata to TZ (qcom_scm_pas_init_image), optional
- *     relocation setup, segments copied into the carveout;
+ *     relocation setup, segments copied into the staging buffer;
  *   - qcom_scm_pas_auth_and_reset(): authenticate and release the shader.
  * The GPU PAS id is 13 (vendor kona-gpu.dtsi, pil_gpu node).
+ *
+ * 2026-12-23, tested on 37c316d7f: the upstream variant that loads into
+ * the pil_gpu_mem carveout (0x8681a000, no-map) does not work on this
+ * firmware.  qcom_scm_pas_init_image (0x42000201) and pas_mem_setup
+ * (0x42000202) both return 0, but the first segment memcpy into the
+ * memremap()ed carveout takes an EL2 stage-2 translation fault (hyplog
+ * "Core:N, Data abort from EL1, Translation fault 2nd level / Write
+ * operation / Faulting Address: 0x8681a000", ESR_EL2 92000046, HPFAR_EL2
+ * 8681a0, ELR __memcpy+0x128) and the calling thread never returns.
+ * Vendor 4.19 does not use that carveout for the GPU either:
+ * pil_alloc_region() dma_alloc_attrs()es a normal DMA buffer for the
+ * relocatable zap image.  Allocate the staging buffer the same way (the
+ * kgsl parent device already does dma_alloc_attrs() for its shared
+ * memory, so the 32-bit coherent mask is set).  The DT memory-region is
+ * kept only because the upstream binding has it.
  *
  * On success zap_loaded=1 makes adreno_set_unsecured_mode() submit
  * CP_SET_SECURE_MODE(0) on the ringbuffer instead of touching
@@ -755,12 +770,11 @@ static int a6xx_zap_load(struct adreno_device *adreno_dev)
 	const struct adreno_a6xx_core *a6xx_core = to_a6xx_core(adreno_dev);
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	struct device *dev = &device->pdev->dev;
-	struct device_node *np, *mem_np;
-	struct resource r;
+	struct device_node *np;
 	const struct firmware *fw;
 	const char *fw_name;
 	char fw_name_buf[40];
-	phys_addr_t mem_phys;
+	dma_addr_t mem_phys;
 	ssize_t mem_size;
 	void *mem_region;
 	int ret;
@@ -779,30 +793,12 @@ static int a6xx_zap_load(struct adreno_device *adreno_dev)
 		return -ENODEV;
 	}
 
-	mem_np = of_parse_phandle(np, "memory-region", 0);
-	if (!mem_np) {
-		of_node_put(np);
-		dev_err(dev, "zap: zap-shader has no memory-region\n");
-		return -EINVAL;
-	}
-
-	ret = of_address_to_resource(mem_np, 0, &r);
-	of_node_put(mem_np);
-	if (ret) {
-		of_node_put(np);
-		dev_err(dev, "zap: cannot resolve the zap memory region: %d\n",
-			ret);
-		return ret;
-	}
-
 	if (of_property_read_string_index(np, "firmware-name", 0, &fw_name)) {
 		snprintf(fw_name_buf, sizeof(fw_name_buf), "%s.mdt",
 			 a6xx_core->zap_name);
 		fw_name = fw_name_buf;
 	}
 	of_node_put(np);
-
-	mem_phys = r.start;
 
 	ret = request_firmware_direct(&fw, fw_name, dev);
 	if (ret) {
@@ -819,17 +815,10 @@ static int a6xx_zap_load(struct adreno_device *adreno_dev)
 		goto out_release;
 	}
 
-	if (mem_size > resource_size(&r)) {
-		dev_err(dev, "zap: %s needs %zd bytes, the memory region is too small\n",
-			fw_name, mem_size);
-		ret = -E2BIG;
-		goto out_release;
-	}
-
-	mem_region = memremap(mem_phys, mem_size, MEMREMAP_WC);
+	mem_region = dma_alloc_coherent(dev, (size_t)mem_size, &mem_phys,
+					GFP_KERNEL);
 	if (!mem_region) {
-		dev_err(dev, "zap: cannot map %pa (%zd bytes)\n",
-			&mem_phys, mem_size);
+		dev_err(dev, "zap: cannot allocate %zd bytes\n", mem_size);
 		ret = -ENOMEM;
 		goto out_release;
 	}
@@ -839,7 +828,7 @@ static int a6xx_zap_load(struct adreno_device *adreno_dev)
 	if (ret) {
 		dev_err(dev, "zap: loading %s (PAS %d) failed: %d\n",
 			fw_name, A6XX_GPU_PAS_ID, ret);
-		goto out_unmap;
+		goto out_free;
 	}
 
 	ret = qcom_scm_pas_auth_and_reset(A6XX_GPU_PAS_ID);
@@ -847,15 +836,15 @@ static int a6xx_zap_load(struct adreno_device *adreno_dev)
 		dev_err(dev, "zap: PAS %d auth and reset failed: %d\n",
 			A6XX_GPU_PAS_ID, ret);
 		qcom_scm_pas_shutdown(A6XX_GPU_PAS_ID);
-		goto out_unmap;
+		goto out_free;
 	}
 
 	adreno_dev->zap_loaded = 1;
 	dev_info(dev, "zap: %s loaded at %pa (PAS %d)\n",
 		 fw_name, &mem_phys, A6XX_GPU_PAS_ID);
 
-out_unmap:
-	memunmap(mem_region);
+out_free:
+	dma_free_coherent(dev, (size_t)mem_size, mem_region, mem_phys);
 out_release:
 	release_firmware(fw);
 	return ret;

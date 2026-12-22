@@ -325,13 +325,19 @@
 		/*
 		 * alioth 6.1: the zap shader has to be authenticated through
 		 * the qcom_scm PAS API (PAS id 13), which is what upstream
-		 * sm8250.dtsi describes with this child node.  The MDT image
-		 * is loaded into the pil_gpu_mem carveout (0x8681a000, 8 KiB)
-		 * and the segments come from the vendor firmware partition as
-		 * a650_zap.mdt + a650_zap.b00..b02.  Without this node
-		 * a6xx_zap_load() fails and the GPU stays in secure mode; the
-		 * old direct RBBM_SECVID_TRUST_CONTROL write is not usable
-		 * here (TZ/HYP blocks it, see adreno_a6xx.c).
+		 * sm8250.dtsi describes with this child node.  The segments
+		 * come from the vendor firmware partition as a650_zap.mdt +
+		 * a650_zap.b00..b02.  Without this node a6xx_zap_load()
+		 * fails and the GPU stays in secure mode; the old direct
+		 * RBBM_SECVID_TRUST_CONTROL write is not usable here (TZ/HYP
+		 * blocks it, see adreno_a6xx.c).
+		 *
+		 * memory-region is kept only because the upstream binding
+		 * has it: 37c316d7f 上机实测 EL1 写 pil_gpu_mem
+		 * (0x8681a000) 会被 HYP stage-2 翻译故障拦下（HPFAR_EL2
+		 * 8681a0 / ESR_EL2 92000046），所以 a6xx_zap_load() 改用
+		 * dma_alloc_coherent 的普通 DMA 缓冲，跟厂商 PIL
+		 * (pil_alloc_region -> dma_alloc_attrs) 一致。
 		 */
 		zap-shader {
 			memory-region = <&pil_gpu_mem>;
