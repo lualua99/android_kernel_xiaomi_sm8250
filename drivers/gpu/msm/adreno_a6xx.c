@@ -757,6 +757,21 @@ static void a6xx_start(struct adreno_device *adreno_dev)
  * memory, so the 32-bit coherent mask is set).  The DT memory-region is
  * kept only because the upstream binding has it.
  *
+ * 2026-12-23, tested on 4554e153f: the dma_alloc_coherent buffer works for
+ * the whole load: qcom_scm_pas_init_image (0x42000201), pas_mem_setup
+ * (0x42000202, 0xaf807000+0x1000) and auth_and_reset (0x42000205) all
+ * return 0, the zap line is printed, kgsl open returns 0 and the ioctls
+ * run.  The first dma allocation after that takes a stage-2 translation
+ * fault: hyplog "Core:1, Data abort from EL1, Translation fault 3rd level
+ * / Write operation / Faulting Address: 0xaf807000", ESR_EL2 92000147,
+ * ELR dcache_clean_inval_poc+0x20 (arch_dma_prep_coherent on the linear
+ * alias of the same page).  Once auth_and_reset succeeds the buffer
+ * belongs to the GPU PAS and the EL1 linear mapping is gone; freeing it
+ * hands the page back to the allocator and the next allocation that
+ * reuses it faults.  Vendor 4.19 never frees the PIL region on success
+ * (pil_boot() keeps priv->region).  So keep the buffer for the lifetime
+ * of the device too -- the GPU reads the zap shader from it.
+ *
  * On success zap_loaded=1 makes adreno_set_unsecured_mode() submit
  * CP_SET_SECURE_MODE(0) on the ringbuffer instead of touching
  * RBBM_SECVID_TRUST_CONTROL.  On any failure the error is returned: GPU
@@ -842,6 +857,16 @@ static int a6xx_zap_load(struct adreno_device *adreno_dev)
 	adreno_dev->zap_loaded = 1;
 	dev_info(dev, "zap: %s loaded at %pa (PAS %d)\n",
 		 fw_name, &mem_phys, A6XX_GPU_PAS_ID);
+
+	/*
+	 * Do not free the buffer here: after auth_and_reset the memory
+	 * belongs to the GPU PAS (the EL1 linear mapping is gone) and the
+	 * GPU keeps reading the zap shader from it.  Freeing it returns the
+	 * page to the allocator and the next allocation that reuses it
+	 * faults in arch_dma_prep_coherent.  Vendor 4.19's pil_boot() also
+	 * keeps its region on success.
+	 */
+	return 0;
 
 out_free:
 	dma_free_coherent(dev, (size_t)mem_size, mem_region, mem_phys);
