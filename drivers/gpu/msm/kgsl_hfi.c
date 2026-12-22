@@ -5,6 +5,7 @@
 
 #include <linux/alioth_probe.h>
 #include <linux/delay.h>
+#include <linux/sched.h>
 /*
  * 6.1: this file uses struct tasklet_struct / irqreturn_t / IRQ_HANDLED and
  * tasklet_hi_schedule() directly; 4.19 got them through an implicit include
@@ -315,6 +316,73 @@ static int poll_adreno_gmu_reg(struct adreno_device *adreno_dev,
 	return -ETIMEDOUT;
 }
 
+/*
+ * DIAG: dump the HFI/GMU state when an HFI command times out.  In
+ * md_g49_1babbe4f73a1_opt2e000440_r{1,2} the GX_BW_PERF_VOTE (id 30, seq 12)
+ * after a slumber->wake start times out even though every hfi_start message
+ * and the default-level vote right after them got their ACK.  The queue
+ * indices say whether the GMU consumed the message, the interrupt registers
+ * whether it raised the msgq IRQ, and the CM3 registers whether the firmware
+ * is still alive.  All of these are GMU CSRs (not TCM), safe to read here.
+ */
+static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
+{
+	struct kgsl_device *device = gmu->hfi.kgsldev;
+	struct hfi_queue_table *tbl = gmu->hfi_mem->hostptr;
+	struct hfi_queue_header *h;
+	u32 info = 0, mask = 0, ctl = 0, initr = 0, busy = 0, cfg = 0;
+	u32 pwr = 0, rpmh = 0, gxv = 0, mxv = 0, ack = 0, perf = 0;
+	u32 gen7 = 0, cxc = 0, gxc = 0, sysrst = 0;
+	u32 *lg = gmu->gmu_log ? (u32 *)gmu->gmu_log->hostptr : NULL;
+	int i;
+
+	dev_err(&gmu->pdev->dev,
+		"DIAG hfi timeout: hdr=0x%08x id=%u seq=%u next_seq=%d comm=%s pid=%d\n",
+		hdr, MSG_HDR_GET_ID(hdr), MSG_HDR_GET_SEQNUM(hdr),
+		atomic_read(&gmu->hfi.seqnum), current->comm, current->pid);
+
+	for (i = 0; i < HFI_QUEUE_MAX; i++) {
+		h = &tbl->qhdr[i];
+		dev_err(&gmu->pdev->dev,
+			"DIAG hfi q%d: rd=%u wr=%u size=%u status=%u type=%08x start=%08x\n",
+			i, h->read_index, h->write_index, h->queue_size,
+			h->status, h->type, h->start_addr);
+	}
+
+	gmu_core_regread(device, A6XX_GMU_GMU2HOST_INTR_INFO, &info);
+	gmu_core_regread(device, A6XX_GMU_GMU2HOST_INTR_MASK, &mask);
+	gmu_core_regread(device, A6XX_GMU_HFI_CTRL_STATUS, &ctl);
+	gmu_core_regread(device, A6XX_GMU_CM3_FW_INIT_RESULT, &initr);
+	gmu_core_regread(device, A6XX_GMU_CM3_FW_BUSY, &busy);
+	gmu_core_regread(device, A6XX_GMU_CM3_CFG, &cfg);
+	gmu_core_regread(device, A6XX_GMU_CM3_SYSRESET, &sysrst);
+	gmu_core_regread(device, A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, &pwr);
+	gmu_core_regread(device, A6XX_GPU_GMU_CX_GMU_RPMH_POWER_STATE, &rpmh);
+	gmu_core_regread(device, A6XX_GMU_GX_VOTE_IDX, &gxv);
+	gmu_core_regread(device, A6XX_GMU_MX_VOTE_IDX, &mxv);
+	gmu_core_regread(device, A6XX_GMU_DCVS_ACK_OPTION, &ack);
+	gmu_core_regread(device, A6XX_GMU_DCVS_PERF_SETTING, &perf);
+	gmu_core_regread(device, A6XX_GMU_GENERAL_7, &gen7);
+	gmu_core_regread(device, A6XX_GPU_CC_CX_GDSCR, &cxc);
+	gmu_core_regread(device, A6XX_GPU_CC_GX_GDSCR, &gxc);
+
+	dev_err(&gmu->pdev->dev,
+		"DIAG hfi regs: intr_info=%08x intr_mask=%08x hfi_ctl=%08x sysrst=%08x\n",
+		info, mask, ctl, sysrst);
+	dev_err(&gmu->pdev->dev,
+		"DIAG hfi cm3: initr=%08x busy=%08x cfg=%08x pwr=%08x\n",
+		initr, busy, cfg, pwr);
+	dev_err(&gmu->pdev->dev,
+		"DIAG hfi dcvs: rpmh_state=%08x gx_vote=%08x mx_vote=%08x ack_opt=%08x perf=%08x gen7=%08x\n",
+		rpmh, gxv, mxv, ack, perf, gen7);
+	dev_err(&gmu->pdev->dev,
+		"DIAG hfi gdsc: cx_gdscr=%08x gx_gdscr=%08x\n", cxc, gxc);
+	if (lg)
+		dev_err(&gmu->pdev->dev,
+			"DIAG hfi gmu_log: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			lg[0], lg[1], lg[2], lg[3], lg[4], lg[5], lg[6], lg[7]);
+}
+
 static int hfi_send_cmd(struct gmu_device *gmu, uint32_t queue_idx,
 		void *data, struct pending_cmd *ret_cmd)
 {
@@ -343,6 +411,7 @@ static int hfi_send_cmd(struct gmu_device *gmu, uint32_t queue_idx,
 		"Timed out waiting on ack for 0x%8.8x (id %d, sequence %d)\n",
 		cmd[0], MSG_HDR_GET_ID(*cmd), MSG_HDR_GET_SEQNUM(*cmd));
 		ALIOTH_RESET_NOTE(59);
+		hfi_diag_timeout(gmu, cmd[0]);
 		return rc;
 	}
 	ALIOTH_RESET_NOTE(83);

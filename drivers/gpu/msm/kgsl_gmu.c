@@ -13,6 +13,7 @@
 #include <linux/msm-bus.h>
 #include <linux/of_platform.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sched.h>
 #include <linux/slab.h>
 #include <soc/qcom/cmd-db.h>
 
@@ -722,8 +723,14 @@ static int gmu_dcvs_set(struct kgsl_device *device,
 	if (ADRENO_QUIRK(adreno_dev, ADRENO_QUIRK_HFI_USE_REG))
 		ret = gmu_dev_ops->rpmh_gpu_pwrctrl(device,
 			GMU_DCVS_NOHFI, req.freq, req.bw);
-	else if (test_bit(GMU_HFI_ON, &device->gmu_core.flags))
+	else if (test_bit(GMU_HFI_ON, &device->gmu_core.flags)) {
+		/* DIAG: who asks for which level right after a slumber->wake start */
+		dev_info(&gmu->pdev->dev,
+			"DIAG dcvs: comm=%s pid=%d gpu_pwrlevel=%u bus_level=%u -> freq=%u bw=%u state=%d\n",
+			current->comm, current->pid, gpu_pwrlevel, bus_level,
+			req.freq, req.bw, device->state);
 		ret = hfi_send_req(gmu, H2F_MSG_GX_BW_PERF_VOTE, &req);
+	}
 
 	if (ret) {
 		dev_err_ratelimited(&gmu->pdev->dev,
@@ -1099,7 +1106,19 @@ static int gmu_rpmh_init(struct kgsl_device *device,
 	if (ret)
 		return ret;
 
-	return rpmh_arc_votes_init(device, gmu, &cx_arc, &mx_arc, GMU_ARC_VOTE);
+	ret = rpmh_arc_votes_init(device, gmu, &cx_arc, &mx_arc, GMU_ARC_VOTE);
+	if (ret)
+		return ret;
+
+	/* DIAG: the vote table the GMU gets in H2F_MSG_PERF_TBL */
+	dev_info(&gmu->pdev->dev,
+		"DIAG gmu votes: levels=%u freqs=%u,%u,%u,%u gx=%08x,%08x,%08x,%08x cx=%08x,%08x\n",
+		gmu->num_gpupwrlevels, gmu->gpu_freqs[0], gmu->gpu_freqs[1],
+		gmu->gpu_freqs[2], gmu->gpu_freqs[3],
+		gmu->rpmh_votes.gx_votes[0], gmu->rpmh_votes.gx_votes[1],
+		gmu->rpmh_votes.gx_votes[2], gmu->rpmh_votes.gx_votes[3],
+		gmu->rpmh_votes.cx_votes[0], gmu->rpmh_votes.cx_votes[1]);
+	return 0;
 }
 
 static irqreturn_t gmu_irq_handler(int irq, void *data)
