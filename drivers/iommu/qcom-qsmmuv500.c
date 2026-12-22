@@ -221,6 +221,8 @@ static struct qsmmu_device *qsmmu_singleton;
 
 static const struct iommu_ops *qsmmu_ops_ptr(void);
 static int qsmmu_hw_init(struct qsmmu_device *qs);
+static int qsmmu_power_get(struct qsmmu_device *qs);
+static void qsmmu_power_put(struct qsmmu_device *qs);
 
 /* ------------------------------------------------------------------ */
 /* Register accessors                                                  */
@@ -740,10 +742,17 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 	 * that the clock providers have had a chance to register (see
 	 * qsmmu_hw_init()).
 	 */
+	ret = qsmmu_power_get(qs);
+	if (ret) {
+		dev_err(dev, "failed to enable SMMU vdd: %d\n", ret);
+		return ret;
+	}
+
 	mutex_lock(&qs->lock);
 	ret = qsmmu_hw_init(qs);
 	if (ret) {
 		mutex_unlock(&qs->lock);
+		qsmmu_power_put(qs);
 		return ret;
 	}
 
@@ -751,6 +760,7 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 	cb = qsmmu_pick_cb(qs, sid, mask);
 	if (cb < 0) {
 		mutex_unlock(&qs->lock);
+		qsmmu_power_put(qs);
 		return -ENOSPC;
 	}
 	set_bit(cb, qs->cb_used);
@@ -823,6 +833,7 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 
 	dev_info(dev, "attached SID 0x%x mask 0x%x to CB%d (asid %u)\n",
 		 sid, mask, cb, d->asid);
+	qsmmu_power_put(qs);
 	return 0;
 
 err_pgtbl:
@@ -833,6 +844,7 @@ err_cb:
 	mutex_lock(&qs->lock);
 	clear_bit(cb, qs->cb_used);
 	mutex_unlock(&qs->lock);
+	qsmmu_power_put(qs);
 	return ret;
 }
 
@@ -843,11 +855,14 @@ static void qsmmu_detach_dev(struct iommu_domain *domain, struct device *dev)
 	if (d->cbndx < 0)
 		return;
 
+	if (qsmmu_power_get(d->qs))
+		dev_warn(d->qs->dev, "detach: failed to enable vdd\n");
 	qsmmu_cb_program(d, false);
 	mutex_lock(&d->qs->lock);
 	clear_bit(d->cbndx, d->qs->cb_used);
 	mutex_unlock(&d->qs->lock);
 	d->cbndx = -1;
+	qsmmu_power_put(d->qs);
 }
 
 static int qsmmu_map_pages(struct iommu_domain *domain, unsigned long iova,
@@ -855,12 +870,18 @@ static int qsmmu_map_pages(struct iommu_domain *domain, unsigned long iova,
 			   int prot, gfp_t gfp, size_t *mapped)
 {
 	struct qsmmu_domain *d = to_qsmmu_domain(domain);
+	int ret;
 
 	if (!d->pgtbl_ops)
 		return -ENODEV;
 
-	return d->pgtbl_ops->map_pages(d->pgtbl_ops, iova, paddr, pgsize,
-				       pgcount, prot, gfp, mapped);
+	ret = qsmmu_power_get(d->qs);
+	if (ret)
+		return ret;
+	ret = d->pgtbl_ops->map_pages(d->pgtbl_ops, iova, paddr, pgsize,
+				      pgcount, prot, gfp, mapped);
+	qsmmu_power_put(d->qs);
+	return ret;
 }
 
 static size_t qsmmu_unmap_pages(struct iommu_domain *domain, unsigned long iova,
@@ -868,23 +889,40 @@ static size_t qsmmu_unmap_pages(struct iommu_domain *domain, unsigned long iova,
 				struct iommu_iotlb_gather *gather)
 {
 	struct qsmmu_domain *d = to_qsmmu_domain(domain);
+	size_t unmapped;
+	int ret;
 
 	if (!d->pgtbl_ops)
 		return 0;
 
-	return d->pgtbl_ops->unmap_pages(d->pgtbl_ops, iova, pgsize, pgcount,
-					 gather);
+	ret = qsmmu_power_get(d->qs);
+	if (ret)
+		return 0;
+	unmapped = d->pgtbl_ops->unmap_pages(d->pgtbl_ops, iova, pgsize, pgcount,
+					     gather);
+	qsmmu_power_put(d->qs);
+	return unmapped;
 }
 
 static void qsmmu_flush_iotlb_all(struct iommu_domain *domain)
 {
-	qsmmu_tlb_inv_all(to_qsmmu_domain(domain));
+	struct qsmmu_domain *d = to_qsmmu_domain(domain);
+
+	if (qsmmu_power_get(d->qs))
+		dev_warn(d->qs->dev, "flush: failed to enable vdd\n");
+	qsmmu_tlb_inv_all(d);
+	qsmmu_power_put(d->qs);
 }
 
 static void qsmmu_iotlb_sync(struct iommu_domain *domain,
 			     struct iommu_iotlb_gather *gather)
 {
-	qsmmu_tlb_inv_all(to_qsmmu_domain(domain));
+	struct qsmmu_domain *d = to_qsmmu_domain(domain);
+
+	if (qsmmu_power_get(d->qs))
+		dev_warn(d->qs->dev, "iotlb sync: failed to enable vdd\n");
+	qsmmu_tlb_inv_all(d);
+	qsmmu_power_put(d->qs);
 }
 
 static phys_addr_t qsmmu_iova_to_phys(struct iommu_domain *domain,
@@ -1043,6 +1081,35 @@ static unsigned int qsmmu_id_size_to_bits(unsigned int size)
 	}
 }
 
+/*
+ * The vdd supply (gpu_cx_gdsc) is the CX power domain the GMU also votes on.
+ * Vendor 4.19 arm-smmu enables its regulators around every register access
+ * and drops the vote afterwards (arm_smmu_power_on()/arm_smmu_power_off() plus
+ * regulator_disable_deferred(); kgsl-smmu sets no defer delay) so the domain
+ * can collapse when the GMU stops.  This driver used to enable vdd once in
+ * qsmmu_hw_init() and keep the vote for the lifetime of the device.  Then
+ * gmu_enable_gdsc() saw enabled_before=1 on every start, gmu_stop()'s
+ * gmu_disable_gdsc() sat in its 5 s CX_GDSC_TIMEOUT (md_g49_9bd7ceffc6d0:
+ * "GMU CX gdsc off timeout" at 20.37 s, then the slumber->start HFI DCVS vote
+ * 0xc0041e timed out), and the GPU faulted.  Hold the vote only while a
+ * register access is in flight, like the vendor driver does.
+ *
+ * Callers must be allowed to sleep; map/unmap/flush ops in this driver are
+ * reached from process context (kgsl domain ops), same as vendor's slow path.
+ */
+static int qsmmu_power_get(struct qsmmu_device *qs)
+{
+	if (!qs->num_gdscs)
+		return 0;
+	return regulator_bulk_enable(qs->num_gdscs, qs->gdscs);
+}
+
+static void qsmmu_power_put(struct qsmmu_device *qs)
+{
+	if (qs->num_gdscs)
+		regulator_bulk_disable(qs->num_gdscs, qs->gdscs);
+}
+
 /**
  * qsmmu_hw_init() - bring the register interface up, once
  *
@@ -1107,17 +1174,11 @@ static int qsmmu_hw_init(struct qsmmu_device *qs)
 			}
 		}
 	}
-	if (qs->num_gdscs) {
-		ret = regulator_bulk_enable(qs->num_gdscs, qs->gdscs);
-		dev_info(qs->dev,
-			 "DIAG pwr: %s enable=%d is_enabled=%d\n",
-			 qs->gdscs[0].supply, ret,
+	/* The caller holds the vdd vote via qsmmu_power_get(). */
+	if (qs->num_gdscs)
+		dev_info(qs->dev, "DIAG pwr: %s is_enabled=%d\n",
+			 qs->gdscs[0].supply,
 			 regulator_is_enabled(qs->gdscs[0].consumer));
-		if (ret)
-			dev_warn(qs->dev,
-				 "failed to enable SMMU regulators: %d, continuing\n",
-				 ret);
-	}
 
 	if (!qs->clks) {
 		ret = clk_bulk_get_all(qs->dev, &qs->clks);
