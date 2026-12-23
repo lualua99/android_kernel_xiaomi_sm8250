@@ -416,6 +416,7 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
 #define ALIOTH_GCC_BASE		0x100000
 #define ALIOTH_GCC_LEN		0x200000
 #define ALIOTH_GCC_MEMNOC_GFX	0x7100c	/* gcc_gpu_memnoc_gfx_clk */
+#define ALIOTH_GCC_SNOC_DVM_GFX	0x71018	/* gcc_gpu_snoc_dvm_gfx_clk */
 #define ALIOTH_GCC_DDRSS_GPU_AXI	0x71154	/* gcc_ddrss_gpu_axi_clk */
 #define ALIOTH_GCC_GPU_PLL0_DIV	0x52000	/* gcc_gpu_gpll0_div_clk_src */
 #define ALIOTH_CBCR_CLK_OFF		BIT(31)
@@ -425,7 +426,7 @@ void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg)
 	struct device *dev = &gmu->pdev->dev;
 	void __iomem *smmu, *gcc;
 	u32 cr0 = 0, cr0_out = 0, gfsr = 0, syn0 = 0, syn1 = 0, syn2 = 0;
-	u32 memnoc = 0, axi = 0, pll0div = 0;
+	u32 memnoc = 0, snoc = 0, axi = 0, pll0div = 0;
 
 	smmu = ioremap(ALIOTH_GPU_SMMU_BASE, ALIOTH_GPU_SMMU_LEN);
 	if (!smmu) {
@@ -465,6 +466,7 @@ void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg)
 		return;
 	}
 	memnoc = readl_relaxed(gcc + ALIOTH_GCC_MEMNOC_GFX);
+	snoc = readl_relaxed(gcc + ALIOTH_GCC_SNOC_DVM_GFX);
 	axi = readl_relaxed(gcc + ALIOTH_GCC_DDRSS_GPU_AXI);
 	pll0div = readl_relaxed(gcc + ALIOTH_GCC_GPU_PLL0_DIV);
 	iounmap(gcc);
@@ -473,6 +475,9 @@ void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg)
 		"DIAG bus: gcc memnoc_gfx=0x%08x (en=%u off=%u) ddrss_gpu_axi=0x%08x (en=%u off=%u)\n",
 		memnoc, !!(memnoc & BIT(0)), !!(memnoc & ALIOTH_CBCR_CLK_OFF),
 		axi, !!(axi & BIT(0)), !!(axi & ALIOTH_CBCR_CLK_OFF));
+	dev_err(dev,
+		"DIAG bus: gcc snoc_dvm_gfx=0x%08x (en=%u off=%u)\n",
+		snoc, !!(snoc & BIT(0)), !!(snoc & ALIOTH_CBCR_CLK_OFF));
 	dev_err(dev, "DIAG bus: gcc gpu_gpll0_div=0x%08x (en=%u off=%u)\n",
 		pll0div, !!(pll0div & BIT(0)),
 		!!(pll0div & ALIOTH_CBCR_CLK_OFF));

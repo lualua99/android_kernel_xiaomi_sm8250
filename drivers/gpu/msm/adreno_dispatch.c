@@ -2126,6 +2126,7 @@ static int dispatcher_do_fault(struct adreno_device *adreno_dev)
 	int fault;
 	int halt;
 	bool gx_on, smmu_stalled = false;
+	u32 rbbm_sts = 0;
 
 	fault = atomic_xchg(&dispatcher->fault, 0);
 	if (fault == 0)
@@ -2170,6 +2171,7 @@ static int dispatcher_do_fault(struct adreno_device *adreno_dev)
 		unsigned int val;
 
 		adreno_readreg(adreno_dev, ADRENO_REG_RBBM_STATUS3, &val);
+		rbbm_sts = val;
 		if (val & BIT(24))
 			smmu_stalled = true;
 	}
@@ -2179,6 +2181,8 @@ static int dispatcher_do_fault(struct adreno_device *adreno_dev)
 		smmu_stalled) {
 		mutex_unlock(&device->mutex);
 		dev_err(device->dev, "SMMU is stalled without a pagefault\n");
+		dev_err(device->dev, "DIAG smmu stall: RBBM_STATUS3=0x%08x\n",
+			 rbbm_sts);
 		return -EBUSY;
 	}
 

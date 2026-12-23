@@ -1433,7 +1433,10 @@ static struct clk_branch gcc_gpu_iref_en = {
 
 static struct clk_branch gcc_gpu_memnoc_gfx_clk = {
 	.halt_reg = 0x7100c,
-	.halt_check = BRANCH_HALT_VOTED,
+	/* alioth: gated by an external msm_bus/icc vote.  Polling halt during
+	 * early qsmmu attach (before the vote arrives) reports -EBUSY even
+	 * though the gate later opens; skip the poll, as vendor 4.19 does. */
+	.halt_check = BRANCH_HALT_SKIP,
 	.clkr = {
 		.enable_reg = 0x7100c,
 		.enable_mask = BIT(0),
@@ -1446,7 +1449,8 @@ static struct clk_branch gcc_gpu_memnoc_gfx_clk = {
 
 static struct clk_branch gcc_gpu_snoc_dvm_gfx_clk = {
 	.halt_reg = 0x71018,
-	.halt_check = BRANCH_HALT,
+	/* Same external-vote dependency as gcc_gpu_memnoc_gfx. */
+	.halt_check = BRANCH_HALT_SKIP,
 	.clkr = {
 		.enable_reg = 0x71018,
 		.enable_mask = BIT(0),

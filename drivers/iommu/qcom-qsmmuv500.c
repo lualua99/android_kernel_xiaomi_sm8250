@@ -833,7 +833,10 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 
 	dev_info(dev, "attached SID 0x%x mask 0x%x to CB%d (asid %u)\n",
 		 sid, mask, cb, d->asid);
-	qsmmu_power_put(qs);
+	/* Keep the gpu_cx_gdsc vote while the domains are attached:
+	 * dropping it here caused "unbalanced disables for gpu_cx_gdsc"
+	 * and "Failed to disable vdd: -EIO", leaving the SMMU TCU
+	 * unpowered.  Released in qsmmu_remove(). */
 	return 0;
 
 err_pgtbl:
@@ -1212,15 +1215,17 @@ static int qsmmu_hw_init(struct qsmmu_device *qs)
 		}
 		if (failed) {
 			/*
-			 * Keep the handles: clk_put() on an enabled clock is
-			 * wrong, and gcc_gpu_memnoc_gfx is BRANCH_HALT_VOTED
-			 * in this tree (vendor 4.19 uses BRANCH_VOTED and
-			 * never polls), so a -EBUSY here means "the gate did
-			 * not acknowledge", not "the clock is off".
+			 * Never program the SMR/CB banks on a partially clocked
+			 * TCU: that left gcc_gpu_memnoc_gfx and
+			 * gcc_gpu_snoc_dvm_gfx off while the GPU used the SMMU,
+			 * producing RBBM_STATUS3.SMMU_STALLED_ON_FAULT with
+			 * GFSR=0 at ctx2 ts 4160.  Keep the handles and fail
+			 * the attach so the caller can fall back cleanly.
 			 */
-			dev_warn(qs->dev,
-				 "failed to enable clocks: %d of %d, continuing\n",
+			dev_err(qs->dev,
+				 "failed to enable clocks: %d of %d\n",
 				 failed, qs->num_clks);
+			return ret ? ret : -EBUSY;
 		}
 	}
 
