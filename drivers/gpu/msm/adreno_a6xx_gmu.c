@@ -420,7 +420,7 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
 #define ALIOTH_GCC_GPU_PLL0_DIV	0x52000	/* gcc_gpu_gpll0_div_clk_src */
 #define ALIOTH_CBCR_CLK_OFF		BIT(31)
 
-static void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg)
+void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg)
 {
 	struct device *dev = &gmu->pdev->dev;
 	void __iomem *smmu, *gcc;

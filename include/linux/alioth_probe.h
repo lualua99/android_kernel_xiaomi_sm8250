@@ -159,6 +159,17 @@ struct task_struct;
  * GMU" from "the wake HFI channel itself is broken".
  */
 #define ALIOTH_OPT_DCVS_CLAMP		(1U << 30)
+/*
+ * Bit 31: suppress all HFI GX_BW_PERF_VOTE messages from gmu_dcvs_set().
+ * md_g49_b8cf68218970_opt6e000440.bin proved bit30 clamp (freq 255/3 -> 1)
+ * still times out at seq 15/16 with q0 rd frozen at 480 while wr advanced
+ * 484 -> 488: the failing vote is still pending in q0, not consumed. With
+ * the 6.1 msm-bus shim the BW table is empty (num_bwlevels=0, bw=255 on
+ * every vote), so suppressing DCVS votes entirely leaves the GPU at its
+ * default perf level and isolates "DCVS HFI processing wedges CM3" from
+ * "GMU/SMMU/power state dies by itself after wake".
+ */
+#define ALIOTH_OPT_NO_DCVS_VOTE	(1U << 31)
 #define ALIOTH_OPT_ALL		0xffffffffU
 
 /* Hit ids for the SDAM work-progress byte (alioth_hit()). */

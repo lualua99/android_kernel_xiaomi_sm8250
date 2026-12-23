@@ -21,6 +21,9 @@
 #include "kgsl_hfi.h"
 #include "kgsl_trace.h"
 
+/* adreno_a6xx_gmu.c: read-only SMMU/GCC bus snapshot for timeout diag */
+extern void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg);
+
 #define HFI_QUEUE_OFFSET(i)		\
 		(ALIGN(sizeof(struct hfi_queue_table), SZ_16) + \
 		 ((i) * HFI_QUEUE_SIZE))
@@ -336,6 +339,7 @@ static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
 	u32 ao = 0, cxbusy = 0, keepalive = 0, wdog = 0, hfi_init = 0;
 	u32 bws = 0, dret = 0;
 	u32 *lg = gmu->gmu_log ? (u32 *)gmu->gmu_log->hostptr : NULL;
+	u32 h2g = 0, qtbl = 0, qtbl_info = 0;
 	int i;
 
 	dev_err(&gmu->pdev->dev,
@@ -374,6 +378,9 @@ static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
 	gmu_core_regread(device, A6XX_GMU_HFI_CTRL_INIT, &hfi_init);
 	gmu_core_regread(device, A6XX_GMU_DCVS_BW_SETTING, &bws);
 	gmu_core_regread(device, A6XX_GMU_DCVS_RETURN, &dret);
+	gmu_core_regread(device, A6XX_GMU_HOST2GMU_INTR_RAW_INFO, &h2g);
+	gmu_core_regread(device, A6XX_GMU_HFI_QTBL_ADDR, &qtbl);
+	gmu_core_regread(device, A6XX_GMU_HFI_QTBL_INFO, &qtbl_info);
 
 	dev_err(&gmu->pdev->dev,
 		"DIAG hfi regs: intr_info=%08x intr_mask=%08x hfi_ctl=%08x sysrst=%08x\n",
@@ -389,6 +396,10 @@ static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
 	dev_err(&gmu->pdev->dev,
 		"DIAG hfi extra: ao=%08x cxbusy=%08x keepalive=%08x wdog=%08x hfi_init=%08x bws=%08x dret=%08x\n",
 		ao, cxbusy, keepalive, wdog, hfi_init, bws, dret);
+	dev_err(&gmu->pdev->dev,
+		"DIAG hfi q0csr: h2g_raw=%08x qtbl=%08x qtbl_info=%08x\n",
+		h2g, qtbl, qtbl_info);
+	alioth_diag_bus_window(gmu, false);
 	/* Host-side read of the last message written to q0: proves what the
 	 * GMU actually consumed, without touching any GMU register.
 	 */

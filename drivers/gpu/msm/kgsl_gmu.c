@@ -695,6 +695,24 @@ static int gmu_dcvs_set(struct kgsl_device *device,
 	};
 
 
+	/*
+	 * DIAG A/B (bit31): with the 6.1 msm-bus shim the HFI bandwidth table
+	 * is empty (num_bwlevels=0), so every vote goes out with bw=255.  Keep
+	 * both indices INVALID so gmu_dcvs_set() takes its no-change path
+	 * without sending an HFI command; the GPU stays at the default level.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_NO_DCVS_VOTE)) {
+		dev_info(&gmu->pdev->dev,
+			"DIAG dcvs suppress: opt=0x%08x gpu_pwrlevel=%u bus_level=%u comm=%s pid=%d\n",
+			ALIOTH_OPT_BITS(), gpu_pwrlevel, bus_level,
+			current->comm, current->pid);
+		if (test_bit(GMU_HFI_ON, &device->gmu_core.flags))
+			clear_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
+		else
+			set_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
+		return 0;
+	}
+
 	/* If GMU has not been started, save it */
 	if (!test_bit(GMU_HFI_ON, &device->gmu_core.flags)) {
 		/* store clock change request */
