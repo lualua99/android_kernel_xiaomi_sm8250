@@ -22,7 +22,7 @@
 #include <linux/types.h>
 #include <soc/qcom/cmd-db.h>
 
-#define MAX_BUS_NODES	256
+#define MAX_BUS_NODES	512
 #define MAX_BCMS	80
 #define MAX_CONNS	16
 #define MAX_NODE_BCMS	8
@@ -148,7 +148,7 @@ static void __init scan_node(struct device_node *np)
 			b->is_acv = !strcmp(bcm_name, "ACV");
 			b->addr = cmd_db_read_addr(bcm_name);
 			aux_ptr = cmd_db_read_aux_data(bcm_name, &aux_len);
-			if (aux_ptr && aux_len >= sizeof(aux)) {
+			if (!IS_ERR(aux_ptr) && aux_len >= sizeof(aux)) {
 				memcpy(&aux, aux_ptr, sizeof(aux));
 				b->unit_size = aux.unit_size;
 				b->width = aux.width;
@@ -203,22 +203,35 @@ static void __init resolve_links(void)
 
 void __init alioth_bus_tcs_init(void)
 {
-	struct device_node *soc = of_find_node_by_path("/soc");
+	struct device_node *root = of_find_node_by_path("/soc/ad-hoc-bus");
 	struct device_node *child;
 	int ok = 0, i;
 
-	if (!soc)
+	if (!root) {
+		/* Fall back to the qcom,msm-bus-device node anywhere under /soc. */
+		struct device_node *soc = of_find_node_by_path("/soc");
+		if (soc) {
+			for_each_child_of_node(soc, child) {
+				if (of_device_is_compatible(child,
+							    "qcom,msm-bus-device")) {
+					root = of_node_get(child);
+					break;
+				}
+			}
+			of_node_put(soc);
+		}
+	}
+	if (!root)
 		return;
-	for_each_child_of_node(soc, child)
-		scan_node(child);
-	of_node_put(soc);
+	scan_node(root);
+	of_node_put(root);
 	resolve_links();
 	for (i = 0; i < nr_bcms; i++)
 		if (bcms[i].addr)
 			ok++;
 	tcs_ready = ok > 0;
-	pr_info("topology scanned: %u nodes, %u/%u cmd-db bcms\n",
-		nr_bus_nodes, ok, nr_bcms);
+	pr_info("topology scanned: %u nodes, %u/%u cmd-db bcms (cmd_db_ready=%d)\n",
+		nr_bus_nodes, ok, nr_bcms, cmd_db_ready());
 }
 
 /* BFS over qcom,connections (matches vendor 4.19 getpath()). */
