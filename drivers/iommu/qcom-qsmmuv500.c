@@ -248,6 +248,7 @@ static const struct iommu_ops *qsmmu_ops_ptr(void);
 static int qsmmu_hw_init(struct qsmmu_device *qs);
 static int qsmmu_power_get(struct qsmmu_device *qs);
 static void qsmmu_power_put(struct qsmmu_device *qs);
+static int qsmmu_get_gdscs(struct qsmmu_device *qs);
 
 /* ------------------------------------------------------------------ */
 /* Register accessors                                                  */
@@ -792,6 +793,9 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 	 * that the clock providers have had a chance to register (see
 	 * qsmmu_hw_init()).
 	 */
+	ret = qsmmu_get_gdscs(qs);
+	if (ret)
+		return ret;
 	ret = qsmmu_power_get(qs);
 	if (ret) {
 		dev_err(dev, "failed to enable SMMU vdd: %d\n", ret);
@@ -1157,6 +1161,44 @@ static unsigned int qsmmu_id_size_to_bits(unsigned int size)
 }
 
 /*
+ * Resolve the "vdd" supply before the first power_get().  This used to live
+ * inside qsmmu_hw_init(), i.e. after attach had already called
+ * qsmmu_power_get() while num_gdscs was still zero: that first call did
+ * nothing, gpu_cx_gdsc really powered up only in the second attach, and the
+ * bypass CB4 + gmu_user CB0 registers written before it read back reset
+ * (md_g49_5439d6a82a55_opt2e000440: only CB1, programmed after gdsc_enable,
+ * kept ACTLR=0x32b; CB0/CB4 stayed 0x3).  Discover the regulators up front
+ * so the CX vote is really held before any CB register is touched.
+ */
+static int qsmmu_get_gdscs(struct qsmmu_device *qs)
+{
+	const char *cname;
+	struct property *prop;
+	int n, i = 0, ret;
+
+	if (qs->gdscs)
+		return 0;
+	n = of_property_count_strings(qs->dev->of_node, "qcom,regulator-names");
+	if (n <= 0 || n > 8)
+		return 0;
+
+	qs->gdscs = devm_kcalloc(qs->dev, n, sizeof(*qs->gdscs), GFP_KERNEL);
+	if (!qs->gdscs)
+		return -ENOMEM;
+	of_property_for_each_string(qs->dev->of_node, "qcom,regulator-names",
+				     prop, cname)
+		qs->gdscs[i++].supply = cname;
+	ret = devm_regulator_bulk_get(qs->dev, n, qs->gdscs);
+	if (ret) {
+		dev_warn(qs->dev, "cannot get SMMU regulators: %d\n", ret);
+		qs->gdscs = NULL;
+		return 0;
+	}
+	qs->num_gdscs = n;
+	return 0;
+}
+
+/*
  * The vdd supply (gpu_cx_gdsc) is the CX power domain the GMU also votes on.
  * Vendor 4.19 arm-smmu enables its regulators around every register access
  * and drops the vote afterwards (arm_smmu_power_on()/arm_smmu_power_off() plus
@@ -1172,6 +1214,7 @@ static unsigned int qsmmu_id_size_to_bits(unsigned int size)
  * Callers must be allowed to sleep; map/unmap/flush ops in this driver are
  * reached from process context (kgsl domain ops), same as vendor's slow path.
  */
+
 static int qsmmu_power_get(struct qsmmu_device *qs)
 {
 	if (!qs->num_gdscs)
@@ -1207,48 +1250,10 @@ static int qsmmu_hw_init(struct qsmmu_device *qs)
 		return 0;
 
 	/*
-	 * The SMMU's TCU half -- SMR/S2CR and the context banks, everything
-	 * from 0x800 up -- lives in the GPU's CX power domain.  The DT gives
-	 * the SMMU that domain as "vdd" (qcom,regulator-names = "vdd",
-	 * vdd-supply = <&gpu_cx_gdsc>), and the vendor 4.19 arm-smmu enables
-	 * exactly that regulator around its register accesses
-	 * (arm_smmu_init_regulators() + arm_smmu_enable_regulators()).
-	 * This driver only ever enabled the clocks.  At the moment
-	 * gmu_iommu_init() runs (inside kgsl's gmu_probe, ~1.3 s) the CX
-	 * domain is still off -- the GMU's own gmu_enable_gdsc() only runs
-	 * later, in gmu_start() -- so the TCU was unpowered: sCR0/ID
-	 * answered, 0x800 and up returned zeros or wedged the bus,
-	 * gcc_gpu_memnoc_gfx would not acknowledge, and the attach died in
-	 * CB programming.  Turn CX on here, before any register access, and
-	 * keep the vote while the domains are attached.
+	 * The SMMU's TCU half -- SMR/S2CR and the context banks -- lives in the
+	 * GPU's CX power domain; qsmmu_attach_dev() resolves the regulators and
+	 * takes the vdd vote before calling this, so CX is already on here.
 	 */
-	if (!qs->gdscs) {
-		int n = of_property_count_strings(qs->dev->of_node,
-						  "qcom,regulator-names");
-
-		if (n > 0 && n <= 8) {
-			const char *cname;
-			struct property *prop;
-			int i = 0;
-
-			qs->gdscs = devm_kcalloc(qs->dev, n,
-					sizeof(*qs->gdscs), GFP_KERNEL);
-			if (!qs->gdscs)
-				return -ENOMEM;
-			of_property_for_each_string(qs->dev->of_node,
-					"qcom,regulator-names", prop, cname)
-				qs->gdscs[i++].supply = cname;
-			ret = devm_regulator_bulk_get(qs->dev, n, qs->gdscs);
-			if (ret) {
-				dev_warn(qs->dev,
-					 "cannot get SMMU regulators: %d\n",
-					 ret);
-				qs->gdscs = NULL;
-			} else {
-				qs->num_gdscs = n;
-			}
-		}
-	}
 	/* The caller holds the vdd vote via qsmmu_power_get(). */
 	if (qs->num_gdscs)
 		dev_info(qs->dev, "DIAG pwr: %s is_enabled=%d\n",
