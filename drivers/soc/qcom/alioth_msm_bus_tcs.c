@@ -364,15 +364,19 @@ int alioth_bus_tcs_query(const struct msm_bus_scale_pdata *pdata,
 			 struct msm_bus_tcs_handle *hdl)
 {
 	u32 acv = 0;
-	unsigned int i, j;
+	unsigned int i, j, n_usecases;
 	int ret = 0;
 
 	if (!tcs_ready || !pdata || !pdata->usecase || !hdl || !hdl->usecases)
 		return 0;
-	if (hdl->num_usecases > pdata->num_usecases)
-		return -EINVAL;
 
-	for (i = 0; i < hdl->num_usecases; i++) {
+	/* Vendor query_client_usecase_all() ignores the incoming handle count:
+	 * it iterates this client's pdata->num_usecases and writes the count back.
+	 * gmu_bus_vote_init() reuses one handle for the grp3d (12) and cnoc (2)
+	 * clients, so hdl->num_usecases is the buffer capacity, not a constraint.
+	 */
+	n_usecases = min_t(unsigned int, pdata->num_usecases, hdl->num_usecases);
+	for (i = 0; i < n_usecases; i++) {
 		struct msm_bus_tcs_usecase *uc = &hdl->usecases[i];
 		int b, n;
 		uc->num_cmds = 0;
@@ -400,10 +404,10 @@ int alioth_bus_tcs_query(const struct msm_bus_scale_pdata *pdata,
 				return ret;
 		}
 	}
-	hdl->num_usecases = pdata->num_usecases;
+	hdl->num_usecases = n_usecases;
 	if (pdata->name) {
-		for (i = 0; i < hdl->num_usecases; i++) {
-			if (i != 0 && i != hdl->num_usecases - 1)
+		for (i = 0; i < n_usecases; i++) {
+			if (i != 0 && i != n_usecases - 1)
 				continue;
 			struct msm_bus_tcs_usecase *uc = &hdl->usecases[i];
 			int c;
