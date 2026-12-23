@@ -62,6 +62,10 @@
 #include <linux/string.h>
 #include <linux/msm-bus.h>
 
+extern int alioth_bus_tcs_query(const struct msm_bus_scale_pdata *pdata,
+				struct msm_bus_tcs_handle *hdl);
+extern void __init alioth_bus_tcs_init(void);
+
 #define ALIOTH_BUS_MODE_OFF		0
 #define ALIOTH_BUS_MODE_OBSERVE		1
 #define ALIOTH_BUS_MODE_ICC		2
@@ -73,7 +77,12 @@
 #define ALIOTH_BUS_KBTOB(x)		((u64)(x) * 1024)
 #define ALIOTH_BUS_BTOKB(x)		div_u64((x), 1024)
 
-static int alioth_bus_mode = ALIOTH_BUS_MODE_OFF;
+static int alioth_bus_mode = ALIOTH_BUS_MODE_OBSERVE;
+/* GMU needs a real BW table (num_bwlevels>0) to answer HFI DCVS votes;
+ * alioth_msm_bus_tcs.c derives RPMh TCS commands from the vendor
+ * kona-bus.dtsi topology + cmd-db, so mode 1 (observe, no icc provider
+ * on this DT) is the default.  mode=0 on the cmdline restores the old
+ * empty-table behaviour. */
 module_param_named(mode, alioth_bus_mode, int, 0644);
 MODULE_PARM_DESC(mode,
 	"0=off (no pdata, no votes; default), 1=observe (parse DT, record votes, no hardware), 2=icc (parse DT and vote through interconnect)");
@@ -633,6 +642,7 @@ static void alioth_bus_debugfs_init(void)
 
 static int __init alioth_bus_init(void)
 {
+	alioth_bus_tcs_init();
 	alioth_bus_debugfs_init();
 
 	pr_info("msm_bus compatibility layer ready, mode %d (%s)\n",
@@ -641,3 +651,21 @@ static int __init alioth_bus_init(void)
 	return 0;
 }
 late_initcall(alioth_bus_init);
+
+int msm_bus_scale_query_tcs_cmd_all(struct msm_bus_tcs_handle *hdl,
+				    uint32_t cl)
+{
+	struct alioth_bus_client *c;
+	int ret = -ENXIO;
+
+	mutex_lock(&alioth_bus_lock);
+	list_for_each_entry(c, &alioth_bus_clients, node) {
+		if (c->id == cl) {
+			ret = alioth_bus_tcs_query(c->pdata, hdl);
+			break;
+		}
+	}
+	mutex_unlock(&alioth_bus_lock);
+	return ret;
+}
+EXPORT_SYMBOL(msm_bus_scale_query_tcs_cmd_all);

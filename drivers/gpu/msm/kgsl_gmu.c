@@ -695,27 +695,6 @@ static int gmu_dcvs_set(struct kgsl_device *device,
 	};
 
 
-	/*
- 	 * alioth 6.1: the msm-bus shim has no RPMh TCS command set, so
- 	 * gmu->num_bwlevels == 0 and hfi_send_bwtbl() sends an empty bandwidth
- 	 * table.  GMU firmware stops consuming HFI q0 after wake when DCVS
- 	 * votes arrive with bw=255 against that empty table (measured:
- 	 * md_g49_b8cf68218970_opt6e000440.bin, seq 15/16 timeouts, q0
- 	 * read_index frozen at 480).  Until a real BW table is ported, keep
- 	 * both indices INVALID so no HFI DCVS vote is sent and the GPU stays
- 	 * at its default perf level; bit31 forces the votes back on for A/B.
- 	 */
- 	if (gmu->num_bwlevels == 0 && !ALIOTH_OPT(ALIOTH_OPT_DCVS_ENABLE)) {
- 		dev_info_ratelimited(&gmu->pdev->dev,
- 			"DIAG dcvs suppress: opt=0x%08x num_bwlevels=0 gpu_pwrlevel=%u bus_level=%u comm=%s pid=%d\n",
- 			ALIOTH_OPT_BITS(), gpu_pwrlevel, bus_level,
- 			current->comm, current->pid);
-		if (test_bit(GMU_HFI_ON, &device->gmu_core.flags))
-			clear_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
-		else
-			set_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
-		return 0;
-	}
 
 	/* If GMU has not been started, save it */
 	if (!test_bit(GMU_HFI_ON, &device->gmu_core.flags)) {

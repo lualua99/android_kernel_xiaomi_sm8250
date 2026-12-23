@@ -135,6 +135,8 @@ struct msm_bus_scale_pdata *msm_bus_cl_get_pdata_from_dev(struct device *dev);
 struct msm_bus_scale_pdata *msm_bus_pdata_from_node(struct device_node *np,
 						    const char *name);
 void msm_bus_cl_clear_pdata(struct msm_bus_scale_pdata *pdata);
+int msm_bus_scale_query_tcs_cmd_all(struct msm_bus_tcs_handle *hdl,
+				    uint32_t cl);
 
 #else /* !CONFIG_ALIOTH_MSM_BUS_ICC: original bring-up stubs */
 
@@ -182,18 +184,6 @@ msm_bus_pdata_from_node(struct device_node *np, const char *name)
 /* ------------------------------------------------------------------ */
 /* Interfaces that stay no-ops in every configuration.                 */
 /* ------------------------------------------------------------------ */
-
-/*
- * The vendor bus driver answered this from its RPMh TCS command cache; an icc
- * adapter has no equivalent, so keep returning success with zero commands
- * (exactly what the bring-up stub did).  kgsl_gmu uses the returned count to
- * build the HFI bandwidth table, see notes/bus-port.md.
- */
-static inline int
-msm_bus_scale_query_tcs_cmd_all(struct msm_bus_tcs_handle *hdl, uint32_t cl)
-{
-	return 0;
-}
 
 static inline int
 msm_bus_scale_query_tcs_cmd(struct msm_bus_tcs_usecase *tcs_usecase,
