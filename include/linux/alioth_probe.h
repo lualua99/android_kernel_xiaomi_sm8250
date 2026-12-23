@@ -149,6 +149,16 @@ struct task_struct;
  * writes SMR[0..1] fine).
  */
 #define ALIOTH_OPT_SMMU_GPU_BYPASS	(1U << 29)
+/*
+ * Bit 30: clamp the HFI GX_BW_PERF_VOTE frequency index to <= 1 on this
+ * port.  Both md_g49_b130b9a93cfb_opt2e000440_r{1,2} show the first
+ * post-wake devfreq vote for freq=3 (480 MHz, gx_votes[3]=0x00c00305,
+ * SVS_L1 / MX idx 3) consumed by the GMU (q0 rd=468 wr=472) with no
+ * GMU2HOST_INTR_INFO bit0 ACK, while the default freq=1 vote right after
+ * hfi_start always ACKs.  Clamping isolates "freq=3 RPMh vote wedges the
+ * GMU" from "the wake HFI channel itself is broken".
+ */
+#define ALIOTH_OPT_DCVS_CLAMP		(1U << 30)
 #define ALIOTH_OPT_ALL		0xffffffffU
 
 /* Hit ids for the SDAM work-progress byte (alioth_hit()). */

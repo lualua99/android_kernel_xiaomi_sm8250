@@ -713,6 +713,14 @@ static int gmu_dcvs_set(struct kgsl_device *device,
 	if (bus_level < gmu->num_bwlevels && bus_level > 0)
 		req.bw = bus_level;
 
+	if (ALIOTH_OPT(ALIOTH_OPT_DCVS_CLAMP) && req.freq > 1) {
+		dev_info(&gmu->pdev->dev,
+			"DIAG dcvs clamp: opt=0x%08x req.freq %u -> 1 comm=%s pid=%d\n",
+			ALIOTH_OPT_BITS(), req.freq, current->comm,
+			current->pid);
+		req.freq = 1;
+	}
+
 	/* GMU will vote for slumber levels through the sleep sequence */
 	if ((req.freq == INVALID_DCVS_IDX) &&
 		(req.bw == INVALID_DCVS_IDX)) {

@@ -333,6 +333,8 @@ static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
 	u32 info = 0, mask = 0, ctl = 0, initr = 0, busy = 0, cfg = 0;
 	u32 pwr = 0, rpmh = 0, gxv = 0, mxv = 0, ack = 0, perf = 0;
 	u32 gen7 = 0, cxc = 0, gxc = 0, sysrst = 0;
+	u32 ao = 0, cxbusy = 0, keepalive = 0, wdog = 0, hfi_init = 0;
+	u32 bws = 0, dret = 0;
 	u32 *lg = gmu->gmu_log ? (u32 *)gmu->gmu_log->hostptr : NULL;
 	int i;
 
@@ -365,6 +367,13 @@ static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
 	gmu_core_regread(device, A6XX_GMU_GENERAL_7, &gen7);
 	gmu_core_regread(device, A6XX_GPU_CC_CX_GDSCR, &cxc);
 	gmu_core_regread(device, A6XX_GPU_CC_GX_GDSCR, &gxc);
+	gmu_core_regread(device, A6XX_GMU_AO_HOST_INTERRUPT_STATUS, &ao);
+	gmu_core_regread(device, A6XX_GPU_GMU_AO_GPU_CX_BUSY_STATUS, &cxbusy);
+	gmu_core_regread(device, A6XX_GMU_GMU_PWR_COL_KEEPALIVE, &keepalive);
+	gmu_core_regread(device, A6XX_GMU_CX_GMU_WDOG_CTRL, &wdog);
+	gmu_core_regread(device, A6XX_GMU_HFI_CTRL_INIT, &hfi_init);
+	gmu_core_regread(device, A6XX_GMU_DCVS_BW_SETTING, &bws);
+	gmu_core_regread(device, A6XX_GMU_DCVS_RETURN, &dret);
 
 	dev_err(&gmu->pdev->dev,
 		"DIAG hfi regs: intr_info=%08x intr_mask=%08x hfi_ctl=%08x sysrst=%08x\n",
@@ -377,6 +386,23 @@ static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
 		rpmh, gxv, mxv, ack, perf, gen7);
 	dev_err(&gmu->pdev->dev,
 		"DIAG hfi gdsc: cx_gdscr=%08x gx_gdscr=%08x\n", cxc, gxc);
+	dev_err(&gmu->pdev->dev,
+		"DIAG hfi extra: ao=%08x cxbusy=%08x keepalive=%08x wdog=%08x hfi_init=%08x bws=%08x dret=%08x\n",
+		ao, cxbusy, keepalive, wdog, hfi_init, bws, dret);
+	/* Host-side read of the last message written to q0: proves what the
+	 * GMU actually consumed, without touching any GMU register.
+	 */
+	h = &tbl->qhdr[0];
+	if (h->status == HFI_QUEUE_STATUS_ENABLED && h->queue_size >= 4) {
+		u32 *q0 = (u32 *)HOST_QUEUE_START_ADDR(gmu->hfi_mem, 0);
+		u32 start = (h->write_index + h->queue_size - 4) % h->queue_size;
+
+		dev_err(&gmu->pdev->dev,
+			"DIAG hfi last q0: %08x %08x %08x %08x\n",
+			q0[start], q0[(start + 1) % h->queue_size],
+			q0[(start + 2) % h->queue_size],
+			q0[(start + 3) % h->queue_size]);
+	}
 	if (lg)
 		dev_err(&gmu->pdev->dev,
 			"DIAG hfi gmu_log: %08x %08x %08x %08x %08x %08x %08x %08x\n",
