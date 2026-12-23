@@ -696,16 +696,20 @@ static int gmu_dcvs_set(struct kgsl_device *device,
 
 
 	/*
-	 * DIAG A/B (bit31): with the 6.1 msm-bus shim the HFI bandwidth table
-	 * is empty (num_bwlevels=0), so every vote goes out with bw=255.  Keep
-	 * both indices INVALID so gmu_dcvs_set() takes its no-change path
-	 * without sending an HFI command; the GPU stays at the default level.
-	 */
-	if (ALIOTH_OPT(ALIOTH_OPT_NO_DCVS_VOTE)) {
-		dev_info(&gmu->pdev->dev,
-			"DIAG dcvs suppress: opt=0x%08x gpu_pwrlevel=%u bus_level=%u comm=%s pid=%d\n",
-			ALIOTH_OPT_BITS(), gpu_pwrlevel, bus_level,
-			current->comm, current->pid);
+ 	 * alioth 6.1: the msm-bus shim has no RPMh TCS command set, so
+ 	 * gmu->num_bwlevels == 0 and hfi_send_bwtbl() sends an empty bandwidth
+ 	 * table.  GMU firmware stops consuming HFI q0 after wake when DCVS
+ 	 * votes arrive with bw=255 against that empty table (measured:
+ 	 * md_g49_b8cf68218970_opt6e000440.bin, seq 15/16 timeouts, q0
+ 	 * read_index frozen at 480).  Until a real BW table is ported, keep
+ 	 * both indices INVALID so no HFI DCVS vote is sent and the GPU stays
+ 	 * at its default perf level; bit31 forces the votes back on for A/B.
+ 	 */
+ 	if (gmu->num_bwlevels == 0 && !ALIOTH_OPT(ALIOTH_OPT_DCVS_ENABLE)) {
+ 		dev_info_ratelimited(&gmu->pdev->dev,
+ 			"DIAG dcvs suppress: opt=0x%08x num_bwlevels=0 gpu_pwrlevel=%u bus_level=%u comm=%s pid=%d\n",
+ 			ALIOTH_OPT_BITS(), gpu_pwrlevel, bus_level,
+ 			current->comm, current->pid);
 		if (test_bit(GMU_HFI_ON, &device->gmu_core.flags))
 			clear_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
 		else
@@ -1114,6 +1118,11 @@ static int gmu_rpmh_init(struct kgsl_device *device,
 	ret = gmu_bus_vote_init(gmu, pwr);
 	if (ret)
 		return ret;
+	dev_info(&gmu->pdev->dev,
+		"DIAG gmu bwtable: num_bwlevels=%u bw_level_num=%u ddr_cmds_num=%u cnoc_cmds_num=%u\n",
+		gmu->num_bwlevels, gmu->hfi.bwtbl_cmd.bw_level_num,
+		gmu->hfi.bwtbl_cmd.ddr_cmds_num,
+		gmu->hfi.bwtbl_cmd.cnoc_cmds_num);
 
 	/* Populate GPU and GMU frequency vote table */
 	ret = rpmh_arc_cmds(gmu, &gfx_arc, gfx_res_id);

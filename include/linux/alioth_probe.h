@@ -160,16 +160,19 @@ struct task_struct;
  */
 #define ALIOTH_OPT_DCVS_CLAMP		(1U << 30)
 /*
- * Bit 31: suppress all HFI GX_BW_PERF_VOTE messages from gmu_dcvs_set().
+ * Bit 31: re-enable HFI GX_BW_PERF_VOTE messages even when the GMU HFI
+ * bandwidth table is empty (num_bwlevels == 0).  The default on 6.1 is
+ * now to suppress DCVS votes whenever the BW table is empty: with the
+ * msm-bus shim (alioth_bus_mode=OFF) gmu_bus_vote_init() builds an empty
+ * hfi_bwtable_cmd (bw_level_num=0, ddr_cmds_num=0, cnoc_cmds_num=0), and
  * md_g49_b8cf68218970_opt6e000440.bin proved bit30 clamp (freq 255/3 -> 1)
  * still times out at seq 15/16 with q0 rd frozen at 480 while wr advanced
- * 484 -> 488: the failing vote is still pending in q0, not consumed. With
- * the 6.1 msm-bus shim the BW table is empty (num_bwlevels=0, bw=255 on
- * every vote), so suppressing DCVS votes entirely leaves the GPU at its
- * default perf level and isolates "DCVS HFI processing wedges CM3" from
- * "GMU/SMMU/power state dies by itself after wake".
+ * 484 -> 488: the failing vote is still pending in q0, never consumed.
+ * Keeping both indices INVALID leaves the GPU at its default perf level
+ * until a real DDR/CNOC RPMh TCS BW table is ported.  Set bit31 only to
+ * re-run the A/B with DCVS votes forced on.
  */
-#define ALIOTH_OPT_NO_DCVS_VOTE	(1U << 31)
+#define ALIOTH_OPT_DCVS_ENABLE		(1U << 31)
 #define ALIOTH_OPT_ALL		0xffffffffU
 
 /* Hit ids for the SDAM work-progress byte (alioth_hit()). */
