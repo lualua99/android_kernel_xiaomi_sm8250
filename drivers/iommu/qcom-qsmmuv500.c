@@ -94,6 +94,17 @@
 #define QSMMU_S2CR_EXIDVALID		BIT(10)
 #define QSMMU_S2CR_CBNDX		GENMASK(7, 0)
 
+/*
+ * TCU status registers (GR0 window).  4.19 printed these in
+ * __arm_smmu_tlb_sync_timeout_SMMUV500() ("SMMUV2 may be deadlocked"):
+ * which TBUs are powered, which TBU failed to ack the last
+ * sync/invalidate, and whether a TCU sync/invalidation is still in
+ * progress.
+ */
+#define QSMMU_TBU_PWR_STATUS		0x2204
+#define QSMMU_STATS_SYNC_INV_TBU_ACK	0x25dc
+#define QSMMU_MMU2QSS_SAFE_WAIT_CNTR	0x2670
+
 /* Context bank attribute registers (GR1) */
 #define QSMMU_GR1_CBAR(n)		(0x0 + ((n) << 2))
 #define QSMMU_CBAR_TYPE			GENMASK(17, 16)
@@ -136,6 +147,8 @@
 #define QSMMU_TCR_IRGN0			GENMASK(9, 8)
 #define QSMMU_TCR_EPD0			BIT(7)
 #define QSMMU_TCR_T0SZ			GENMASK(5, 0)
+
+#define QSMMU_CB_ACTLR			0x4
 
 #define QSMMU_CB_S1_MAIR0		0x38
 #define QSMMU_CB_S1_MAIR1		0x3c
@@ -184,6 +197,14 @@ struct qsmmu_domain {
 	u16			asid;
 };
 
+#define QSMMU_MAX_ACTLR		16
+
+struct qsmmu_actlr {
+	u32			sid;
+	u32			mask;
+	u32			actlr;
+};
+
 struct qsmmu_device {
 	struct device		*dev;
 	void __iomem		*base;
@@ -202,6 +223,10 @@ struct qsmmu_device {
 	DECLARE_BITMAP(cb_used, QSMMU_MAX_CBS);
 	struct qsmmu_sid	sids[QSMMU_MAX_SIDS];
 	int			num_sids;
+
+	/* DT "qcom,actlr" triples: per-stream CB ACTLR (vendor parity) */
+	struct qsmmu_actlr	actlrs[QSMMU_MAX_ACTLR];
+	int			num_actlrs;
 
 	struct clk_bulk_data	*clks;
 	int			num_clks;
@@ -368,6 +393,31 @@ static bool qsmmu_sid_match(const struct qsmmu_sid *e, u16 sid, u16 mask)
 	u16 combined = e->mask | mask;
 
 	return e->valid && !((e->sid ^ sid) & ~combined);
+}
+
+/**
+ * qsmmu_actlr_for() - DT "qcom,actlr" value that covers this stream
+ *
+ * 4.19 matched the attaching device's fwspec SMR against the DT list in
+ * qsmmuv500_device_group() and programmed the hit into the CB ACTLR in
+ * qsmmuv500_init_cb().  The kona GPU SMMU DT declares 0x32B ("+15 deep
+ * PF" per the DT comment) for every GFX stream (SID 0/2/4/5/7).
+ */
+static u32 qsmmu_actlr_for(const struct qsmmu_device *qs, u16 sid, u16 mask)
+{
+	int i;
+
+	for (i = 0; i < qs->num_actlrs; i++)
+		if (qs->actlrs[i].sid == sid && qs->actlrs[i].mask == mask)
+			return qs->actlrs[i].actlr;
+	for (i = 0; i < qs->num_actlrs; i++)
+		if (qsmmu_sid_match(&(struct qsmmu_sid) {
+				.sid = qs->actlrs[i].sid,
+				.mask = qs->actlrs[i].mask,
+				.valid = true,
+			}, sid, mask))
+			return qs->actlrs[i].actlr;
+	return 0;
 }
 
 /**
@@ -830,6 +880,28 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 	}
 
 	qsmmu_cb_program(d, true);
+
+	/*
+	 * Vendor parity: 4.19 wrote the DT "qcom,actlr" value into the CB
+	 * ACTLR (qsmmuv500_init_cb()) and flushed the context bank after it,
+	 * "to ensure there are no cache entries with stale state".  The kona
+	 * GPU SMMU wants 0x32B for every GFX stream.
+	 */
+	{
+		u32 actlr = qsmmu_actlr_for(qs, sid, mask);
+
+		if (actlr) {
+			qsmmu_cb_write(qs, cb, QSMMU_CB_ACTLR, actlr);
+			qsmmu_tlb_inv_all(d);
+			dev_info(dev, "DIAG actlr: SID 0x%x mask 0x%x CB%d ACTLR=0x%03x (read 0x%08x)\n",
+				 sid, mask, cb, actlr,
+				 readl_relaxed(qsmmu_cb(qs, cb) +
+					       QSMMU_CB_ACTLR));
+		} else {
+			dev_info(dev, "DIAG actlr: SID 0x%x mask 0x%x no DT entry\n",
+				 sid, mask);
+		}
+	}
 
 	dev_info(dev, "attached SID 0x%x mask 0x%x to CB%d (asid %u)\n",
 		 sid, mask, cb, d->asid);
@@ -1346,8 +1418,23 @@ no_clocks:
 			}
 		}
 		if (bcb >= 0) {
+			u32 bactlr = qsmmu_actlr_for(qs, 0x0, 0x401);
+
+			if (!bactlr)
+				bactlr = qsmmu_actlr_for(qs, 0x2, 0x400);
+
 			set_bit(bcb, qs->cb_used);
 			qsmmu_setup_bypass_cb(qs, bcb);
+			if (bactlr) {
+				qsmmu_cb_write(qs, bcb, QSMMU_CB_ACTLR, bactlr);
+				qsmmu_gr0_write(qs, QSMMU_GR0_TLBIALLNSNH, 0);
+				qsmmu_tlb_sync_global(qs);
+				dev_info(qs->dev,
+					 "DIAG actlr: bypass CB%d ACTLR=0x%03x (read 0x%08x)\n",
+					 bcb, bactlr,
+					 readl_relaxed(qsmmu_cb(qs, bcb) +
+						       QSMMU_CB_ACTLR));
+			}
 			b0 = qsmmu_route_sid_bypass(qs, 0x0, 0x401, bcb);
 			b2 = qsmmu_route_sid_bypass(qs, 0x2, 0x400, bcb);
 		} else {
@@ -1361,6 +1448,85 @@ no_clocks:
 	qs->hw_ready = true;
 	return 0;
 }
+
+static int qsmmu_parse_actlr(struct qsmmu_device *qs)
+{
+	struct device *dev = qs->dev;
+	const __be32 *cell;
+	int len, i;
+
+	cell = of_get_property(dev->of_node, "qcom,actlr", NULL);
+	if (!cell)
+		return 0;
+
+	len = of_property_count_elems_of_size(dev->of_node, "qcom,actlr",
+					      sizeof(u32) * 3);
+	if (len <= 0)
+		return 0;
+	if (len > QSMMU_MAX_ACTLR)
+		len = QSMMU_MAX_ACTLR;
+
+	for (i = 0; i < len; i++) {
+		qs->actlrs[i].sid = of_read_number(cell++, 1);
+		qs->actlrs[i].mask = of_read_number(cell++, 1);
+		qs->actlrs[i].actlr = of_read_number(cell++, 1);
+	}
+	qs->num_actlrs = len;
+
+	dev_info(dev, "DT actlr: %d stream setting(s), value 0x%03x\n",
+		 qs->num_actlrs, qs->actlrs[0].actlr);
+	return 0;
+}
+
+/**
+ * qsmmu_diag_stall() - SMMU state dump for the render-stall path
+ *
+ * Called from dispatcher_do_fault() when RBBM_STATUS3 says
+ * SMMU_STALLED_ON_FAULT but no pagefault was latched (sGFSR=0, no CB
+ * FSR).  Prints the three TCU status registers 4.19 printed on
+ * "SMMUV2 may be deadlocked" (which TBUs are powered / acked the last
+ * sync+invalidate / whether a TCU sync or invalidation is still in
+ * progress), the full stream table, and the SCTLR/ACTLR/FSR of the
+ * context banks in use.  CB5 is HYP-protected and is never touched.
+ */
+void qsmmu_diag_stall(void)
+{
+	struct qsmmu_device *qs = READ_ONCE(qsmmu_singleton);
+	unsigned int i;
+
+	if (!qs || !READ_ONCE(qs->hw_ready))
+		return;
+
+	if (qsmmu_power_get(qs)) {
+		dev_err(qs->dev, "DIAG stall: vdd enable failed\n");
+		return;
+	}
+
+	dev_err(qs->dev,
+		"DIAG stall: tbu_pwr=0x%08x sync_inv_ack=0x%08x tcu_progress=0x%08x\n",
+		readl_relaxed(qsmmu_gr0(qs) + QSMMU_TBU_PWR_STATUS),
+		readl_relaxed(qsmmu_gr0(qs) + QSMMU_STATS_SYNC_INV_TBU_ACK),
+		readl_relaxed(qsmmu_gr0(qs) + QSMMU_MMU2QSS_SAFE_WAIT_CNTR));
+
+	for (i = 0; i < qs->num_smr; i++)
+		dev_err(qs->dev, "DIAG stall: SMR[%u]=0x%08x S2CR[%u]=0x%08x\n",
+			i, qsmmu_gr0_read(qs, QSMMU_GR0_SMR(i)),
+			i, qsmmu_gr0_read(qs, QSMMU_GR0_S2CR(i)));
+
+	for (i = 0; i < qs->num_cb; i++) {
+		if (!test_bit(i, qs->cb_used))
+			continue;
+		dev_err(qs->dev,
+			"DIAG stall: CB%u SCTLR=0x%08x ACTLR=0x%08x FSR=0x%08x\n",
+			i,
+			readl_relaxed(qsmmu_cb(qs, i) + QSMMU_CB_SCTLR),
+			readl_relaxed(qsmmu_cb(qs, i) + QSMMU_CB_ACTLR),
+			readl_relaxed(qsmmu_cb(qs, i) + QSMMU_CB_FSR));
+	}
+
+	qsmmu_power_put(qs);
+}
+EXPORT_SYMBOL_GPL(qsmmu_diag_stall);
 
 static int qsmmu_probe(struct platform_device *pdev)
 {
@@ -1398,6 +1564,10 @@ static int qsmmu_probe(struct platform_device *pdev)
 	qs->pgsize_bitmap = SZ_4K | SZ_2M | SZ_1G;
 	qs->ias = 39;
 	qs->oas = 40;
+
+	ret = qsmmu_parse_actlr(qs);
+	if (ret)
+		return ret;
 
 	ret = iommu_device_sysfs_add(&qs->iommu, &pdev->dev, NULL,
 				     "qsmmu-v500.%pa", &qs->ioaddr);

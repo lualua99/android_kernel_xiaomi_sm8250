@@ -11,6 +11,9 @@
 #include "kgsl_gmu_core.h"
 #include "kgsl_timeline.h"
 
+/* drivers/iommu/qcom-qsmmuv500.c: read-only SMMU state dump */
+void qsmmu_diag_stall(void);
+
 #define DRAWQUEUE_NEXT(_i, _s) (((_i) + 1) % (_s))
 
 /* Number of commands that can be queued in a context before it sleeps */
@@ -2183,6 +2186,7 @@ static int dispatcher_do_fault(struct adreno_device *adreno_dev)
 		dev_err(device->dev, "SMMU is stalled without a pagefault\n");
 		dev_err(device->dev, "DIAG smmu stall: RBBM_STATUS3=0x%08x\n",
 			 rbbm_sts);
+		qsmmu_diag_stall();
 		return -EBUSY;
 	}
 
