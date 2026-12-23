@@ -909,10 +909,14 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 
 	dev_info(dev, "attached SID 0x%x mask 0x%x to CB%d (asid %u)\n",
 		 sid, mask, cb, d->asid);
-	/* Keep the gpu_cx_gdsc vote while the domains are attached:
-	 * dropping it here caused "unbalanced disables for gpu_cx_gdsc"
-	 * and "Failed to disable vdd: -EIO", leaving the SMMU TCU
-	 * unpowered.  Released in qsmmu_remove(). */
+	/* Drop the vote as soon as the registers are programmed, like the
+	 * vendor driver does.  Keeping it held here meant gmu_disable_gdsc()
+	 * could never collapse CX on slumber and spun in its 5 s timeout
+	 * ("GMU CX gdsc off timeout"), after which the slumber->start HFI
+	 * DCVS vote got no ACK.  The earlier attempt at dropping the vote
+	 * was unbalanced because qsmmu_power_get() ran before the gdscs
+	 * were resolved; qsmmu_attach_dev() now resolves them first. */
+	qsmmu_power_put(qs);
 	return 0;
 
 err_pgtbl:
@@ -1610,8 +1614,6 @@ static int qsmmu_remove(struct platform_device *pdev)
 	iommu_device_sysfs_remove(&qs->iommu);
 	if (qs->num_clks)
 		clk_bulk_disable_unprepare(qs->num_clks, qs->clks);
-	if (qs->num_gdscs)
-		regulator_bulk_disable(qs->num_gdscs, qs->gdscs);
 	if (qsmmu_singleton == qs)
 		qsmmu_singleton = NULL;
 
