@@ -60,7 +60,9 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/alioth_probe.h>
 #include <linux/msm-bus.h>
+#include <linux/alioth_bus_rpmh.h>
 
 extern int alioth_bus_tcs_query(const struct msm_bus_scale_pdata *pdata,
 				struct msm_bus_tcs_handle *hdl);
@@ -494,6 +496,22 @@ static void alioth_bus_apply(struct alioth_bus_client *c, unsigned int index)
 			icc_disable(path);
 		else
 			icc_enable(path);
+	}
+
+	/* A/B (bit30): restore the vendor 4.19 CPU-side RPMh active-only
+	 * TCS writes that msm_bus_commit_data() made on every update.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_BUS_RPMH_VOTE)) {
+		struct alioth_bus_rpmh_cmd cmds[MSM_BUS_MAX_TCS_CMDS];
+		int n;
+
+		n = alioth_bus_tcs_query_usecase(c->pdata, index, cmds,
+						MSM_BUS_MAX_TCS_CMDS);
+		if (n > 0) {
+			pr_info("DIAG bus-rpmh: client=%s uc=%u cmds=%d\n",
+				c->name, index, n);
+			alioth_bus_rpmh_vote(c->dev, cmds, n);
+		}
 	}
 }
 

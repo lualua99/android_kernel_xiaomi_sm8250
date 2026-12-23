@@ -17,10 +17,14 @@
 
 #include <linux/kernel.h>
 #include <linux/msm-bus.h>
+#include <linux/alioth_bus_rpmh.h>
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <soc/qcom/cmd-db.h>
+
+int alioth_bus_tcs_query(const struct msm_bus_scale_pdata *pdata,
+			 struct msm_bus_tcs_handle *hdl);
 
 #define MAX_BUS_NODES	512
 #define MAX_BCMS	80
@@ -279,6 +283,42 @@ static int find_path(struct alioth_bus_node *src, u32 dst_id,
 		}
 	}
 	return 0;
+}
+
+int alioth_bus_tcs_query_usecase(const struct msm_bus_scale_pdata *pdata,
+				 unsigned int index,
+				 struct alioth_bus_rpmh_cmd *out,
+				 unsigned int max_cmds)
+{
+	struct msm_bus_tcs_handle hdl;
+	unsigned int i, n = 0;
+	int ret;
+
+	if (!tcs_ready || !pdata || !out || index >= pdata->num_usecases)
+		return 0;
+
+	hdl.num_usecases = pdata->num_usecases;
+	hdl.usecases = kcalloc(hdl.num_usecases, sizeof(*hdl.usecases),
+			       GFP_KERNEL);
+	if (!hdl.usecases)
+		return -ENOMEM;
+
+	ret = alioth_bus_tcs_query(pdata, &hdl);
+	if (ret)
+		goto out;
+
+	for (i = 0; i < hdl.usecases[index].num_cmds && n < max_cmds; i++) {
+		struct tcs_cmd *c = &hdl.usecases[index].cmds[i];
+
+		out[n].addr = c->addr;
+		out[n].data = c->data;
+		out[n].wait = c->wait ? 1 : 0;
+		n++;
+	}
+	ret = (int)n;
+out:
+	kfree(hdl.usecases);
+	return ret;
 }
 
 /* vendor bcm_query_bus_req(), per path node and its attached BCMs */

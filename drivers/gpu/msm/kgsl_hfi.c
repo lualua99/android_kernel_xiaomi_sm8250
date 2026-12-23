@@ -5,6 +5,7 @@
 
 #include <linux/alioth_probe.h>
 #include <linux/delay.h>
+#include <linux/io.h>
 #include <linux/sched.h>
 /*
  * 6.1: this file uses struct tasklet_struct / irqreturn_t / IRQ_HANDLED and
@@ -418,6 +419,36 @@ static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
 		dev_err(&gmu->pdev->dev,
 			"DIAG hfi gmu_log: %08x %08x %08x %08x %08x %08x %08x %08x\n",
 			lg[0], lg[1], lg[2], lg[3], lg[4], lg[5], lg[6], lg[7]);
+
+	/* C: read-only APPS RSC (drv-2) snapshot at HFI timeout.  No writes,
+	 * so this cannot affect the failure being diagnosed.
+	 */
+	{
+		void __iomem *rsc = ioremap(0x18220000, 0x10000);
+
+		if (rsc) {
+			u32 solver = readl_relaxed(rsc + 0x04);
+			u32 prnt = readl_relaxed(rsc + 0x0C);
+			int id;
+
+			dev_err(&gmu->pdev->dev,
+				"DIAG rsc: drv2 solver=%08x prnt_chld=%08x\n",
+				solver, prnt);
+			for (id = 0; id < 9; id++) {
+				void __iomem *t = rsc + 0xd00 + 672 * id;
+				u32 irq_en = readl_relaxed(t + 0x00);
+				u32 wait = readl_relaxed(t + 0x10);
+				u32 ctl = readl_relaxed(t + 0x14);
+				u32 sts = readl_relaxed(t + 0x18);
+				u32 cmd_en = readl_relaxed(t + 0x1C);
+
+				dev_err(&gmu->pdev->dev,
+					"DIAG rsc tcs%d: irq_en=%08x wait=%08x ctl=%08x status=%08x cmd_en=%08x\n",
+					id, irq_en, wait, ctl, sts, cmd_en);
+			}
+			iounmap(rsc);
+		}
+	}
 }
 
 static int hfi_send_cmd(struct gmu_device *gmu, uint32_t queue_idx,

@@ -714,17 +714,23 @@ static int gmu_dcvs_set(struct kgsl_device *device,
 	if (bus_level < gmu->num_bwlevels && bus_level > 0)
 		req.bw = bus_level;
 
-	if (ALIOTH_OPT(ALIOTH_OPT_DCVS_CLAMP) && req.freq > 1) {
-		dev_info(&gmu->pdev->dev,
-			"DIAG dcvs clamp: opt=0x%08x req.freq %u -> 1 comm=%s pid=%d\n",
-			ALIOTH_OPT_BITS(), req.freq, current->comm,
-			current->pid);
-		req.freq = 1;
-	}
-
 	/* GMU will vote for slumber levels through the sleep sequence */
 	if ((req.freq == INVALID_DCVS_IDX) &&
 		(req.bw == INVALID_DCVS_IDX)) {
+		clear_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
+		return 0;
+	}
+
+	/* A/B (bit31): every HFI timeout from b8cf68218 through f335feb3f
+	 * starts at the first ACTIVE-state GX_BW_PERF_VOTE after the second
+	 * gmu_start.  Keep the INIT/SLUMBER votes so GMU still advances.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_DCVS_NO_ACTIVE) &&
+			device->state == KGSL_STATE_ACTIVE) {
+		dev_info(&gmu->pdev->dev,
+			"DIAG dcvs no-active: opt=0x%08x freq=%u bw=%u comm=%s pid=%d\n",
+			ALIOTH_OPT_BITS(), req.freq, req.bw,
+			current->comm, current->pid);
 		clear_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
 		return 0;
 	}

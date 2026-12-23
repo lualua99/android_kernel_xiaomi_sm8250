@@ -150,29 +150,25 @@ struct task_struct;
  */
 #define ALIOTH_OPT_SMMU_GPU_BYPASS	(1U << 29)
 /*
- * Bit 30: clamp the HFI GX_BW_PERF_VOTE frequency index to <= 1 on this
- * port.  Both md_g49_b130b9a93cfb_opt2e000440_r{1,2} show the first
- * post-wake devfreq vote for freq=3 (480 MHz, gx_votes[3]=0x00c00305,
- * SVS_L1 / MX idx 3) consumed by the GMU (q0 rd=468 wr=472) with no
- * GMU2HOST_INTR_INFO bit0 ACK, while the default freq=1 vote right after
- * hfi_start always ACKs.  Clamping isolates "freq=3 RPMh vote wedges the
- * GMU" from "the wake HFI channel itself is broken".
+ * Bit 30 (A): CPU-side RPMh active-only voting for the vendor msm_bus path.
+ * Vendor 4.19 msm_bus_commit_data() calls rpmh_invalidate() and
+ * rpmh_write_batch(ACTIVE_ONLY) for every bandwidth update; our msm_bus
+ * shim is observe-only.  f335feb3f proved real HFI BW tables (ddr_cmds=2,
+ * cnoc_cmds=1) do not by themselves fix the ACTIVE-state HFI timeout, so
+ * this bit restores the missing CPU-side half of the 4.19 RPMh environment.
+ * Reuses the old DCVS_CLAMP bit (freq clamping was falsified in
+ * md_g49_b8cf68218970_opt6e000440.bin).
  */
-#define ALIOTH_OPT_DCVS_CLAMP		(1U << 30)
+#define ALIOTH_OPT_BUS_RPMH_VOTE	(1U << 30)
 /*
- * Bit 31: re-enable HFI GX_BW_PERF_VOTE messages even when the GMU HFI
- * bandwidth table is empty (num_bwlevels == 0).  The default on 6.1 is
- * now to suppress DCVS votes whenever the BW table is empty: with the
- * msm-bus shim (alioth_bus_mode=OFF) gmu_bus_vote_init() builds an empty
- * hfi_bwtable_cmd (bw_level_num=0, ddr_cmds_num=0, cnoc_cmds_num=0), and
- * md_g49_b8cf68218970_opt6e000440.bin proved bit30 clamp (freq 255/3 -> 1)
- * still times out at seq 15/16 with q0 rd frozen at 480 while wr advanced
- * 484 -> 488: the failing vote is still pending in q0, never consumed.
- * Keeping both indices INVALID leaves the GPU at its default perf level
- * until a real DDR/CNOC RPMh TCS BW table is ported.  Set bit31 only to
- * re-run the A/B with DCVS votes forced on.
+ * Bit 31 (B): suppress HFI GX_BW_PERF_VOTE only when device->state is
+ * KGSL_STATE_ACTIVE, keeping the INIT and SLUMBER votes that GMU needs to
+ * advance its state machine.  Every failing HFI timeout from b8cf68218
+ * through f335feb3f starts at the first ACTIVE-state vote after the second
+ * gmu_start; this isolates the ACTIVE DCVS message from the HFI startup
+ * path.  Replaces the unused DCVS_ENABLE bit.
  */
-#define ALIOTH_OPT_DCVS_ENABLE		(1U << 31)
+#define ALIOTH_OPT_DCVS_NO_ACTIVE	(1U << 31)
 #define ALIOTH_OPT_ALL		0xffffffffU
 
 /* Hit ids for the SDAM work-progress byte (alioth_hit()). */
