@@ -303,13 +303,17 @@ def kgsl_bad_lines(v):
       - "open-stage gpu-fault": a normal open-stage probe name;
       - firmware candidate-path -13 lines: request_firmware() logs each
         fw_path candidate and the image may load from another path;
-      - runtime draw/hang lines: reported by the separate "gpu draw" row.
+      - runtime draw/hang lines: reported by the separate "gpu draw" row;
+      - DIAG diagnostic snapshots (including "DIAG fault regs" and
+        "idle-timeout=..." in "DIAG kgsl no-slumber"): informational.
     """
     noise = re.compile(r'(fail|error|timeout|fault|denied|unavailab|crash)',
                        re.I)
     out = []
     for ln in v.match('kgsl'):
         key = dedupe_key(ln)
+        if 'DIAG ' in key:
+            continue
         if 'SMMU register API unavailable' in key:
             continue
         if 'open-stage gpu-fault' in key:
