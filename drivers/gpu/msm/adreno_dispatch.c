@@ -1789,8 +1789,12 @@ static void adreno_fault_header(struct kgsl_device *device,
 			 * Under nommu gpuaddr == physaddr and the IB is
 			 * ordinary System RAM, which arm64 ioremap() refuses
 			 * to map (ioremap_allowed() WARNs and returns NULL).
-			 * Read it through the linear map instead.
+			 * Read it through the linear map instead, but only
+			 * when the address really is mapped RAM: a stale IB
+			 * register value must not fault the fault handler.
 			 */
+			if (!virt_addr_valid((void *)__va(bases[k])))
+				continue;
 			memcpy(words, __va(bases[k]), sizeof(words));
 			for (j = 0; j < 16; j += 4)
 				dev_err(device->dev,

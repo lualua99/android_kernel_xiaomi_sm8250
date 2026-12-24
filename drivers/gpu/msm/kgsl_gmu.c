@@ -1568,7 +1568,7 @@ static void gmu_acd_mailbox_retry(struct kgsl_device *device)
 
 	ret = gmu_aop_mailbox_init(device, gmu);
 	if (ret)
-		dev_dbg(&gmu->pdev->dev,
+		dev_err(&gmu->pdev->dev,
 			"DIAG aop mbox retry failed: %d\n", ret);
 }
 
