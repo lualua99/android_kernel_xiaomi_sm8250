@@ -4,6 +4,7 @@
  * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/io.h>
 #include <linux/slab.h>
 
 #include "adreno.h"
@@ -1769,6 +1770,32 @@ static void adreno_fault_header(struct kgsl_device *device,
 	adreno_readreg64(adreno_dev, ADRENO_REG_CP_IB2_BASE,
 					   ADRENO_REG_CP_IB2_BASE_HI, &ib2base);
 	adreno_readreg(adreno_dev, ADRENO_REG_CP_IB2_BUFSZ, &ib2sz);
+	/* opt bit23: read the first words of IB1/IB2 through an uncached alias
+	 * so we can tell a valid PM4 stream from stale/zero memory. */
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT) &&
+	    atomic_read(&alioth_fault_diag_seq) <= 2 &&
+	    kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE) {
+		const uint64_t bases[2] = { ib1base, ib2base };
+		unsigned int k;
+
+		for (k = 0; k < 2; k++) {
+			void __iomem *m;
+			unsigned int j;
+
+			if (!bases[k] || bases[k] > 0xffffffffULL)
+				continue;
+			m = ioremap(bases[k], 128);
+			if (!m)
+				continue;
+			for (j = 0; j < 16; j += 4)
+				dev_err(device->dev,
+					"DIAG fault ib%u+%02x: %08x %08x %08x %08x\n",
+					 k + 1, j * 4,
+					 ioread32(m + j * 4), ioread32(m + j * 4 + 4),
+					 ioread32(m + j * 4 + 8), ioread32(m + j * 4 + 12));
+			iounmap(m);
+		}
+}
 
 	if (drawobj != NULL) {
 		drawctxt->base.total_fault_count++;

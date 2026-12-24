@@ -785,6 +785,68 @@ static void qsmmu_cb_program(struct qsmmu_domain *d, bool enable)
 #undef CB_WR64
 }
 
+/**
+ * qsmmu_setup_identity_cb() - program @cb for 1:1 S1 translation
+ * @qs: the SMMU
+ * @cb: a free context bank
+ *
+ * A/B against the pass-through CB4: kgsl runs nommu and hands the GPU
+ * physical addresses, so an identity page table (VA == PA) lets SID0/SID2
+ * go through a real stage-1 translation with normal WB/IS PTE attributes
+ * (4.19 vendor parity) without changing any kgsl or userspace address.
+ * Gated on bit29 + bit22 in qsmmu_hw_init().
+ */
+static int qsmmu_setup_identity_cb(struct qsmmu_device *qs, int cb)
+{
+	struct qsmmu_domain d = { .qs = qs, .cbndx = cb, .asid = cb + 1 };
+	struct io_pgtable_ops *ops;
+	struct io_pgtable_cfg cfg;
+	u64 size;
+	u32 actlr;
+	int ret, b0, b2;
+
+	cfg = (struct io_pgtable_cfg) {
+		.pgsize_bitmap	= qs->pgsize_bitmap,
+		.ias		= qs->ias,
+		.oas		= qs->oas,
+		.coherent_walk	= qs->coherent_walk,
+		.tlb		= &qsmmu_flush_ops,
+		.iommu_dev	= qs->dev,
+	};
+	ops = alloc_io_pgtable_ops(ARM_64_LPAE_S1, &cfg, &d);
+	if (!ops) {
+		dev_err(qs->dev, "gpu identity: failed to allocate LPAE page tables\n");
+		return -ENOMEM;
+	}
+	d.pgtbl_cfg = cfg;
+	d.pgtbl_ops = ops;
+
+	/* Cover all physical RAM (up to 64 GiB) with 1 GiB identity blocks. */
+	size = min_t(u64, 1ULL << qs->oas, 64ULL << 30);
+	ret = ops->map(ops, 0, 0, size, IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
+	if (ret) {
+		dev_err(qs->dev, "gpu identity: map failed (%d)\n", ret);
+		free_io_pgtable_ops(ops);
+		return ret;
+	}
+
+	qsmmu_cb_program(&d, true);
+	actlr = qsmmu_actlr_for(qs, 0x0, 0x401);
+	if (actlr) {
+		qsmmu_cb_write(qs, cb, QSMMU_CB_ACTLR, actlr);
+		qsmmu_tlb_inv_all(&d);
+	}
+	b0 = qsmmu_route_sid_bypass(qs, 0x0, 0x401, cb);
+	b2 = qsmmu_route_sid_bypass(qs, 0x2, 0x400, cb);
+	dev_info(qs->dev,
+		 "DIAG gpu identity: cb=%d asid=%u ttbr=0x%llx size=0x%llx "
+		 "iova2phys(0xf70ac000)=0x%llx SID0 ret=%d SID2 ret=%d\n",
+		 cb, d.asid, cfg.arm_lpae_s1_cfg.ttbr, size,
+		 (unsigned long long)ops->iova_to_phys(ops, 0xf70ac000),
+		 b0, b2);
+	return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* iommu_domain_ops                                                    */
 /* ------------------------------------------------------------------ */
@@ -1441,6 +1503,28 @@ no_clocks:
 	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_GPU_BYPASS)) {
 		int bcb = -1, b0 = -ENOSPC, b2 = -ENOSPC;
 		unsigned int i;
+
+		/* bit22 (known-inert NO_SLUMBER) selects identity S1 CB over bypass CB */
+		if (ALIOTH_OPT(ALIOTH_OPT_KGSL_NO_SLUMBER)) {
+			for (i = qs->num_cb; i-- > 0; ) {
+				if (i == qs->num_cb - 1)
+					continue;
+				if (!test_bit(i, qs->cb_used)) {
+					bcb = i;
+					break;
+				}
+			}
+			if (bcb >= 0) {
+				set_bit(bcb, qs->cb_used);
+				if (qsmmu_setup_identity_cb(qs, bcb))
+					dev_err(qs->dev, "gpu identity: setup failed on CB%d\n", bcb);
+			} else {
+				dev_err(qs->dev, "gpu identity: no free context bank\n");
+			}
+			dev_info(qs->dev, "DIAG gpu identity mode: cb=%d\n", bcb);
+			qs->hw_ready = true;
+			return 0;
+		}
 
 		/*
 		 * Skip the last CB: CB5 on this SMMU is protected by HYP and
