@@ -682,6 +682,16 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		dev_err(&gmu->pdev->dev,
 			"DIAG gmu_start TIMEOUT: initr=0x%08x pwr=0x%08x(gx_on=%d)\n",
 			initr, pwr, !(pwr & 0xC0));
+
+		/*
+		 * 4.19 returns -ETIMEDOUT right here.  Everything below reads
+		 * GMU registers/TCM and ioremaps host RAM; the 22ec12280 AE
+		 * round stopped right after the TIMEOUT print (no DIAG line
+		 * below it, kgsl_worker_thr stuck with device->mutex held,
+		 * RCU stall at 25 s), so run it only for KGSL_VERBOSE boots.
+		 */
+		if (!ALIOTH_OPT(ALIOTH_OPT_KGSL_VERBOSE))
+			return -ETIMEDOUT;
 		/*
 		 * DIAG: read the buffers FIRST.  These are host-memory reads: no
 		 * GMU bus access, so nothing here can wedge.  The log was
