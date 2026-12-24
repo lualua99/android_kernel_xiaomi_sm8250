@@ -30,9 +30,11 @@ import sys
 
 MAIN_BYTES = 2 * 1024 * 1024
 
-# "<6>[  109.209743] " prefix of every kmsg line.
-TS_RE = re.compile(r'^<\d+>\[\s*[0-9]+\.[0-9]+\]\s*')
-KLOG_RE = re.compile(r'^(<\d+>\[|==== )')
+# kmsg lines carry "<level>[time]"; console-formatted text-tail lines carry
+# only "[time]".  Accept both: the tail is a separate, valuable copy of the
+# last console-eligible printk and must not be dropped here.
+TS_RE = re.compile(r'^(?:<\d+>)?\[\s*[0-9]+\.[0-9]+\]\s*')
+KLOG_RE = re.compile(r'^(?:<\d+>\[|==== |\[\s*[0-9]+\.[0-9]+\])')
 
 HDR_RE = re.compile(r'^==== alioth bootlog ====(?P<kv>.*)$')
 KV_RE = re.compile(r'(\w+)=(\S+)')
@@ -314,6 +316,11 @@ def kgsl_bad_lines(v):
         key = dedupe_key(ln)
         if 'DIAG ' in key:
             continue
+        # The identity CB deliberately falls back to bypass when 6.1's
+        # io-pgtable rejects the 1:1 map; that is reported separately and
+        # is not a kgsl probe/open failure (the fallback can still open).
+        if 'gpu identity' in key or 'aop mbox retry failed' in key:
+            continue
         if 'SMMU register API unavailable' in key:
             continue
         if 'open-stage gpu-fault' in key:
@@ -369,6 +376,17 @@ def kgsl_device_section(v, n):
         # the last stage seen is where the driver got to.
         trace = ' '.join(f"{s}={r}" for s, r in stages)
         out.append(f"                probe stages: {trace}")
+    ident = v.match('gpu identity')
+    if ident:
+        out.append(f"                gpu identity lines {len(ident)}:")
+        for ln in ident[-2:]:
+            out.append(f"                {pretty(ln)}")
+    aop = v.match('aop mbox retry failed')
+    if aop:
+        out.append(f"                AOP mailbox retry lines {len(aop)}")
+    ib = v.match('DIAG fault ib')
+    if ib:
+        out.append(f"                fault IB dump lines {len(ib)}")
     for ln in v.match('kgsl-3d0')[:3]:
         out.append(f"                {pretty(ln)}")
     for ln in v.match('SMMU register API unavailable')[:2]:
@@ -655,7 +673,8 @@ def conclusion(v, hals, missing, sdms):
     elif open_ok:
         out.append(("4. gpu draw     ", 'UNKNOWN',
                     "kgsl open succeeded; no GPU hang/fault marker in this "
-                    "dump"))
+                    "dump (no positive draw-completion marker exists; "
+                    "UNKNOWN is not PASS)"))
     else:
         out.append(("4. gpu draw     ", 'UNKNOWN',
                     "no successful kgsl open; draw not evaluated"))

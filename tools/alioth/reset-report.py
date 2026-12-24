@@ -48,7 +48,8 @@ import struct
 import sys
 import zlib
 
-TS = re.compile(r"^<[0-9]>\[\s*([0-9]+\.[0-9]{6})\]")
+# Text-tail lines are console-formatted and have no "<level>" prefix.
+TS = re.compile(r"^(?:<[0-9]>)?\[\s*([0-9]+\.[0-9]{6})\]")
 
 # enum alioth_bbl_tag, drivers/soc/qcom/alioth_bootlog.c
 BBL_TAGS = {
@@ -564,7 +565,9 @@ def main():
             live_gen, current_text = None, ""
         print("  live seal   : %s" % seal_text(seal))
         print("  live boot_gen: %s" %
-              ("%08x" % live_gen if live_gen is not None else "absent"))
+              ("%08x" % live_gen if live_gen is not None else
+               ("present %08x but seal invalid" % seal.get("boot_gen")
+                if seal.get("boot_gen") is not None else "absent")))
         if live_gen is None:
             if not seal["present"]:
                 reason = ("no seal in live slot; stale records cannot "
@@ -1024,7 +1027,9 @@ def main():
             m = re.search(r"code=(\d+) cpu=(\d+)(?: t=(\d+)ms)?", h)
             code, cpu = int(m.group(1)), int(m.group(2))
             t = m.group(3)
-            if code != 9:      # 9 is the boot-time self-test, not a reset
+            # 9 is the boot-time self-test, not a reset; a torn record is
+            # also not evidence (it was already flagged as torn above).
+            if code != 9 and "torn" not in h:
                 codes.append(code)
             if code in note_names:
                 name = note_names[code]
@@ -1175,8 +1180,14 @@ def main():
         tail_lines = [l for l in tail["body"].splitlines() if l.strip()]
         for line in tail_lines[-18:]:
             print("    " + line)
-        verdicts.append(("last printk", "MEASURED",
-                         "tail recorded at %d ms" % tail["t_ms"]))
+        tail_ts = last_ts(tail_lines)
+        print("  tail header t=%d ms, body max=%.6fs (console-filtered)" %
+              (tail["t_ms"], tail_ts))
+        verdicts.append(("last tail flush", "MEASURED",
+                         "header t=%d ms, body max %.6fs" %
+                         (tail["t_ms"], tail_ts)))
+        verdicts.append(("last captured printk", "MEASURED",
+                         "max %.6fs across snapshots/tail" % last_ts(raw)))
 
     section("1  bb boot=N -- does DDR survive the reset?")
     hits = grep(lines, r"alioth: bb boot=(\d+)")
@@ -1511,6 +1522,14 @@ def main():
         if live_gen is None:
             print("  generation unavailable; %d record(s) fail-closed "
                   "(not proven stale)" % len(stale_ladder))
+            raw_valid = [r for r in stale_ladder if r["valid"]]
+            if raw_valid:
+                print("  raw CRC-valid records (generation not attributed):")
+                for r in raw_valid[-6:]:
+                    print("    seq=%d tag=%d t=%dms inflight=%d gen=%s" %
+                          (r["seq"], r["tag"], r["t_ms"], r["inflight"],
+                           "%08x" % r["boot_gen"]
+                           if r["boot_gen"] is not None else "-"))
         else:
             print("  %d record(s) from an older boot generation ignored" %
                   len(stale_ladder))
@@ -1666,10 +1685,12 @@ def main():
 def seal_text(seal):
     if not seal["present"]:
         return "legacy absent (no seal in this slot)"
-    return ("%s len=%s crc=%s (%s)" %
+    gen = seal.get("boot_gen")
+    return ("%s len=%s crc=%s%s (%s)" %
             ("SEAL OK" if seal["ok"] else "MISMATCH",
              seal["declared_len"],
              "%08x" % seal["crc"] if seal["crc"] is not None else "?",
+             " gen=%08x" % gen if gen is not None else "",
              seal["reason"]))
 
 
