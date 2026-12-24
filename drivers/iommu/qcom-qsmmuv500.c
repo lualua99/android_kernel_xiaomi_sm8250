@@ -1514,29 +1514,8 @@ no_clocks:
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_GPU_BYPASS)) {
 		int bcb = -1, b0 = -ENOSPC, b2 = -ENOSPC;
+		bool identity = ALIOTH_OPT(ALIOTH_OPT_KGSL_NO_SLUMBER);
 		unsigned int i;
-
-		/* bit22 (known-inert NO_SLUMBER) selects identity S1 CB over bypass CB */
-		if (ALIOTH_OPT(ALIOTH_OPT_KGSL_NO_SLUMBER)) {
-			for (i = qs->num_cb; i-- > 0; ) {
-				if (i == qs->num_cb - 1)
-					continue;
-				if (!test_bit(i, qs->cb_used)) {
-					bcb = i;
-					break;
-				}
-			}
-			if (bcb >= 0) {
-				set_bit(bcb, qs->cb_used);
-				if (qsmmu_setup_identity_cb(qs, bcb))
-					dev_err(qs->dev, "gpu identity: setup failed on CB%d\n", bcb);
-			} else {
-				dev_err(qs->dev, "gpu identity: no free context bank\n");
-			}
-			dev_info(qs->dev, "DIAG gpu identity mode: cb=%d\n", bcb);
-			qs->hw_ready = true;
-			return 0;
-		}
 
 		/*
 		 * Skip the last CB: CB5 on this SMMU is protected by HYP and
@@ -1558,25 +1537,43 @@ no_clocks:
 				bactlr = qsmmu_actlr_for(qs, 0x2, 0x400);
 
 			set_bit(bcb, qs->cb_used);
-			qsmmu_setup_bypass_cb(qs, bcb);
-			if (bactlr) {
-				qsmmu_cb_write(qs, bcb, QSMMU_CB_ACTLR, bactlr);
-				qsmmu_gr0_write(qs, QSMMU_GR0_TLBIALLNSNH, 0);
-				qsmmu_tlb_sync_global(qs);
+			/*
+			 * bit22 (known-inert NO_SLUMBER) selects the identity S1
+			 * CB over the bypass CB.  If the identity CB cannot be
+			 * built, fall back to bypass routing: leaving SID0/SID2
+			 * unmatched aborts every GPU transaction (sCR0.USFCFG=1),
+			 * which wedged the machine in the 22ec12280 AEC slot
+			 * before any GPU fault could be reported.
+			 */
+			if (identity && !qsmmu_setup_identity_cb(qs, bcb)) {
 				dev_info(qs->dev,
-					 "DIAG actlr: bypass CB%d ACTLR=0x%03x (read 0x%08x)\n",
-					 bcb, bactlr,
-					 readl_relaxed(qsmmu_cb(qs, bcb) +
-						       QSMMU_CB_ACTLR));
+					 "DIAG gpu identity mode: cb=%d\n", bcb);
+			} else {
+				if (identity)
+					dev_err(qs->dev,
+						"DIAG gpu identity: setup failed on CB%d, falling back to bypass\n",
+						bcb);
+
+				qsmmu_setup_bypass_cb(qs, bcb);
+				if (bactlr) {
+					qsmmu_cb_write(qs, bcb, QSMMU_CB_ACTLR, bactlr);
+					qsmmu_gr0_write(qs, QSMMU_GR0_TLBIALLNSNH, 0);
+					qsmmu_tlb_sync_global(qs);
+					dev_info(qs->dev,
+						 "DIAG actlr: bypass CB%d ACTLR=0x%03x (read 0x%08x)\n",
+						 bcb, bactlr,
+						 readl_relaxed(qsmmu_cb(qs, bcb) +
+							       QSMMU_CB_ACTLR));
+				}
+				b0 = qsmmu_route_sid_bypass(qs, 0x0, 0x401, bcb);
+				b2 = qsmmu_route_sid_bypass(qs, 0x2, 0x400, bcb);
+				dev_info(qs->dev,
+					 "DIAG gpu bypass: cb=%d SID0 ret=%d SID2 ret=%d\n",
+					 bcb, b0, b2);
 			}
-			b0 = qsmmu_route_sid_bypass(qs, 0x0, 0x401, bcb);
-			b2 = qsmmu_route_sid_bypass(qs, 0x2, 0x400, bcb);
 		} else {
 			dev_err(qs->dev, "gpu bypass: no free context bank\n");
 		}
-		dev_info(qs->dev,
-			 "DIAG gpu bypass: cb=%d SID0 ret=%d SID2 ret=%d\n",
-			 bcb, b0, b2);
 	}
 
 	qs->hw_ready = true;
