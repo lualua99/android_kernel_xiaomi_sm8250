@@ -192,6 +192,32 @@ static bool __init alioth_copy_memory(void *fdt, const void *src_fdt)
 		return false;
 	}
 
+	/*
+	 * The bootloader /memory also carries the DDR type and the UBWC
+	 * bank-bit properties.  a6xx_init() (LPDDR4 override) and
+	 * kgsl_get_bus_scale_table() (qcom,gpu-bus-table-ddrN) read them via
+	 * initial_boot_params.  Without the copy the DDR type lookup fails
+	 * and the first gpu-bus-table node (ddr7) is selected on an LPDDR5
+	 * part.
+	 */
+	{
+		static const char *const ddr_props[2] = {
+			"ddr_device_type",
+			"ddr_device_hbb_ch0_rank0",
+		};
+		int i;
+
+		for (i = 0; i < 2; i++) {
+			prop = fdt_getprop(src_fdt, src, ddr_props[i], &len);
+			if (!prop || len <= 0)
+				continue;
+			ret = fdt_setprop(fdt, node, ddr_props[i], prop, len);
+			if (ret)
+				pr_warn("alioth: cannot copy /memory:%s (%s)\n",
+					ddr_props[i], fdt_strerror(ret));
+		}
+	}
+
 	pr_info("alioth: /memory:reg taken from the bootloader tree (%d byte(s))\n", len);
 	return true;
 }
