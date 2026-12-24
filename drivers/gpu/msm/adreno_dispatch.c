@@ -1762,6 +1762,15 @@ static void adreno_fault_header(struct kgsl_device *device,
 			/* A6XX_CP_INTERRUPT_STATUS = 0x823 (a6xx_reg.h) */
 			kgsl_regread(device, 0x823, &cpint);
 			dev_err(device->dev, "DIAG fault cp_int=%08x\n", cpint);
+			{
+				unsigned int scache = 0;
+
+				/* A6XX_GBIF_SCACHE_CNTL1 = 0x3c02 */
+				kgsl_regread(device, 0x3c02, &scache);
+				dev_err(device->dev,
+					"DIAG fault gbif_scache_cntl1=%08x\n",
+					scache);
+			}
 			if (gmu_core_isenabled(device))
 				hfi_diag_state(device);
 		}

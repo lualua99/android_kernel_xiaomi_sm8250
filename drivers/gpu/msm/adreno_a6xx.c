@@ -1483,6 +1483,24 @@ static void a6xx_err_callback(struct adreno_device *adreno_dev, int bit)
 }
 
 /*
+ * alioth 6.1: the SCID register choice follows the SMMU subtype in 4.19
+ * (SMMU-v500 -> GBIF register).  Under nommu the subtype stays 0
+ * (kgsl_iommu.c is the only setter), so the a650 fell into the CX_MISC
+ * branch, but the GPU DT has no "cx_misc" resource: the write was
+ * silently dropped and A6XX_GBIF_SCACHE_CNTL1 was never programmed,
+ * unlike 4.19.  Treat nommu + GBIF like the v500 subtype.
+ */
+static bool a6xx_llc_uses_gbif(struct adreno_device *adreno_dev)
+{
+	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+	struct kgsl_mmu *mmu = &device->mmu;
+
+	return mmu->subtype == KGSL_IOMMU_SMMU_V500 ||
+	       (kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE &&
+		adreno_has_gbif(adreno_dev));
+}
+
+/*
  * a6xx_llc_configure_gpu_scid() - Program the sub-cache ID for all GPU blocks
  * @adreno_dev: The adreno device pointer
  */
@@ -1492,20 +1510,28 @@ static void a6xx_llc_configure_gpu_scid(struct adreno_device *adreno_dev)
 	uint32_t gpu_cntl1_val = 0;
 	int i;
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
-	struct kgsl_mmu *mmu = &device->mmu;
 
 	gpu_scid = adreno_llc_get_scid(adreno_dev->gpu_llc_slice);
 	for (i = 0; i < A6XX_LLC_NUM_GPU_SCIDS; i++)
 		gpu_cntl1_val = (gpu_cntl1_val << A6XX_GPU_LLC_SCID_NUM_BITS)
 			| gpu_scid;
 
-	if (mmu->subtype == KGSL_IOMMU_SMMU_V500)
+	if (a6xx_llc_uses_gbif(adreno_dev))
 		kgsl_regrmw(device, A6XX_GBIF_SCACHE_CNTL1,
 			A6XX_GPU_LLC_SCID_MASK, gpu_cntl1_val);
 	else
 		adreno_cx_misc_regrmw(adreno_dev,
 				A6XX_GPU_CX_MISC_SYSTEM_CACHE_CNTL_1,
 				A6XX_GPU_LLC_SCID_MASK, gpu_cntl1_val);
+
+	if (adreno_has_gbif(adreno_dev)) {
+		unsigned int r = 0;
+
+		kgsl_regread(device, A6XX_GBIF_SCACHE_CNTL1, &r);
+		dev_err(device->dev,
+			"DIAG llc: gpu_scid=%u GBIF_SCACHE_CNTL1=%08x want=%08x\n",
+			gpu_scid, r, gpu_cntl1_val);
+	}
 }
 
 /*
@@ -1515,14 +1541,13 @@ static void a6xx_llc_configure_gpu_scid(struct adreno_device *adreno_dev)
 static void a6xx_llc_configure_gpuhtw_scid(struct adreno_device *adreno_dev)
 {
 	uint32_t gpuhtw_scid;
-	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
-	struct kgsl_mmu *mmu = &device->mmu;
 
 	/*
 	 * On SMMU-v500, the GPUHTW SCID is configured via a NoC override in
-	 * the XBL image.
+	 * the XBL image.  nommu + GBIF is treated the same (no cx_misc
+	 * resource to write).
 	 */
-	if (mmu->subtype == KGSL_IOMMU_SMMU_V500)
+	if (a6xx_llc_uses_gbif(adreno_dev))
 		return;
 
 	gpuhtw_scid = adreno_llc_get_scid(adreno_dev->gpuhtw_llc_slice);
@@ -1539,14 +1564,11 @@ static void a6xx_llc_configure_gpuhtw_scid(struct adreno_device *adreno_dev)
  */
 static void a6xx_llc_enable_overrides(struct adreno_device *adreno_dev)
 {
-	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
-	struct kgsl_mmu *mmu = &device->mmu;
-
 	/*
 	 * Attributes override through GBIF is not supported with MMU-500.
 	 * Attributes are used as configured through SMMU pagetable entries.
 	 */
-	if (mmu->subtype == KGSL_IOMMU_SMMU_V500)
+	if (a6xx_llc_uses_gbif(adreno_dev))
 		return;
 
 	/*
