@@ -803,6 +803,7 @@ static int qsmmu_setup_identity_cb(struct qsmmu_device *qs, int cb)
 	struct io_pgtable_cfg cfg;
 	u64 size, iova;
 	u32 actlr;
+	phys_addr_t probe;
 	int ret, b0, b2;
 
 	cfg = (struct io_pgtable_cfg) {
@@ -815,7 +816,7 @@ static int qsmmu_setup_identity_cb(struct qsmmu_device *qs, int cb)
 	};
 	ops = alloc_io_pgtable_ops(ARM_64_LPAE_S1, &cfg, &d);
 	if (!ops) {
-		dev_err(qs->dev, "gpu identity: failed to allocate LPAE page tables\n");
+		dev_err(qs->dev, "DIAG gpu identity: failed to allocate LPAE page tables\n");
 		return -ENOMEM;
 	}
 	d.pgtbl_cfg = cfg;
@@ -826,6 +827,11 @@ static int qsmmu_setup_identity_cb(struct qsmmu_device *qs, int cb)
 	 * 6.1's io-pgtable takes one page size per map() call (the range
 	 * loop lives in iommu_map()), so a single map of the whole range is
 	 * rejected with -EINVAL; map 1 GiB blocks one at a time instead.
+	 *
+	 * IOMMU_READ|WRITE only: ATTRINDX 0 (MAIR NC/OS), which is what
+	 * 4.19 maps non-IOCOHERENT kgsl buffers with.  4.19 adds
+	 * IOMMU_CACHE per IOCOHERENT buffer; one static identity table
+	 * cannot express that, so this stays the non-coherent default.
 	 */
 	size = min_t(u64, 1ULL << qs->oas, 64ULL << 30);
 	ret = 0;
@@ -836,26 +842,53 @@ static int qsmmu_setup_identity_cb(struct qsmmu_device *qs, int cb)
 			break;
 	}
 	if (ret) {
-		dev_err(qs->dev, "gpu identity: map failed (%d) at 0x%llx\n",
+		dev_err(qs->dev,
+			"DIAG gpu identity: map failed (%d) at 0x%llx\n",
 			ret, iova);
 		free_io_pgtable_ops(ops);
 		return ret;
 	}
 
-	qsmmu_cb_program(&d, true);
-	actlr = qsmmu_actlr_for(qs, 0x0, 0x401);
-	if (actlr) {
-		qsmmu_cb_write(qs, cb, QSMMU_CB_ACTLR, actlr);
-		qsmmu_tlb_inv_all(&d);
+	/* Self-check before touching hardware: software walk must be 1:1. */
+	probe = ops->iova_to_phys(ops, 0xf70ac000);
+	if (probe != 0xf70ac000) {
+		dev_err(qs->dev,
+			"DIAG gpu identity: self-check failed: iova2phys(0xf70ac000)=0x%llx\n",
+			(unsigned long long)probe);
+		free_io_pgtable_ops(ops);
+		return -EIO;
 	}
+
+	qsmmu_cb_program(&d, true);
+	if (!(qsmmu_cb_read(qs, cb, QSMMU_CB_SCTLR) & QSMMU_SCTLR_M)) {
+		dev_err(qs->dev,
+			"DIAG gpu identity: CB%d SCTLR.M did not stick (0x%08x)\n",
+			cb, qsmmu_cb_read(qs, cb, QSMMU_CB_SCTLR));
+		free_io_pgtable_ops(ops);
+		return -EIO;
+	}
+
+	actlr = qsmmu_actlr_for(qs, 0x0, 0x401);
+	if (actlr)
+		qsmmu_cb_write(qs, cb, QSMMU_CB_ACTLR, actlr);
+	/* Always invalidate: a retried CB must not keep stale TLB entries. */
+	qsmmu_tlb_inv_all(&d);
+
 	b0 = qsmmu_route_sid_bypass(qs, 0x0, 0x401, cb);
 	b2 = qsmmu_route_sid_bypass(qs, 0x2, 0x400, cb);
 	dev_info(qs->dev,
 		 "DIAG gpu identity: cb=%d asid=%u ttbr=0x%llx size=0x%llx "
 		 "iova2phys(0xf70ac000)=0x%llx SID0 ret=%d SID2 ret=%d\n",
 		 cb, d.asid, cfg.arm_lpae_s1_cfg.ttbr, size,
-		 (unsigned long long)ops->iova_to_phys(ops, 0xf70ac000),
-		 b0, b2);
+		 (unsigned long long)probe, b0, b2);
+	dev_info(qs->dev,
+		 "DIAG gpu identity regs: SCTLR=0x%08x TCR=0x%08x TCR2=0x%08x CBAR=0x%08x ACTLR=0x%08x TTBR0=0x%016llx\n",
+		 qsmmu_cb_read(qs, cb, QSMMU_CB_SCTLR),
+		 qsmmu_cb_read(qs, cb, QSMMU_CB_TCR),
+		 qsmmu_cb_read(qs, cb, QSMMU_CB_TCR2),
+		 qsmmu_gr1_read(qs, QSMMU_GR1_CBAR(cb)),
+		 qsmmu_cb_read(qs, cb, QSMMU_CB_ACTLR),
+		 readq_relaxed(qsmmu_cb(qs, cb) + QSMMU_CB_TTBR0));
 	return 0;
 }
 
