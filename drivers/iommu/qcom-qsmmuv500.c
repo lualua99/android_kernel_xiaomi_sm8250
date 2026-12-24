@@ -128,6 +128,16 @@
 #define QSMMU_SCTLR_TRE			BIT(1)
 #define QSMMU_SCTLR_M			BIT(0)
 
+/* Vendor 4.19 arm-smmu-regs.h SCTLR cacheability fields.  With SCTLR.M
+ * clear (stage 1 bypass) these govern the memory attributes of the
+ * untranslated transaction, so the pass-through CB must carry the same
+ * WB/RA/WA attributes as a vendor GFX CB for the GPU to share the LLCC
+ * coherency domain with the CPU. */
+#define QSMMU_CB_SCTLR_MEM_ATTR_OISH_WB	(0xfU << 16)
+#define QSMMU_CB_SCTLR_MTCFG		BIT(20)
+#define QSMMU_CB_SCTLR_RACFG_RA		(2U << 24)
+#define QSMMU_CB_SCTLR_WACFG_WA		(2U << 26)
+
 #define QSMMU_CB_TCR2			0x10
 #define QSMMU_TCR2_SEP			GENMASK(17, 15)
 #define QSMMU_TCR2_SEP_UPSTREAM		0x7
@@ -502,16 +512,35 @@ static int qsmmu_route_sid(struct qsmmu_device *qs, u16 sid, u16 mask, int cb)
  */
 static void qsmmu_setup_bypass_cb(struct qsmmu_device *qs, int cb)
 {
-	u32 cbar, rcbar;
+	u32 sctlr, cbar, rsctlr, rcbar;
 
-	qsmmu_cb_write(qs, cb, QSMMU_CB_SCTLR, 0);
-	cbar = FIELD_PREP(QSMMU_CBAR_TYPE, QSMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+	/*
+	 * 4.19 arm_smmu_init_cb() programs every stage-1 CB with
+	 * CBAR_S1_MEMATTR_WB | CBAR_S1_BPSHCFG_NSH (0x1f300 on this SoC)
+	 * and the SCTLR cacheability attributes.  Our earlier pass-through
+	 * CB4 left SCTLR=0 and CBAR=0x10000, giving the GPU a different
+	 * memory-attribute path from the vendor kernel: CPU cache maintenance
+	 * to the PoC (LLCC) is not visible if GPU transactions bypass LLCC.
+	 * Keep SCTLR.M clear so physical addresses pass through unchanged,
+	 * but restore the vendor CB attributes (ACTLR=0x32b is programmed
+	 * separately below).
+	 */
+	sctlr = QSMMU_SCTLR_CFCFG | QSMMU_SCTLR_CFIE |
+		QSMMU_SCTLR_CFRE | QSMMU_SCTLR_AFE |
+		QSMMU_SCTLR_TRE | QSMMU_CB_SCTLR_MEM_ATTR_OISH_WB |
+		QSMMU_CB_SCTLR_MTCFG | QSMMU_CB_SCTLR_RACFG_RA |
+		QSMMU_CB_SCTLR_WACFG_WA;
+	qsmmu_cb_write(qs, cb, QSMMU_CB_SCTLR, sctlr);
+	cbar = FIELD_PREP(QSMMU_CBAR_TYPE, QSMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS) |
+		FIELD_PREP(QSMMU_CBAR_S1_MEMATTR, QSMMU_CBAR_S1_MEMATTR_WB) |
+		FIELD_PREP(QSMMU_CBAR_S1_BPSHCFG, QSMMU_CBAR_S1_BPSHCFG_NSH);
 	qsmmu_gr1_write(qs, QSMMU_GR1_CBAR(cb), cbar);
 	qsmmu_tlb_sync_cb(qs, cb);
+	rsctlr = qsmmu_cb_read(qs, cb, QSMMU_CB_SCTLR);
 	rcbar = qsmmu_gr1_read(qs, QSMMU_GR1_CBAR(cb));
 	dev_info(qs->dev,
-		 "DIAG bypass cb: CB%d SCTLR=0 CBAR=0x%08x (read 0x%08x)\n",
-		 cb, cbar, rcbar);
+		 "DIAG bypass cb: CB%d SCTLR=0x%08x (read 0x%08x) CBAR=0x%08x (read 0x%08x)\n",
+		 cb, sctlr, rsctlr, cbar, rcbar);
 }
 
 /**
