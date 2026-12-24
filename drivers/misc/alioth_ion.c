@@ -337,8 +337,21 @@ static struct sg_table *alioth_ion_dmabuf_map(
 	 * direct devices on the precomputed addresses also keeps them working
 	 * when their 32 bit dma mask cannot express a CMA page high in RAM.
 	 */
-	if (!attach->dev->dma_mask || !device_iommu_mapped(attach->dev))
+	if (!attach->dev->dma_mask || !device_iommu_mapped(attach->dev)) {
+		/*
+		 * Direct/nommu devices (kgsl in nommu mode) skip dma_map_sgtable(),
+		 * which is where dma_sync_sg_for_device() would normally clean cached
+		 * CPU writes to PoC.  Do that cache maintenance explicitly here so
+		 * the GPU never reads stale ION-backed command/vertex/texture data,
+		 * without rewriting our precomputed sg_dma_address values.
+		 */
+		struct alioth_ion_buffer *buf = attach->dmabuf->priv;
+
+		if (!buf->contiguous && (buf->flags & ION_FLAG_CACHED))
+			dma_sync_sg_for_device(attach->dev, a->sgt->sgl,
+					      a->sgt->nents, dir);
 		return a->sgt;
+	}
 
 	ret = dma_map_sgtable(attach->dev, a->sgt, dir, 0);
 	if (ret)
@@ -441,19 +454,22 @@ static void alioth_ion_dmabuf_vunmap(struct dma_buf *dmabuf,
 /*
  * Page based buffers are mapped write combined unless ION_FLAG_CACHED was
  * passed, so cache maintenance is only needed for the cached ones.
+ *
+ * Vendor 4.19 ion.c __ion_dma_buf_begin/end_cpu_access() calls
+ * dma_sync_sg_for_cpu()/dma_sync_sg_for_device().  flush_dcache_page() only
+ * handles cache aliasing and does NOT write dirty user-space lines out to
+ * PoC, so a non-coherent GPU (nommu + SMMU pass-through) would read stale
+ * data from cached ION buffers with no SMMU fault at all.
  */
 static int alioth_ion_dmabuf_begin_cpu_access(struct dma_buf *dmabuf,
 					      enum dma_data_direction dir)
 {
 	struct alioth_ion_buffer *buf = dmabuf->priv;
-	unsigned int i;
 
-	if (buf->contiguous || !(buf->flags & ION_FLAG_CACHED))
+	if (buf->contiguous || !(buf->flags & ION_FLAG_CACHED) || !buf->sgt)
 		return 0;
 
-	for (i = 0; i < buf->npages; i++)
-		flush_dcache_page(buf->pages[i]);
-
+	dma_sync_sg_for_cpu(buf->dev, buf->sgt->sgl, buf->sgt->nents, dir);
 	return 0;
 }
 
@@ -461,14 +477,11 @@ static int alioth_ion_dmabuf_end_cpu_access(struct dma_buf *dmabuf,
 					    enum dma_data_direction dir)
 {
 	struct alioth_ion_buffer *buf = dmabuf->priv;
-	unsigned int i;
 
-	if (buf->contiguous || !(buf->flags & ION_FLAG_CACHED))
+	if (buf->contiguous || !(buf->flags & ION_FLAG_CACHED) || !buf->sgt)
 		return 0;
 
-	for (i = 0; i < buf->npages; i++)
-		flush_dcache_page(buf->pages[i]);
-
+	dma_sync_sg_for_device(buf->dev, buf->sgt->sgl, buf->sgt->nents, dir);
 	return 0;
 }
 
