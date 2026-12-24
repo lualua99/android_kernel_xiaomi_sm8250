@@ -801,7 +801,7 @@ static int qsmmu_setup_identity_cb(struct qsmmu_device *qs, int cb)
 	struct qsmmu_domain d = { .qs = qs, .cbndx = cb, .asid = cb + 1 };
 	struct io_pgtable_ops *ops;
 	struct io_pgtable_cfg cfg;
-	u64 size;
+	u64 size, iova;
 	u32 actlr;
 	int ret, b0, b2;
 
@@ -821,11 +821,23 @@ static int qsmmu_setup_identity_cb(struct qsmmu_device *qs, int cb)
 	d.pgtbl_cfg = cfg;
 	d.pgtbl_ops = ops;
 
-	/* Cover all physical RAM (up to 64 GiB) with 1 GiB identity blocks. */
+	/*
+	 * Cover all physical RAM (up to 64 GiB) with 1 GiB identity blocks.
+	 * 6.1's io-pgtable takes one page size per map() call (the range
+	 * loop lives in iommu_map()), so a single map of the whole range is
+	 * rejected with -EINVAL; map 1 GiB blocks one at a time instead.
+	 */
 	size = min_t(u64, 1ULL << qs->oas, 64ULL << 30);
-	ret = ops->map(ops, 0, 0, size, IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
+	ret = 0;
+	for (iova = 0; iova < size; iova += SZ_1G) {
+		ret = ops->map(ops, iova, iova, SZ_1G,
+			       IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
+		if (ret)
+			break;
+	}
 	if (ret) {
-		dev_err(qs->dev, "gpu identity: map failed (%d)\n", ret);
+		dev_err(qs->dev, "gpu identity: map failed (%d) at 0x%llx\n",
+			ret, iova);
 		free_io_pgtable_ops(ops);
 		return ret;
 	}

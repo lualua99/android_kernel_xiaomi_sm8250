@@ -6,6 +6,7 @@
 
 #include <linux/io.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 
 #include "adreno.h"
 #include "adreno_trace.h"
@@ -1779,21 +1780,23 @@ static void adreno_fault_header(struct kgsl_device *device,
 		unsigned int k;
 
 		for (k = 0; k < 2; k++) {
-			void __iomem *m;
+			u32 words[16];
 			unsigned int j;
 
 			if (!bases[k] || bases[k] > 0xffffffffULL)
 				continue;
-			m = ioremap(bases[k], 128);
-			if (!m)
-				continue;
+			/*
+			 * Under nommu gpuaddr == physaddr and the IB is
+			 * ordinary System RAM, which arm64 ioremap() refuses
+			 * to map (ioremap_allowed() WARNs and returns NULL).
+			 * Read it through the linear map instead.
+			 */
+			memcpy(words, __va(bases[k]), sizeof(words));
 			for (j = 0; j < 16; j += 4)
 				dev_err(device->dev,
 					"DIAG fault ib%u+%02x: %08x %08x %08x %08x\n",
-					 k + 1, j * 4,
-					 ioread32(m + j * 4), ioread32(m + j * 4 + 4),
-					 ioread32(m + j * 4 + 8), ioread32(m + j * 4 + 12));
-			iounmap(m);
+					 k + 1, j * 4, words[j], words[j + 1],
+					 words[j + 2], words[j + 3]);
 		}
 }
 
