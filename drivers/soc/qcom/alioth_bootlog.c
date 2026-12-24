@@ -495,9 +495,10 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 		 */
 		if (!trylock_buffer(bh)) {
 			brelse(bh);
-			if (!failed)
-				alioth_ladder(ALIOTH_LADDER_PAYLOAD_FAIL,
-					      (u64)i << 32 | (u32)EAGAIN);
+			/* No ladder write from a failure path: alioth_ladder()
+			 * itself submits a block and can block forever, which
+			 * would wedge this writer right here.  The round's
+			 * WRITE_OUT / HB wret shows the failure. */
 			failed++;
 			if (time_after(jiffies, deadline))
 				break;
@@ -531,9 +532,6 @@ static int alioth_write_bdev(struct block_device *bdev, loff_t start,
 			 * still worth writing.  Report the first failure
 			 * and count the rest.
 			 */
-			if (!failed)
-				alioth_ladder(ALIOTH_LADDER_PAYLOAD_FAIL,
-					      (u64)i << 32 | (u32)(-err));
 			failed++;
 			ret = err;
 			/* Budget spent: stop here, but still leave the rest of
@@ -4553,7 +4551,7 @@ void alioth_kgsl_open(int tgid, int ret)
 	if (ret && !alioth_kgsl_want_trace(ret, true))
 		return;
 
-	pr_info("alioth: kgsl open pid=%d tgid=%d comm=%s ret=%d\n",
+	pr_err("alioth: kgsl open pid=%d tgid=%d comm=%s ret=%d\n",
 		task_pid_nr(current), tgid, current->comm, ret);
 
 	if (!ret)
@@ -4633,7 +4631,7 @@ void alioth_kgsl_open_stage(const char *stage)
 	 * next boot prints the last code reached even if nothing else landed. */
 	if (code)
 		alioth_reset_note(code);
-	pr_info("alioth: kgsl open-stage %s pid=%d comm=%s\n",
+	pr_err("alioth: kgsl open-stage %s pid=%d comm=%s\n",
 		stage ? stage : "?", task_pid_nr(current), current->comm);
 }
 
@@ -7253,8 +7251,9 @@ static void alioth_tail_flush(const char *why)
 		return;
 
 	memset(rec, 0, sizeof(rec));
-	hlen = scnprintf(rec, 64, "==== tail t=%ums %s ====\n",
-			 (unsigned int)div_u64(ktime_get_ns(), 1000000), why);
+	hlen = scnprintf(rec, 64, "==== tail t=%ums %s cl=%d ====\n",
+			 (unsigned int)div_u64(ktime_get_ns(), 1000000), why,
+			 console_loglevel);
 
 	spin_lock_irqsave(&alioth_tail_lock, flags);
 	len = alioth_tail_len;
@@ -7509,12 +7508,16 @@ static int alioth_hb_thread(void *unused)
 		 * and wret is SKIP(1), not 0: a round with no partition I/O is
 		 * recognised by `wret=SKIP(1)` in the log.
 		 */
-		pr_info("alioth: hb %u j=%lu tick=%02x inflight=%u wret=%s(%d) drops=%u\n",
+		/* pr_err: Android lowers console_loglevel after init, and the
+		 * text-tail console only records what reaches the console.
+		 * Keep this line alive there; cl= records the filter value. */
+		pr_err("alioth: hb %u j=%lu tick=%02x inflight=%u wret=%s(%d) drops=%u cl=%d\n",
 			n, jiffies, tick_mask,
 			(u32)atomic_read(&alioth_ladder_inflight),
 			alioth_wret_text(READ_ONCE(alioth_write_ret)),
 			READ_ONCE(alioth_write_ret),
-			(u32)atomic_read(&alioth_submit_drops));
+			(u32)atomic_read(&alioth_submit_drops),
+			console_loglevel);
 		alioth_ladder(ALIOTH_LADDER_HB_PRINTK, n);
 		if (alioth_opt(ALIOTH_OPT_PANIC_TEST) &&
 		    alioth_boot_ms() >= 5000) {
@@ -7565,9 +7568,15 @@ static int alioth_hb_thread(void *unused)
 
 static int alioth_autoexit_thread(void *unused)
 {
-	while (alioth_boot_ms() < ALIOTH_AUTO_EXIT_MS)
+	u64 end_ns = ktime_get_ns() +
+		     (u64)ALIOTH_AUTO_EXIT_MS * NSEC_PER_MSEC;
+
+	/* ktime, not jiffies: the tick can stop while this thread still
+	 * busy-waits on CNTVCT, and then the exit would never fire. */
+	while (ktime_get_ns() < end_ns)
 		alioth_spin_ms(100);
-	pr_info("alioth: auto-exit at %ums, restarting\n", alioth_boot_ms());
+	pr_err("alioth: auto-exit at %ums, restarting\n",
+	       (unsigned int)ALIOTH_AUTO_EXIT_MS);
 	kernel_restart("alioth-auto");
 	return 0;
 }
@@ -7575,7 +7584,11 @@ static int alioth_autoexit_thread(void *unused)
 static int __init alioth_bootlog_init(void)
 {
 	struct task_struct *task;
-	u64 gen_stamp = ktime_get_ns();
+	/* ktime_get_ns() is tick-quantized at this point: every dump so far
+	 * came out 0x5c68b05a (104 ms) or its 4 ms neighbour, so the
+	 * generation was a constant.  Mix in the architected counter, whose
+	 * epoch survives a warm boot. */
+	u64 gen_stamp = read_sysreg(cntvct_el0) ^ ktime_get_ns();
 
 	/* Per-boot generation for ladder/hang records, so a stale partition
 	 * residue cannot be mistaken for this boot's evidence. */
