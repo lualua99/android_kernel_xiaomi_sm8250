@@ -366,6 +366,9 @@ static int _adreno_ringbuffer_probe(struct adreno_device *adreno_dev,
 		KGSL_RB_SIZE, KGSL_MEMFLAGS_GPUREADONLY, priv, "ringbuffer");
 }
 
+static void _adreno_ringbuffer_close(struct adreno_device *adreno_dev,
+		struct adreno_ringbuffer *rb);
+
 int adreno_ringbuffer_probe(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
@@ -400,8 +403,33 @@ int adreno_ringbuffer_probe(struct adreno_device *adreno_dev)
 		if (gpudev->preemption_init)
 			r = gpudev->preemption_init(adreno_dev);
 
-		if (!WARN(r, "adreno: GPU preemption is disabled\n"))
+		if (!r) {
 			set_bit(ADRENO_DEVICE_PREEMPTION, &adreno_dev->priv);
+		} else {
+			/*
+			 * alioth 6.1: a650v2 advertises ADRENO_PREEMPTION, but
+			 * a6xx_preemption_init() refuses to run without an IOMMU
+			 * (-ENODEV) and this board runs kgsl in nommu mode
+			 * (KGSL_IOMMU_VENDOR_SMMU_SUPPORTED is 0).  With the bit
+			 * clear adreno_ctx_get_rb() hands every context
+			 * ringbuffers[0], so the other three priority ringbuffers
+			 * would never be driven while every FOR_EACH_RINGBUFFER
+			 * loop, the memstore RB slots and the scratch rptr slots
+			 * still carry them.  Drop them and keep the single
+			 * ringbuffer layout the board has been running with, and
+			 * say so instead of WARN()ing on a configuration that is
+			 * expected here.
+			 */
+			dev_info(device->dev,
+				"adreno: GPU preemption disabled (%d), dropping to 1 ringbuffer\n",
+				r);
+
+			for (i = 1; i < adreno_dev->num_ringbuffers; i++)
+				_adreno_ringbuffer_close(adreno_dev,
+					&adreno_dev->ringbuffers[i]);
+
+			adreno_dev->num_ringbuffers = 1;
+		}
 	}
 
 	if (status)

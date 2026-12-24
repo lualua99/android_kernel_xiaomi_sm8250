@@ -880,6 +880,29 @@ static int adreno_identify_gpu(struct adreno_device *adreno_dev)
 	}
 
 	/*
+	 * alioth 6.1 DIAG: which core the DT chipid actually selects, so a
+	 * kona v1 vs v2.1 DT mix-up is visible in the log instead of hiding
+	 * behind an OPP/feature difference.  The core is chosen only by
+	 * qcom,chipid (adreno-gpulist.h: a650 is patchid 0, a650v2 is
+	 * ANY_ID), and a650v2 adds PREEMPTION|ACD|LM, pdc_in_aop and a
+	 * different hang_detect_cycles.
+	 */
+	dev_info(&device->pdev->dev,
+		"DIAG gpu core: chipid=%08x core=%u.%u.%u.%u rev=%d speed_bin=%u features=%08lx%s%s%s\n",
+		adreno_dev->chipid, adreno_dev->gpucore->core,
+		adreno_dev->gpucore->major, adreno_dev->gpucore->minor,
+		adreno_dev->gpucore->patchid, adreno_dev->gpucore->gpurev,
+		adreno_dev->speed_bin, adreno_dev->gpucore->features,
+		ADRENO_FEATURE(adreno_dev, ADRENO_PREEMPTION) ? " PREEMPTION" : "",
+		ADRENO_FEATURE(adreno_dev, ADRENO_ACD) ? " ACD" : "",
+		ADRENO_FEATURE(adreno_dev, ADRENO_LM) ? " LM" : "");
+	if (adreno_is_a6xx(adreno_dev))
+		dev_info(&device->pdev->dev,
+			"DIAG gpu core: hang_detect_cycles=%08x pdc_in_aop=%d\n",
+			to_a6xx_core(adreno_dev)->hang_detect_cycles,
+			to_a6xx_core(adreno_dev)->pdc_in_aop);
+
+	/*
 	 * Identify non-longer supported targets and spins and print a helpful
 	 * message
 	 */
@@ -1138,10 +1161,33 @@ static int adreno_of_get_legacy_pwrlevels(struct adreno_device *adreno_dev,
 	return 0;
 }
 
+static int adreno_of_use_pwrlevel_bin(struct adreno_device *adreno_dev,
+		struct device_node *parent, struct device_node *child)
+{
+	int ret;
+
+	ret = adreno_of_parse_pwrlevels(adreno_dev, child);
+	if (ret)
+		return ret;
+
+	adreno_of_get_initial_pwrlevel(adreno_dev, child);
+
+	adreno_of_get_bimc_iface_clk(adreno_dev, child);
+
+	/*
+	 * Check for global throttle-pwrlevel first and override
+	 * with speedbin specific one if found.
+	 */
+	adreno_of_get_limits(adreno_dev, parent);
+	adreno_of_get_limits(adreno_dev, child);
+
+	return 0;
+}
+
 static int adreno_of_get_pwrlevels(struct adreno_device *adreno_dev,
 		struct device_node *parent)
 {
-	struct device_node *node, *child;
+	struct device_node *node, *child, *bin0 = NULL;
 	unsigned int bin = 0;
 
 	node = of_find_node_by_name(parent, "qcom,gpu-pwrlevel-bins");
@@ -1153,31 +1199,31 @@ static int adreno_of_get_pwrlevels(struct adreno_device *adreno_dev,
 		if (of_property_read_u32(child, "qcom,speed-bin", &bin))
 			continue;
 
-		if (bin == adreno_dev->speed_bin) {
-			int ret;
+		if (bin == 0)
+			bin0 = child;
 
-			ret = adreno_of_parse_pwrlevels(adreno_dev, child);
-			if (ret)
-				return ret;
-
-			adreno_of_get_initial_pwrlevel(adreno_dev, child);
-
-			adreno_of_get_bimc_iface_clk(adreno_dev, child);
-
-			/*
-			 * Check for global throttle-pwrlevel first and override
-			 * with speedbin specific one if found.
-			 */
-			adreno_of_get_limits(adreno_dev, parent);
-			adreno_of_get_limits(adreno_dev, child);
-
-			return 0;
-		}
+		if (bin == adreno_dev->speed_bin)
+			return adreno_of_use_pwrlevel_bin(adreno_dev, parent,
+				child);
 	}
 
 	dev_err(KGSL_DEVICE(adreno_dev)->dev,
 		"GPU speed_bin:%d mismatch for efused bin:%d\n",
 		adreno_dev->speed_bin, bin);
+
+	/*
+	 * alioth 6.1: the vendor bins cover speed-bin 0..4 while the fuse
+	 * field is 3 bits wide.  Failing the probe here costs the whole
+	 * /dev/kgsl-3d0 on a board whose fuse reads outside that range, so
+	 * fall back to bin 0 (lowest OPP set) instead of -ENODEV and say so.
+	 */
+	if (bin0) {
+		dev_err(KGSL_DEVICE(adreno_dev)->dev,
+			"GPU speed_bin:%d not in the DT bins, falling back to speed-bin 0\n",
+			adreno_dev->speed_bin);
+		return adreno_of_use_pwrlevel_bin(adreno_dev, parent, bin0);
+	}
+
 	return -ENODEV;
 }
 

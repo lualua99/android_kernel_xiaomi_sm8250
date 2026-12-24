@@ -220,6 +220,19 @@ static int _preemption_store(struct adreno_device *adreno_dev,
 		return 0;
 	}
 
+	/*
+	 * alioth 6.1: a6xx_preemption_init() needs an IOMMU and this board runs
+	 * kgsl in nommu mode, so the per-RB preemption state was never set up
+	 * and adreno_ringbuffer_probe() dropped to one ringbuffer.  Do not let
+	 * sysfs turn the bit back on.
+	 */
+	if (val && adreno_dev->num_ringbuffers < KGSL_PRIORITY_MAX_RB_LEVELS) {
+		dev_info(device->dev,
+			"adreno: preemption cannot be enabled without an IOMMU\n");
+		mutex_unlock(&device->mutex);
+		return 0;
+	}
+
 	kgsl_pwrctrl_change_state(device, KGSL_STATE_SUSPEND);
 	change_bit(ADRENO_DEVICE_PREEMPTION, &adreno_dev->priv);
 	adreno_dev->cur_rb = &(adreno_dev->ringbuffers[0]);

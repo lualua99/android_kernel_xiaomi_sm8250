@@ -1097,7 +1097,7 @@ static int gmu_rpmh_init(struct kgsl_device *device,
 		struct gmu_device *gmu, struct kgsl_pwrctrl *pwr)
 {
 	struct rpmh_arc_vals gfx_arc, cx_arc, mx_arc;
-	int ret;
+	int ret, i;
 
 	/* Initialize BW tables */
 	ret = gmu_bus_vote_init(gmu, pwr);
@@ -1131,12 +1131,14 @@ static int gmu_rpmh_init(struct kgsl_device *device,
 		return ret;
 
 	/* DIAG: the vote table the GMU gets in H2F_MSG_PERF_TBL */
+	dev_info(&gmu->pdev->dev, "DIAG gmu votes: levels=%u\n",
+		gmu->num_gpupwrlevels);
+	for (i = 0; i < gmu->num_gpupwrlevels && i < MAX_GX_LEVELS; i++)
+		dev_info(&gmu->pdev->dev,
+			"DIAG gmu votes: [%u] freq=%u gx=%08x\n",
+			i, gmu->gpu_freqs[i], gmu->rpmh_votes.gx_votes[i]);
 	dev_info(&gmu->pdev->dev,
-		"DIAG gmu votes: levels=%u freqs=%u,%u,%u,%u gx=%08x,%08x,%08x,%08x cx=%08x,%08x\n",
-		gmu->num_gpupwrlevels, gmu->gpu_freqs[0], gmu->gpu_freqs[1],
-		gmu->gpu_freqs[2], gmu->gpu_freqs[3],
-		gmu->rpmh_votes.gx_votes[0], gmu->rpmh_votes.gx_votes[1],
-		gmu->rpmh_votes.gx_votes[2], gmu->rpmh_votes.gx_votes[3],
+		"DIAG gmu votes: cx=%08x,%08x\n",
 		gmu->rpmh_votes.cx_votes[0], gmu->rpmh_votes.cx_votes[1]);
 	return 0;
 }
