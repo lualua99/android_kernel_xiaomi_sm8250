@@ -96,6 +96,10 @@ obj-$(CONFIG_CAMCC_KONA) += camcc-kona.o
 # techpack camera driver use) only exists under vendor/qcom/include.  Point
 # this single object there so the header stays single-sourced with the DT.
 CFLAGS_camcc-kona.o += -I$(srctree)/vendor/qcom/include
+obj-$(CONFIG_MSM_CLK_AOP_QMP) += clk-aop-qmp.o
+# The vendor AOP clock binding only exists under vendor/qcom/include (the
+# same header kona.dtsi includes); keep it single-sourced with the DT.
+CFLAGS_clk-aop-qmp.o += -I$(srctree)/vendor/qcom/include
 obj-$(CONFIG_SM_CAMCC_8450) += camcc-sm8450.o
 obj-$(CONFIG_SM_DISPCC_6115) += dispcc-sm6115.o
 obj-$(CONFIG_SM_DISPCC_6125) += dispcc-sm6125.o

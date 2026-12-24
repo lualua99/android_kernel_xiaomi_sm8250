@@ -2511,9 +2511,15 @@
 	};
 
 	clock_aop: qcom,aopclk {
-		compatible = "qcom,sm8250-aoss-qmp", "qcom,aop-qmp-clk";
-		/* AOP message RAM, needed by the upstream qcom_aoss driver */
-		reg = <0x0c300000 0x1000>;
+		/*
+		 * alioth 6.1: use the vendor qcom,aop-qmp-clk client only.  The
+		 * upstream qcom_aoss driver (qcom,sm8250-aoss-qmp) needs an IRQ
+		 * this node does not have and its qmp_kick() sends a NULL
+		 * doorbell while the vendor QMP provider expects a qmp_pkt, so
+		 * leave the single protocol owner to clk-aop-qmp + msm_qmp,
+		 * exactly as in 4.19.
+		 */
+		compatible = "qcom,aop-qmp-clk";
 		#clock-cells = <1>;
 		mboxes = <&qmp_aop 0>;
 		mbox-names = "qdss_clk";

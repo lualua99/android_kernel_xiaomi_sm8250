@@ -1079,15 +1079,15 @@
 		vddcx-supply = <&gpu_cx_gdsc>;
 		vdd-supply = <&gpu_gx_gdsc>;
 		/*
-		 * alioth 6.1: the vendor sixth clock is gone.  4.19 has
-		 * <&clock_aop QDSS_CLK> as "apb_pclk", but clock_aop
-		 * (qcom,sm8250-aoss-qmp) needs an AOP mailbox that no driver in
-		 * this tree provides, so it defers forever and
-		 * gmu_clocks_probe() fails on the last name with -EPROBE_DEFER
-		 * ("dt: Couldn't get GMU clock: apb_pclk"), killing the whole
-		 * kgsl probe.  QDSS_CLK is the GPU trace clock only;
-		 * gmu_enable_clks() walks the array until it hits NULL, and
-		 * clks[0] (gmu_clk, the one that gets a rate) is untouched.
+		 * alioth 6.1: the vendor sixth clock is still left out even
+		 * though the AOP QMP mailbox + clock client are now present
+		 * (msm_qmp + clk-aop-qmp, 4.19 parity).  4.19 has
+		 * <&clock_aop QDSS_CLK> as "apb_pclk", but gmu_clocks_probe()
+		 * treats any missing clock as fatal, so if the AOP QMP link
+		 * ever fails the whole kgsl probe would defer forever.
+		 * QDSS_CLK is the GPU trace clock only; gmu_enable_clks()
+		 * walks the array until it hits NULL, and clks[0] (gmu_clk,
+		 * the one that gets a rate) is untouched.
 		 */
 		clocks = <&clock_gpucc GPU_CC_CX_GMU_CLK>,
 				<&clock_gpucc GPU_CC_CXO_CLK>,

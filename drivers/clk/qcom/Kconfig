@@ -737,6 +737,15 @@ config SM_GCC_8250
 	  Say Y if you want to use peripheral devices such as UART,
 	  SPI, I2C, USB, SD/UFS, PCIe etc.
 
+config MSM_CLK_AOP_QMP
+	tristate "AOP QMP Clock Driver"
+	depends on COMMON_CLK_QCOM && MSM_QMP
+	help
+	  Always On Processor manages few shared clocks on some Qualcomm
+	  Technologies, Inc. SoCs. It accepts requests from other hardware
+	  subsystems via QMP mailboxes.
+	  Say Y to support the clocks managed by AOP on platforms such as sdm845.
+
 config SM_GCC_8350
 	tristate "SM8350 Global Clock Controller"
 	select QCOM_GDSC
