@@ -656,15 +656,34 @@ static bool nommu_gpuaddr_in_range(struct kgsl_pagetable *pagetable,
 static int nommu_get_gpuaddr(struct kgsl_pagetable *pagetable,
 		struct kgsl_memdesc *memdesc)
 {
-	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT) &&
-			memdesc->sgt->nents > 1)
-		pr_err("DIAG nommu non-contig: size=%llx nents=%d flags=%llx\n",
-			(u64)memdesc->size, memdesc->sgt->nents,
-			(u64)memdesc->flags);
+	struct scatterlist *s;
+	phys_addr_t next;
 
-	if (WARN_ONCE(memdesc->sgt->nents > 1,
-		"Attempt to map non-contiguous memory with NOMMU\n"))
+	if (!memdesc->sgt || !memdesc->sgt->sgl)
 		return -EINVAL;
+
+	/*
+	 * One gpuaddr can only express physically contiguous memory.  An sg
+	 * table with several entries is still fine when the entries are
+	 * adjacent in physical memory (dma-buf imports are often split like
+	 * that); scattered pages cannot be expressed and are rejected.
+	 */
+	next = sg_phys(memdesc->sgt->sgl);
+	for (s = memdesc->sgt->sgl; s; s = sg_next(s)) {
+		if (!s->length)
+			continue;
+		if (sg_phys(s) != next) {
+			if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT))
+				pr_err("DIAG nommu non-contig: size=%llx nents=%d flags=%llx\n",
+					(u64)memdesc->size,
+					(int)memdesc->sgt->nents,
+					(u64)memdesc->flags);
+			WARN_ONCE(1,
+				"Attempt to map non-contiguous memory with NOMMU\n");
+			return -EINVAL;
+		}
+		next += s->length;
+	}
 
 	memdesc->gpuaddr = (uint64_t) sg_phys(memdesc->sgt->sgl);
 
@@ -674,7 +693,7 @@ static int nommu_get_gpuaddr(struct kgsl_pagetable *pagetable,
 		if (n <= 32)
 			pr_info("DIAG nommu map %d: gpuaddr=%016llx size=%llx nents=%d flags=%llx\n",
 				n, (u64)memdesc->gpuaddr, (u64)memdesc->size,
-				memdesc->sgt->nents, (u64)memdesc->flags);
+				(int)memdesc->sgt->nents, (u64)memdesc->flags);
 	}
 
 	if (memdesc->gpuaddr) {

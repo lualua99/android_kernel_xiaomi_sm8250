@@ -421,11 +421,20 @@ static int kgsl_mem_entry_track_gpuaddr(struct kgsl_device *device,
 
 	/*
 	 * If SVM is enabled for this object then the address needs to be
-	 * assigned elsewhere
-	 * Also do not proceed further in case of NoMMU.
+	 * assigned elsewhere.
 	 */
-	if (kgsl_memdesc_use_cpu_map(&entry->memdesc) ||
-		(kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE))
+	if (kgsl_memdesc_use_cpu_map(&entry->memdesc))
+		return 0;
+
+	/*
+	 * NoMMU: allocations already carry gpuaddr = physaddr from
+	 * kgsl_sharedmem_alloc_contig().  Imported buffers (dma-buf/user
+	 * memory) do not, and used to be left at gpuaddr 0, so give them
+	 * the physical address here.  The nommu backend rejects
+	 * non-contiguous imports instead of handing out a bogus 0.
+	 */
+	if (kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE &&
+			entry->memdesc.gpuaddr)
 		return 0;
 
 	pagetable = kgsl_memdesc_is_secured(&entry->memdesc) ?
@@ -3178,6 +3187,17 @@ long kgsl_ioctl_gpuobj_import(struct kgsl_device_private *dev_priv,
 
 	param->flags = entry->memdesc.flags;
 
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT)) {
+		phys_addr_t sgpa = entry->memdesc.sgt ?
+			sg_phys(entry->memdesc.sgt->sgl) : 0;
+
+		pr_info("DIAG gpuobj import: comm=%s type=%u flags=%016llx size=%llx gpuaddr=%016llx sg=%016llx nents=%d\n",
+			current->comm, param->type,
+			(u64)entry->memdesc.flags, (u64)entry->memdesc.size,
+			(u64)entry->memdesc.gpuaddr, (u64)sgpa,
+			entry->memdesc.sgt ? (int)entry->memdesc.sgt->nents : -1);
+	}
+
 	ret = kgsl_mem_entry_attach_process(dev_priv->device, private, entry);
 	if (ret)
 		goto unmap;
@@ -4785,6 +4805,16 @@ long kgsl_ioctl_gpuobj_info(struct kgsl_device_private *dev_priv,
 
 	param->id = entry->id;
 	param->gpuaddr = entry->memdesc.gpuaddr;
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT)) {
+		phys_addr_t sgpa = entry->memdesc.sgt ?
+			sg_phys(entry->memdesc.sgt->sgl) : 0;
+
+		pr_info("DIAG gpuobj info: comm=%s id=%u gpuaddr=%016llx sg=%016llx nents=%d flags=%016llx size=%llx\n",
+			current->comm, entry->id,
+			(u64)entry->memdesc.gpuaddr, (u64)sgpa,
+			entry->memdesc.sgt ? (int)entry->memdesc.sgt->nents : -1,
+			(u64)entry->memdesc.flags, (u64)entry->memdesc.size);
+	}
 	param->flags = entry->memdesc.flags;
 	param->size = entry->memdesc.size;
 	param->va_len = kgsl_memdesc_footprint(&entry->memdesc);

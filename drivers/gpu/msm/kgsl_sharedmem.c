@@ -11,6 +11,8 @@
 #include <soc/qcom/secure_buffer.h>
 #include <linux/shmem_fs.h>
 #include <linux/bitfield.h>
+#include <linux/sched.h>
+#include <linux/alioth_probe.h>
 
 #include "kgsl_reclaim.h"
 #include "kgsl_sharedmem.h"
@@ -1532,8 +1534,18 @@ int kgsl_sharedmem_alloc_contig(struct kgsl_device *device,
 
 	/* Record statistics */
 
-	if (kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE)
+	if (kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE) {
+		phys_addr_t sgpa = sg_phys(memdesc->sgt->sgl);
+
 		memdesc->gpuaddr = memdesc->physaddr;
+		if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT))
+			pr_info("DIAG nommu alloc: comm=%s pid=%d size=%llx flags=%016llx phys=%016llx gpuaddr=%016llx sg=%016llx host=%px nents=%d\n",
+				current->comm, current->pid, (u64)size,
+				(u64)memdesc->flags,
+				(u64)memdesc->physaddr,
+				(u64)memdesc->gpuaddr, (u64)sgpa,
+				memdesc->hostptr, (int)memdesc->sgt->nents);
+	}
 
 	KGSL_STATS_ADD(size, &kgsl_driver.stats.coherent,
 		&kgsl_driver.stats.coherent_max);

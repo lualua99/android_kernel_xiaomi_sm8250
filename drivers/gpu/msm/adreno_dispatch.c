@@ -1154,6 +1154,11 @@ static inline bool _verify_ib(struct kgsl_device_private *dev_priv,
 		return false;
 	}
 
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT))
+		pr_context(device, context,
+			"DIAG ib: gpuaddr=%016llX size=%llx\n",
+			ib->gpuaddr, ib->size);
+
 	return true;
 }
 
@@ -1771,8 +1776,10 @@ static void adreno_fault_header(struct kgsl_device *device,
 	adreno_readreg64(adreno_dev, ADRENO_REG_CP_IB2_BASE,
 					   ADRENO_REG_CP_IB2_BASE_HI, &ib2base);
 	adreno_readreg(adreno_dev, ADRENO_REG_CP_IB2_BUFSZ, &ib2sz);
-	/* opt bit23: read the first words of IB1/IB2 through an uncached alias
-	 * so we can tell a valid PM4 stream from stale/zero memory. */
+	/* opt bit23: read the first words of IB1/IB2 through the linear map
+	 * (the IB is System RAM, which arm64 ioremap() refuses to map) so we
+	 * can tell a valid PM4 stream from stale/zero memory.  This is the
+	 * CPU cache view, not proof of what the GPU saw. */
 	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT) &&
 	    atomic_read(&alioth_fault_diag_seq) <= 2 &&
 	    kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE) {
@@ -1782,20 +1789,25 @@ static void adreno_fault_header(struct kgsl_device *device,
 		for (k = 0; k < 2; k++) {
 			u32 words[16];
 			unsigned int j;
+			void *va;
 
-			if (!bases[k] || bases[k] > 0xffffffffULL)
+			if (!bases[k])
 				continue;
 			/*
 			 * Under nommu gpuaddr == physaddr and the IB is
 			 * ordinary System RAM, which arm64 ioremap() refuses
 			 * to map (ioremap_allowed() WARNs and returns NULL).
 			 * Read it through the linear map instead, but only
-			 * when the address really is mapped RAM: a stale IB
-			 * register value must not fault the fault handler.
+			 * when the whole 64-byte window is mapped RAM: a
+			 * stale IB register value must not fault the fault
+			 * handler.
 			 */
-			if (!virt_addr_valid((void *)__va(bases[k])))
+			va = __va(bases[k]);
+			if (!virt_addr_valid(va) ||
+			    !virt_addr_valid((void *)((unsigned long)va +
+						      sizeof(words) - 1)))
 				continue;
-			memcpy(words, __va(bases[k]), sizeof(words));
+			memcpy(words, va, sizeof(words));
 			for (j = 0; j < 16; j += 4)
 				dev_err(device->dev,
 					"DIAG fault ib%u+%02x: %08x %08x %08x %08x\n",
