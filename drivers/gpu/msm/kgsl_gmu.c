@@ -1416,6 +1416,8 @@ static int gmu_aop_mailbox_init(struct kgsl_device *device,
 	}
 
 	set_bit(ADRENO_ACD_CTRL, &adreno_dev->pwrctrl_flag);
+	dev_info(&gmu->pdev->dev,
+		"DIAG aop mbox: channel acquired, ACD ctrl set\n");
 	return 0;
 }
 
@@ -1544,6 +1546,30 @@ static void gmu_acd_probe(struct kgsl_device *device, struct gmu_device *gmu,
 	if (ret)
 		dev_err(&gmu->pdev->dev,
 			"AOP mailbox init failed: %d\n", ret);
+}
+
+/*
+ * alioth 6.1: the vendor QMP provider is an arch_initcall while kgsl probes
+ * from module_init, so it should normally be ready before gmu_acd_probe().
+ * If it was not (-EPROBE_DEFER), retry before hfi_start() sends the ACD
+ * table, so a late provider still leaves ACD enabled instead of silently
+ * disabled.
+ */
+static void gmu_acd_mailbox_retry(struct kgsl_device *device)
+{
+	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
+	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+	int ret;
+
+	if (!ADRENO_FEATURE(adreno_dev, ADRENO_ACD))
+		return;
+	if (gmu->mailbox.client || !gmu->hfi.acd_tbl_cmd.enable_by_level)
+		return;
+
+	ret = gmu_aop_mailbox_init(device, gmu);
+	if (ret)
+		dev_dbg(&gmu->pdev->dev,
+			"DIAG aop mbox retry failed: %d\n", ret);
 }
 
 /* Do not access any GMU registers in GMU probe function */
@@ -1878,6 +1904,8 @@ static int gmu_start(struct kgsl_device *device)
 	struct gmu_dev_ops *gmu_dev_ops = GMU_DEVICE_OPS(device);
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+
+	gmu_acd_mailbox_retry(device);
 
 	switch (device->state) {
 	case KGSL_STATE_INIT:
