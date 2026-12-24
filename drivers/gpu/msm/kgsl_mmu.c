@@ -6,6 +6,8 @@
 
 #include <linux/slab.h>
 
+#include <linux/alioth_probe.h>
+
 #include "kgsl_device.h"
 #include "kgsl_mmu.h"
 #include "kgsl_sharedmem.h"
@@ -642,6 +644,9 @@ EXPORT_SYMBOL(kgsl_mmu_get_qtimer_global_entry);
  * and when a real MMU isn't up and running yet.
  */
 
+/* opt bit23: log the first 32 per-process nommu map identities */
+static atomic_t alioth_nommu_map_diag = ATOMIC_INIT(0);
+
 static bool nommu_gpuaddr_in_range(struct kgsl_pagetable *pagetable,
 		uint64_t gpuaddr, uint64_t size)
 {
@@ -651,11 +656,26 @@ static bool nommu_gpuaddr_in_range(struct kgsl_pagetable *pagetable,
 static int nommu_get_gpuaddr(struct kgsl_pagetable *pagetable,
 		struct kgsl_memdesc *memdesc)
 {
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT) &&
+			memdesc->sgt->nents > 1)
+		pr_err("DIAG nommu non-contig: size=%llx nents=%d flags=%llx\n",
+			(u64)memdesc->size, memdesc->sgt->nents,
+			(u64)memdesc->flags);
+
 	if (WARN_ONCE(memdesc->sgt->nents > 1,
 		"Attempt to map non-contiguous memory with NOMMU\n"))
 		return -EINVAL;
 
 	memdesc->gpuaddr = (uint64_t) sg_phys(memdesc->sgt->sgl);
+
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT)) {
+		int n = atomic_inc_return(&alioth_nommu_map_diag);
+
+		if (n <= 32)
+			pr_info("DIAG nommu map %d: gpuaddr=%016llx size=%llx nents=%d flags=%llx\n",
+				n, (u64)memdesc->gpuaddr, (u64)memdesc->size,
+				memdesc->sgt->nents, (u64)memdesc->flags);
+	}
 
 	if (memdesc->gpuaddr) {
 		memdesc->pagetable = pagetable;
@@ -674,6 +694,10 @@ static void nommu_add_global(struct kgsl_mmu *mmu,
 		struct kgsl_memdesc *memdesc, const char *name)
 {
 	memdesc->gpuaddr = (uint64_t) sg_phys(memdesc->sgt->sgl);
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT))
+		pr_info("DIAG nommu global %s: gpuaddr=%016llx size=%llx nents=%d\n",
+			name ? name : "?", (u64)memdesc->gpuaddr,
+			(u64)memdesc->size, memdesc->sgt->nents);
 }
 
 static void nommu_remove_global(struct kgsl_mmu *mmu,

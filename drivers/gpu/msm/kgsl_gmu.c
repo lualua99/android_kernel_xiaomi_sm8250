@@ -724,21 +724,33 @@ static int gmu_dcvs_set(struct kgsl_device *device,
 	/* A/B (bit31): every HFI timeout from b8cf68218 through f335feb3f
 	 * starts at the first ACTIVE-state GX_BW_PERF_VOTE after the second
 	 * gmu_start.  Keep the INIT/SLUMBER votes so GMU still advances.
+	 *
+	 * Bit21 (ACTIVE_OOB): instead of dropping that vote, send it through
+	 * the no-HFI register/OOB path (a6xx_gmu_dcvs_nohfi).  This removes
+	 * the ACTIVE HFI message but still tells the GMU the right
+	 * frequency/bandwidth; a pass then isolates the HFI path itself.
 	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_DCVS_NO_ACTIVE) &&
 			device->state == KGSL_STATE_ACTIVE) {
-		dev_info(&gmu->pdev->dev,
-			"DIAG dcvs no-active: opt=0x%08x freq=%u bw=%u comm=%s pid=%d\n",
-			ALIOTH_OPT_BITS(), req.freq, req.bw,
-			current->comm, current->pid);
-		clear_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
-		return 0;
-	}
-
-	if (ADRENO_QUIRK(adreno_dev, ADRENO_QUIRK_HFI_USE_REG))
+		if (ALIOTH_OPT(ALIOTH_OPT_DCVS_ACTIVE_OOB)) {
+			ret = gmu_dev_ops->rpmh_gpu_pwrctrl(device,
+					GMU_DCVS_NOHFI, req.freq, req.bw);
+			dev_info(&gmu->pdev->dev,
+				"DIAG dcvs active-oob: opt=0x%08x freq=%u bw=%u ret=%d comm=%s pid=%d\n",
+				ALIOTH_OPT_BITS(), req.freq, req.bw, ret,
+				current->comm, current->pid);
+		} else {
+			dev_info(&gmu->pdev->dev,
+				"DIAG dcvs no-active: opt=0x%08x freq=%u bw=%u comm=%s pid=%d\n",
+				ALIOTH_OPT_BITS(), req.freq, req.bw,
+				current->comm, current->pid);
+			clear_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
+			return 0;
+		}
+	} else if (ADRENO_QUIRK(adreno_dev, ADRENO_QUIRK_HFI_USE_REG)) {
 		ret = gmu_dev_ops->rpmh_gpu_pwrctrl(device,
 			GMU_DCVS_NOHFI, req.freq, req.bw);
-	else if (test_bit(GMU_HFI_ON, &device->gmu_core.flags)) {
+	} else if (test_bit(GMU_HFI_ON, &device->gmu_core.flags)) {
 		/* DIAG: who asks for which level right after a slumber->wake start */
 		dev_info(&gmu->pdev->dev,
 			"DIAG dcvs: comm=%s pid=%d gpu_pwrlevel=%u bus_level=%u -> freq=%u bw=%u state=%d\n",

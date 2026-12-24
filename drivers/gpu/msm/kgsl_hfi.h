@@ -625,4 +625,7 @@ void hfi_init(struct gmu_device *gmu);
 
 /* hfi_send_req is only for external (to HFI) requests */
 int hfi_send_req(struct gmu_device *gmu, unsigned int id, void *data);
+
+/* opt bit23: read-only HFI/GMU snapshot at a GPU fault (kgsl_hfi.c) */
+void hfi_diag_state(struct kgsl_device *device);
 #endif  /* __KGSL_HFI_H */

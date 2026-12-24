@@ -1333,6 +1333,19 @@ static int adreno_of_get_power(struct adreno_device *adreno_dev,
 	if (of_property_read_u32(node, "qcom,idle-timeout", &timeout))
 		timeout = 80;
 
+	/*
+	 * DIAG (opt bit22): keep the GPU active through the first user
+	 * submission.  The default 80 ms idle-timeout makes SF's open->first
+	 * command gap (~0.33 s) put the GPU to slumber, so the first draw
+	 * runs after a slumber->wake start; this bit removes that variable.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_KGSL_NO_SLUMBER)) {
+		timeout = 120000;
+		dev_info(device->dev,
+			"DIAG kgsl no-slumber: idle-timeout=%u ms opt=0x%08x\n",
+			timeout, ALIOTH_OPT_BITS());
+	}
+
 	device->pwrctrl.interval_timeout = msecs_to_jiffies(timeout);
 
 	device->pwrctrl.bus_control = of_property_read_bool(node,

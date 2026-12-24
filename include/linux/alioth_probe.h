@@ -96,18 +96,27 @@ struct task_struct;
  */
 #define ALIOTH_OPT_NO_PSHOLD	(1U << 20)
 /*
- * Bits 21..23: userspace bisect (freeze variant).  T seconds after boot,
- * SIGSTOP every user task (pid 1 INCLUDED) and restart the machine 45 s
- * later.  The old SIGKILL variant failed because init saw dead services and
- * rebooted at 14.6/23.7 s, before the 31.6 s SError window; a stopped init
- * cannot do that.  A round whose slot F ends up as ver=10 (kernel shutdown)
- * instead of ver=15 (panic) proves the SError needs userspace activity
- * after T; a panic proves it does not.  One bit per time so one image
- * answers all three windows.
+ * Bits 21..23: first-draw hang diagnostics (2026-12-24).  The old
+ * FREEZE_USER_10/20/30 bisect bits lived here; that investigation is
+ * closed (2026-12-20) and the bits are reused so alioth.opt keeps its
+ * 32-bit width.  Opt values used by older rounds do not set them.
+ *
+ * Bit 21: send ACTIVE-state DCVS votes through the no-HFI/OOB register
+ * path (a6xx_gmu_dcvs_nohfi) instead of dropping them.  Use with bit31
+ * (DCVS_NO_ACTIVE): bit31 alone only suppresses the HFI timeout, it does
+ * not tell the GMU which frequency/bandwidth to use.
+ *
+ * Bit 22: keep the GPU out of slumber (idle-timeout 120 s) so the first
+ * user submission runs in the initial start state instead of after a
+ * slumber->wake transition.
+ *
+ * Bit 23: first-fault snapshot: extra RBBM/CP/GMU/HFI registers and the
+ * first 32 nommu map identities (gpuaddr/sg_phys/size/nents/flags).
+ * No effect before the fault.
  */
-#define ALIOTH_OPT_FREEZE_USER_10	(1U << 21)
-#define ALIOTH_OPT_FREEZE_USER_20	(1U << 22)
-#define ALIOTH_OPT_FREEZE_USER_30	(1U << 23)
+#define ALIOTH_OPT_DCVS_ACTIVE_OOB	(1U << 21)
+#define ALIOTH_OPT_KGSL_NO_SLUMBER	(1U << 22)
+#define ALIOTH_OPT_FAULT_SNAPSHOT	(1U << 23)
 /* Bit 24: refuse every secure listener registration except the ops
  * listener (0xc000, kept by the same rule as alioth_tz_keep_ops).  Used to
  * test whether the QSEECom listener burst at 4.5 s arms the 31.6 s SError. */

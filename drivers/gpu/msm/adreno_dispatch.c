@@ -9,10 +9,14 @@
 #include "adreno.h"
 #include "adreno_trace.h"
 #include "kgsl_gmu_core.h"
+#include "kgsl_hfi.h"
 #include "kgsl_timeline.h"
 
 /* drivers/iommu/qcom-qsmmuv500.c: read-only SMMU state dump */
 void qsmmu_diag_stall(void);
+
+/* opt bit23: only the first two fault headers get the extra snapshot */
+static atomic_t alioth_fault_diag_seq = ATOMIC_INIT(0);
 
 #define DRAWQUEUE_NEXT(_i, _s) (((_i) + 1) % (_s))
 
@@ -1735,6 +1739,25 @@ static void adreno_fault_header(struct kgsl_device *device,
 				id, type);
 
 		return;
+	}
+
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT) &&
+			atomic_inc_return(&alioth_fault_diag_seq) <= 2) {
+		unsigned int status3 = 0, int0 = 0, intmask = 0, cpint = 0;
+
+		adreno_readreg(adreno_dev, ADRENO_REG_RBBM_STATUS3, &status3);
+		adreno_readreg(adreno_dev, ADRENO_REG_RBBM_INT_0_STATUS, &int0);
+		adreno_readreg(adreno_dev, ADRENO_REG_RBBM_INT_0_MASK, &intmask);
+		dev_err(device->dev,
+			"DIAG fault regs: status3=%08x int0=%08x int0_mask=%08x\n",
+			status3, int0, intmask);
+		if (adreno_is_a6xx(adreno_dev)) {
+			/* A6XX_CP_INTERRUPT_STATUS = 0x823 (a6xx_reg.h) */
+			kgsl_regread(device, 0x823, &cpint);
+			dev_err(device->dev, "DIAG fault cp_int=%08x\n", cpint);
+			if (gmu_core_isenabled(device))
+				hfi_diag_state(device);
+		}
 	}
 
 	adreno_readreg(adreno_dev, ADRENO_REG_RBBM_STATUS, &status);

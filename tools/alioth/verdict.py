@@ -55,6 +55,19 @@ START_RE = re.compile(r'(?<![A-Za-z])StartServices')
 OPT_LINE_RE = re.compile(r'alioth: opt=0x(?P<opt>[0-9a-fA-F]+) '
                          r'gate=(?P<gate>-?\d+)')
 
+# Firmware loader logs every candidate path it tries; the /vendor/firmware_mnt
+# candidate fails with -13 even when another fw_path loads the image.  Only
+# the final load result matters.
+FW_CANDIDATE_RE = re.compile(
+    r'loading /vendor/firmware_mnt/image/.* failed with error -13\b')
+
+# Runtime GPU failures get their own "gpu draw" conclusion instead of making
+# the probe/open "kgsl up" verdict fail.
+DRAW_FAIL_RE = re.compile(
+    r'(MISC: GPU hang detected|gpu fault ctx|gpu fault rb|gpu timeout ctx|'
+    r'Timed out waiting for HFI response|Failed to set GPU perf|'
+    r'GPU BW scaling failure|GPU clk freq set failure|SMMU is stalled)')
+
 # The five HALs composer-service declares in its VINTF manifest.  None of them
 # appears until HWCSession::Init returns, so this is the composer scoreboard.
 COMPOSER_HALS = [
@@ -282,11 +295,15 @@ def gate_section(args, data, raw, log, uniq):
 
 
 def kgsl_bad_lines(v):
-    """kgsl lines that look like a failure.
+    """kgsl lines that look like a probe/open failure.
 
-    The nommu band-out is excluded on purpose: "vendor SMMU register API
-    unavailable, using nommu" is the expected state of this port (AGENTS 4.7),
-    not an error.
+    Excluded on purpose:
+      - nommu band-out ("vendor SMMU register API unavailable"): expected
+        state of this port (AGENTS 4.7);
+      - "open-stage gpu-fault": a normal open-stage probe name;
+      - firmware candidate-path -13 lines: request_firmware() logs each
+        fw_path candidate and the image may load from another path;
+      - runtime draw/hang lines: reported by the separate "gpu draw" row.
     """
     noise = re.compile(r'(fail|error|timeout|fault|denied|unavailab|crash)',
                        re.I)
@@ -295,8 +312,31 @@ def kgsl_bad_lines(v):
         key = dedupe_key(ln)
         if 'SMMU register API unavailable' in key:
             continue
+        if 'open-stage gpu-fault' in key:
+            continue
+        if FW_CANDIDATE_RE.search(key):
+            continue
+        if DRAW_FAIL_RE.search(key):
+            continue
         if noise.search(key):
             out.append(ln)
+    return out
+
+
+def kgsl_firmware_candidate_lines(v):
+    """Failed candidate firmware paths (not fatal by themselves)."""
+    return [ln for ln in v.match('kgsl')
+            if FW_CANDIDATE_RE.search(dedupe_key(ln))]
+
+
+def kgsl_draw_fail_lines(v):
+    """Runtime GPU hang/fault/timeout lines, most specific first."""
+    out = []
+    for pat in ('MISC: GPU hang detected', 'gpu fault ctx', 'gpu timeout ctx',
+                'Timed out waiting for HFI response', 'Failed to set GPU perf',
+                'GPU BW scaling failure', 'GPU clk freq set failure',
+                'SMMU is stalled'):
+        out.extend(v.match(pat))
     return out
 
 
@@ -337,6 +377,10 @@ def kgsl_device_section(v, n):
         out.append(f"                kgsl error-ish lines {len(bad)}:")
         for ln in bad[:n]:
             out.append(f"                {pretty(ln)}")
+    fw_cand = kgsl_firmware_candidate_lines(v)
+    if fw_cand:
+        out.append(f"                firmware candidate-path warnings "
+                   f"{len(fw_cand)} (not counted as failures)")
 
     if not (dev or opens or probes):
         out.append("                no kgsl trace at all (image predates the "
@@ -588,6 +632,29 @@ def conclusion(v, hals, missing, sdms):
     else:
         out.append(("3. composer     ", 'UNKNOWN',
                     "no composer and no SF lines in this dump"))
+
+    # 4) did the GPU execute a draw?
+    draw = kgsl_draw_fail_lines(v)
+    if draw:
+        first = draw[0]
+        for pat in ('MISC: GPU hang detected', 'gpu fault ctx',
+                    'gpu timeout ctx', 'Timed out waiting for HFI response',
+                    'Failed to set GPU perf', 'GPU BW scaling failure',
+                    'GPU clk freq set failure', 'SMMU is stalled'):
+            m = v.match(pat)
+            if m:
+                first = m[0]
+                break
+        out.append(("4. gpu draw     ", 'FAIL',
+                    f"{len(draw)} draw/fault line(s), first: "
+                    f"{pretty(first, 160)}"))
+    elif open_ok:
+        out.append(("4. gpu draw     ", 'UNKNOWN',
+                    "kgsl open succeeded; no GPU hang/fault marker in this "
+                    "dump"))
+    else:
+        out.append(("4. gpu draw     ", 'UNKNOWN',
+                    "no successful kgsl open; draw not evaluated"))
     return out
 
 

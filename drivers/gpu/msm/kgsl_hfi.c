@@ -1044,3 +1044,52 @@ irqreturn_t hfi_irq_handler(int irq, void *data)
 
 	return IRQ_HANDLED;
 }
+
+/*
+ * opt bit23 (fault snapshot): read-only HFI/GMU state at a GPU fault.
+ * No queue writes, no bus window repair, no RSC ioremap; only the queue
+ * headers and the GMU CSRs that hfi_diag_timeout already proved safe.
+ */
+void hfi_diag_state(struct kgsl_device *device)
+{
+	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+	struct hfi_queue_table *tbl;
+	struct hfi_queue_header *h;
+	u32 info = 0, mask = 0, ctl = 0, initr = 0, busy = 0, cfg = 0;
+	u32 pwr = 0, ack = 0, perf = 0, gen7 = 0, hfi_init = 0;
+	int i;
+
+	if (!gmu || !gmu->hfi_mem || !gmu->hfi_mem->hostptr)
+		return;
+	tbl = gmu->hfi_mem->hostptr;
+
+	for (i = 0; i < HFI_QUEUE_MAX; i++) {
+		h = &tbl->qhdr[i];
+		dev_err(&gmu->pdev->dev,
+			"DIAG fault hfi q%d: rd=%u wr=%u size=%u status=%u\n",
+			i, h->read_index, h->write_index, h->queue_size,
+			h->status);
+	}
+
+	gmu_core_regread(device, A6XX_GMU_GMU2HOST_INTR_INFO, &info);
+	gmu_core_regread(device, A6XX_GMU_GMU2HOST_INTR_MASK, &mask);
+	gmu_core_regread(device, A6XX_GMU_HFI_CTRL_STATUS, &ctl);
+	gmu_core_regread(device, A6XX_GMU_CM3_FW_INIT_RESULT, &initr);
+	gmu_core_regread(device, A6XX_GMU_CM3_FW_BUSY, &busy);
+	gmu_core_regread(device, A6XX_GMU_CM3_CFG, &cfg);
+	gmu_core_regread(device, A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, &pwr);
+	gmu_core_regread(device, A6XX_GMU_DCVS_ACK_OPTION, &ack);
+	gmu_core_regread(device, A6XX_GMU_DCVS_PERF_SETTING, &perf);
+	gmu_core_regread(device, A6XX_GMU_GENERAL_7, &gen7);
+	gmu_core_regread(device, A6XX_GMU_HFI_CTRL_INIT, &hfi_init);
+
+	dev_err(&gmu->pdev->dev,
+		"DIAG fault gmu: cm3 initr=%08x busy=%08x cfg=%08x pwr=%08x\n",
+		initr, busy, cfg, pwr);
+	dev_err(&gmu->pdev->dev,
+		"DIAG fault hfi: ctl=%08x init=%08x intr_info=%08x mask=%08x\n",
+		ctl, hfi_init, info, mask);
+	dev_err(&gmu->pdev->dev,
+		"DIAG fault dcvs: ack_opt=%08x perf=%08x gen7=%08x\n",
+		ack, perf, gen7);
+}
