@@ -5559,6 +5559,14 @@ static int alioth_taskdump_thread(void *unused)
 }
 
 /*
+ * Auto-exit for the 31.6 s source A/B: if the SError is gone, a round would
+ * otherwise stay alive indefinitely and the host tracker would time out.
+ * At 75 s call kernel_restart(), which writes the ver=10 shutdown record to
+ * slot F (sdown) -- the next boot then reports "sdown" instead of "spanic".
+ */
+#define ALIOTH_AUTO_EXIT_MS	75000
+
+/*
  * One line per second: the last beat in the ring is the wall clock at which
  * the machine stopped, without needing the (possibly stuck) dump writer.
  */
@@ -5571,6 +5579,19 @@ static int alioth_beat_thread(void *unused)
 		pr_info("alioth: hb %d t=%us stage=%d addr=%px phys=%llx\n", i,
 			(unsigned int)ktime_get_seconds(), alioth_last_stage,
 			alioth_free_addr, (unsigned long long)alioth_free_phys);
+		/*
+		 * The dedicated auto-exit kthread is a single task; if its CPU
+		 * wedges, a healthy round never ends (22ec AE: "auto-exit
+		 * armed" present, hb 150, no "auto-exit at").  This thread is
+		 * the one that still runs, so check the bound here too using
+		 * the architected counter instead of jiffies/ktime.
+		 */
+		if (alioth_opt(ALIOTH_OPT_AUTO_EXIT) &&
+		    alioth_counter_sec() >= ALIOTH_AUTO_EXIT_MS / 1000) {
+			pr_err("alioth: auto-exit at %ums, restarting\n",
+			       ALIOTH_AUTO_EXIT_MS);
+			kernel_restart("alioth-auto");
+		}
 	}
 
 	return 0;
@@ -7557,14 +7578,6 @@ static int alioth_hb_thread(void *unused)
 
 	return 0;
 }
-
-/*
- * Auto-exit for the 31.6 s source A/B: if the SError is gone, a round would
- * otherwise stay alive indefinitely and the host tracker would time out.
- * At 75 s call kernel_restart(), which writes the ver=10 shutdown record to
- * slot F (sdown) -- the next boot then reports "sdown" instead of "spanic".
- */
-#define ALIOTH_AUTO_EXIT_MS	75000
 
 static int alioth_autoexit_thread(void *unused)
 {
