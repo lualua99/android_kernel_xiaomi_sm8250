@@ -339,8 +339,12 @@ static int qmp_startup(struct mbox_chan *chan)
 
 	ret = wait_for_completion_timeout(&mbox->link_complete,
 					  msecs_to_jiffies(QMP_TOUT_MS));
-	if (!ret)
+	if (!ret) {
+		dev_err(mbox->mdev->dev,
+			"DIAG qmp: link timeout state=%d\n",
+			mbox->local_state);
 		return -EAGAIN;
+	}
 
 	mutex_lock(&mbox->state_lock);
 	if (mbox->local_state == LINK_CONNECTED) {
@@ -357,6 +361,13 @@ static int qmp_startup(struct mbox_chan *chan)
 			"DIAG qmp: startup timeout state=%d\n",
 			mbox->local_state);
 		return -ETIME;
+	}
+
+	if (mbox->local_state != CHANNEL_CONNECTED) {
+		dev_err(mbox->mdev->dev,
+			"DIAG qmp: startup ended in state=%d\n",
+			mbox->local_state);
+		return -EIO;
 	}
 
 	dev_info(mbox->mdev->dev, "DIAG qmp: startup ok\n");
@@ -851,13 +862,6 @@ static int qmp_mbox_init(struct device_node *n, struct qmp_device *mdev)
 	mbox->ctrl.txdone_poll = false;
 	mbox->ctrl.of_xlate = qmp_mbox_of_xlate;
 
-	rc = mbox_controller_register(&mbox->ctrl);
-	if (rc) {
-		pr_err("%s: failed to register mbox controller %d\n", __func__,
-				rc);
-		return rc;
-	}
-	dev_info(mdev->dev, "DIAG qmp: mbox registered chans=%u\n", num_chans);
 	spin_lock_init(&mbox->tx_lock);
 	mutex_init(&mbox->state_lock);
 	mbox->local_state = LINK_DISCONNECTED;
@@ -867,7 +871,21 @@ static int qmp_mbox_init(struct device_node *n, struct qmp_device *mdev)
 	mbox->num_assigned = 0;
 	INIT_DELAYED_WORK(&mbox->dwork, qmp_notify_timeout);
 
+	/*
+	 * Register only after locks, completions and delayed work are live:
+	 * mbox_controller_register() publishes the controller, and a
+	 * concurrent mbox_request_channel() can immediately run qmp_startup()
+	 * against state_lock/link_complete.
+	 */
 	mdev_add_mbox(mdev, mbox);
+
+	rc = mbox_controller_register(&mbox->ctrl);
+	if (rc) {
+		pr_err("%s: failed to register mbox controller %d\n", __func__,
+				rc);
+		return rc;
+	}
+	dev_info(mdev->dev, "DIAG qmp: mbox registered chans=%u\n", num_chans);
 	return 0;
 }
 
