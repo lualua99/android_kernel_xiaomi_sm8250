@@ -149,6 +149,17 @@ static bool alioth_logw_interesting(const char *comm)
 		 * hwservicemanager say who registered and who was asked for.
 		 */
 		"surfaceflinger", "servicemanager", "hwservicemanage",
+		/*
+		 * init itself: since 6f326c679 we know the ~12 s restart is
+		 * init calling reboot(RESTART2, "bootloader") through
+		 * InitFatalReboot, which is only reached from the LOG(FATAL)
+		 * aborter installed by init (system/core/init/reboot_utils.cpp,
+		 * InitAborter -> getpid()==1 -> InitFatalReboot(SIGABRT)).
+		 * The aborting message is written to logd only, so without
+		 * mirroring init's payloads the reason is invisible in kmsg.
+		 * This also captures the InitFatalReboot backtrace lines.
+		 */
+		"init",
 	};
 	int i;
 
