@@ -12,6 +12,8 @@
 #             bit24 = SKIP_LSN)
 #             bit0 NO_KGSL, bit1 NO_SPLASH, bit2 KGSL_VERBOSE, bit3 NO_TASKS
 #             bit8 HANG_SAMPLE, bit10 HB, bit11 QUIET_CONSOLE, bit12 NO_PAYLOAD
+#             bit13 GPU_IOMMU (qsmmuv500 S1 page tables; reclaimed from the
+#                   retired SMMU_USFCFG0 A/B; bit14 is free)
 #             bit15 CM3_STUB, bit16 NO_PARTITION_IO, bit17 NO_SDAM
 #   [grep]    optional comma separated on-screen keyword list
 #

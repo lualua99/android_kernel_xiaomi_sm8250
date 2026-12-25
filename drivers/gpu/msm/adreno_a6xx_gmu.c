@@ -397,10 +397,9 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
  *    Bit 0 of a CBCR is the enable, bit 31 (BRANCH_CLK_OFF) the halt status;
  *    a branch that reads "enabled" while bit 31 is still set never opened.
  *
- * Both blocks are read-only here apart from one deliberate repair: with
- * ALIOTH_OPT_SMMU_USFCFG0 the bypass may be re-asserted right before the CM3
- * is released, so the state that matters is the state printed next to the
- * release, not the state left behind by the probe 500 ms earlier.
+ * Both blocks are read-only here.  The old SMMU_USFCFG0 repair was retired:
+ * sCR0.USFCFG is locked at 1, so the write never changed anything (bit 13 is
+ * now ALIOTH_OPT_GPU_IOMMU).
  */
 #define ALIOTH_GPU_SMMU_BASE	0x3da0000
 #define ALIOTH_GPU_SMMU_LEN	0x1000
@@ -421,11 +420,11 @@ static void a6xx_gmu_power_config(struct kgsl_device *device)
 #define ALIOTH_GCC_GPU_PLL0_DIV	0x52000	/* gcc_gpu_gpll0_div_clk_src */
 #define ALIOTH_CBCR_CLK_OFF		BIT(31)
 
-void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg)
+void alioth_diag_bus_window(struct gmu_device *gmu)
 {
 	struct device *dev = &gmu->pdev->dev;
 	void __iomem *smmu, *gcc;
-	u32 cr0 = 0, cr0_out = 0, gfsr = 0, syn0 = 0, syn1 = 0, syn2 = 0;
+	u32 cr0 = 0, gfsr = 0, syn0 = 0, syn1 = 0, syn2 = 0;
 	u32 memnoc = 0, snoc = 0, axi = 0, pll0div = 0;
 
 	smmu = ioremap(ALIOTH_GPU_SMMU_BASE, ALIOTH_GPU_SMMU_LEN);
@@ -437,23 +436,13 @@ void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg)
 		syn0 = readl_relaxed(smmu + ALIOTH_SMMU_SGFSYNR0);
 		syn1 = readl_relaxed(smmu + ALIOTH_SMMU_SGFSYNR1);
 		syn2 = readl_relaxed(smmu + ALIOTH_SMMU_SGFSYNR2);
-
-		cr0_out = cr0;
-		if (repair_usfcfg && ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG0) &&
-				(cr0 & ALIOTH_SMMU_SCR0_USFCFG)) {
-			writel_relaxed(cr0 & ~ALIOTH_SMMU_SCR0_USFCFG,
-					smmu + ALIOTH_SMMU_SCR0);
-			wmb();
-			cr0_out = readl_relaxed(smmu + ALIOTH_SMMU_SCR0);
-		}
 		iounmap(smmu);
 
 		dev_err(dev,
 			"DIAG bus: smmu scr0=0x%08x (usfcfg=%u clientpd=%u) after=0x%08x (usfcfg=%u) repaired=%u\n",
 			cr0, !!(cr0 & ALIOTH_SMMU_SCR0_USFCFG),
-			!!(cr0 & ALIOTH_SMMU_SCR0_CLIENTPD), cr0_out,
-			!!(cr0_out & ALIOTH_SMMU_SCR0_USFCFG),
-			!(cr0_out == cr0));
+			!!(cr0 & ALIOTH_SMMU_SCR0_CLIENTPD), cr0,
+			!!(cr0 & ALIOTH_SMMU_SCR0_USFCFG), 0);
 		dev_err(dev,
 			"DIAG bus: smmu gfsr=0x%08x usf=%u syn=0x%08x/0x%08x/0x%08x\n",
 			gfsr, !!(gfsr & ALIOTH_SMMU_SGFSR_USF),
@@ -533,7 +522,7 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		 * re-clears sCR0.USFCFG when something turned it back on, so
 		 * the CM3 is always released with unmatched streams bypassing.
 		 */
-		alioth_diag_bus_window(gmu, true);
+		alioth_diag_bus_window(gmu);
 		/*
 		 * DIAG gbif: the CX GBIF is the GMU's only way to DDR, and it
 		 * answers exactly like a halted one (reads OKAY/no data, writes
@@ -819,7 +808,7 @@ static int a6xx_gmu_start(struct kgsl_device *device)
 		 * actually open.  This has to come before the DTCM read, which
 		 * wedges the thread.
 		 */
-		alioth_diag_bus_window(gmu, false);
+		alioth_diag_bus_window(gmu);
 		{
 			u32 dtm = 0;
 

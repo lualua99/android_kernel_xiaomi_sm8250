@@ -56,6 +56,7 @@
 
 static struct kgsl_mmu_pt_ops iommu_pt_ops;
 static bool need_iommu_sync;
+static atomic_t alioth_iommu_map_seq = ATOMIC_INIT(0);
 
 #if IS_ENABLED(CONFIG_QCOM_QSMMUV500)
 /* qcom-qsmmuv500.c: platform_bus_type.iommu_ops belongs to apps_smmu */
@@ -552,7 +553,12 @@ static int _iommu_map_sg_sync_pc(struct kgsl_pagetable *pt,
 {
 	struct kgsl_device *device = KGSL_MMU_DEVICE(pt->mmu);
 	struct kgsl_iommu_pt *iommu_pt = pt->priv;
-	size_t mapped;
+	size_t mapped, total = 0;
+	int i;
+	struct scatterlist *s;
+
+	for_each_sg(sg, s, nents, i)
+		total += s->length;
 
 	_iommu_sync_mmu_pc(true);
 
@@ -560,10 +566,13 @@ static int _iommu_map_sg_sync_pc(struct kgsl_pagetable *pt,
 
 	_iommu_sync_mmu_pc(false);
 
-	if (mapped == 0) {
-		dev_err(device->dev, "map sg err: 0x%016llX, %d, %x, %zd\n",
-			addr, nents, flags, mapped);
-		return  -ENODEV;
+	if (mapped != total) {
+		if (mapped)
+			_iommu_unmap_sync_pc(pt, addr, mapped);
+		dev_err(device->dev,
+			"map sg err: 0x%016llX, %d, %x, %zd/%zu\n",
+			addr, nents, flags, mapped, total);
+		return -ENODEV;
 	}
 
 	return 0;
@@ -1044,6 +1053,24 @@ static void kgsl_iommu_enable_clk(struct kgsl_mmu *mmu)
 			kgsl_iommu_clk_prepare_enable(iommu->clks[j]);
 	}
 	atomic_inc(&iommu->clk_enable_count);
+}
+
+/*
+ * Read-only IOVA -> physical translation for the default pagetable.  Used by
+ * the fault snapshot to read IB words when the GPU is behind page tables
+ * (opt bit 13 / qsmmuv500): CP_IB1_BASE then holds an IOVA, not a physical
+ * address.  Does not touch the CB registers, so it is safe without a CB
+ * window.
+ */
+phys_addr_t kgsl_iommu_iova_to_phys(struct kgsl_mmu *mmu, u64 iova)
+{
+	struct kgsl_pagetable *pt = mmu ? mmu->defaultpagetable : NULL;
+	struct kgsl_iommu_pt *iommu_pt = pt ? pt->priv : NULL;
+
+	if (!iommu_pt || !iommu_pt->domain)
+		return 0;
+
+	return iommu_iova_to_phys(iommu_pt->domain, iova);
 }
 
 /* kgsl_iommu_get_ttbr0 - Get TTBR0 setting for a pagetable */
@@ -1897,6 +1924,13 @@ kgsl_iommu_map(struct kgsl_pagetable *pt,
 
 	if (IS_ERR(sgt))
 		return PTR_ERR(sgt);
+
+	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT) &&
+			atomic_inc_return(&alioth_iommu_map_seq) <= 64)
+		dev_info(KGSL_MMU_DEVICE(pt->mmu)->dev,
+			 "DIAG iommu map: comm=%s gpuaddr=%016llx size=%llx nents=%d flags=%x\n",
+			 current->comm, addr, (unsigned long long)size,
+			 sgt->nents, flags);
 
 	ret = _iommu_map_sg_sync_pc(pt, addr, sgt->sgl, sgt->nents, flags);
 	if (ret)

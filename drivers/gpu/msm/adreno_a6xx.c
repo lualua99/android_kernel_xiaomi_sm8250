@@ -1444,9 +1444,15 @@ static void a6xx_cp_hw_err_callback(struct adreno_device *adreno_dev, int bit)
 	if (status1 & BIT(A6XX_CP_VSD_PARITY_ERROR))
 		dev_crit_ratelimited(device->dev,
 			"CP VSD decoder parity error\n");
-	if (status1 & BIT(A6XX_CP_ILLEGAL_INSTR_ERROR))
+	if (status1 & BIT(A6XX_CP_ILLEGAL_INSTR_ERROR)) {
+		unsigned int opcode = 0;
+
+		kgsl_regwrite(device, A6XX_CP_SQE_STAT_ADDR, 1);
+		kgsl_regread(device, A6XX_CP_SQE_STAT_DATA, &opcode);
 		dev_crit_ratelimited(device->dev,
-			"CP Illegal instruction error\n");
+			"CP Illegal instruction error | opcode=0x%08x cp_int=0x%08x\n",
+			opcode, status1);
+	}
 
 }
 

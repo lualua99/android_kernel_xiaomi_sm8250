@@ -12,6 +12,7 @@
 #include "adreno_trace.h"
 #include "kgsl_gmu_core.h"
 #include "kgsl_hfi.h"
+#include "kgsl_iommu.h"
 #include "kgsl_timeline.h"
 
 /* drivers/iommu/qcom-qsmmuv500.c: read-only SMMU state dump */
@@ -1702,6 +1703,134 @@ static void remove_invalidated_cmdobjs(struct kgsl_device *device,
 	}
 }
 
+#define ALIOTH_IB_DUMP_WORDS	1000
+
+static int alioth_ib_read_word(phys_addr_t phys, unsigned int idx, u32 *val)
+{
+	phys_addr_t p = phys + (phys_addr_t)idx * 4;
+
+	if (!pfn_valid(PHYS_PFN(p)))
+		return -1;
+
+	*val = *(volatile u32 *)__va(p);
+	return 0;
+}
+
+static const char *alioth_pm4_name(u32 type, u32 op)
+{
+	if (type != 7)
+		return "";
+
+	switch (op) {
+	case 0x22:
+		return " CP_DRAW_INDX";
+	case 0x26:
+		return " CP_WAIT_FOR_IDLE";
+	case 0x3f:
+		return " CP_INDIRECT_BUFFER";
+	case 0x43:
+		return " CP_SET_DRAW_STATE";
+	case 0x46:
+		return " CP_EVENT_WRITE";
+	case 0x55:
+		return " CP_SET_AMBLE";
+	case 0x65:
+		return " CP_SET_MARKER";
+	case 0x6c:
+		return " CP_SET_RENDER_MODE";
+	default:
+		return "";
+	}
+}
+
+/*
+ * opt bit23: dump the first ALIOTH_IB_DUMP_WORDS of an IB straight from the
+ * physical pages into the minidump (dev_info: stays off the serial console at
+ * cl=4 but lands in the printk ring), plus a PM4 header walk of the first 48
+ * packets.  The fault snapshot used to stop at 16 dwords, which was not enough
+ * to tell a legal draw stream from one the a650 SQE firmware rejects with
+ * CP_ILLEGAL_INSTR_ERROR.
+ */
+static void alioth_dump_pm4_ib(struct kgsl_device *device, unsigned int ibno,
+			       phys_addr_t phys)
+{
+	unsigned int i, pos = 0, npkt = 0;
+	u32 w;
+
+	dev_info(device->dev,
+		 "DIAG fault ib%u phys=%016llx words=%u\n", ibno,
+		 (unsigned long long)phys, (unsigned int)ALIOTH_IB_DUMP_WORDS);
+
+	for (i = 0; i < ALIOTH_IB_DUMP_WORDS; i += 8) {
+		u32 v[8];
+		unsigned int j, n = min_t(unsigned int, 8,
+					  ALIOTH_IB_DUMP_WORDS - i);
+
+		if (alioth_ib_read_word(phys, i + n - 1, &w))
+			break;
+		for (j = 0; j < n; j++)
+			alioth_ib_read_word(phys, i + j, &v[j]);
+
+		if (n == 8)
+			dev_info(device->dev,
+				 "DIAG fault ib%u+%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+				 ibno, i * 4, v[0], v[1], v[2], v[3],
+				 v[4], v[5], v[6], v[7]);
+		else if (n == 4)
+			dev_info(device->dev,
+				 "DIAG fault ib%u+%03x: %08x %08x %08x %08x\n",
+				 ibno, i * 4, v[0], v[1], v[2], v[3]);
+		else
+			dev_info(device->dev,
+				 "DIAG fault ib%u+%03x: %08x %08x\n",
+				 ibno, i * 4, v[0], v[1]);
+	}
+
+	while (npkt < 48 && pos < ALIOTH_IB_DUMP_WORDS) {
+		u32 type, op, cnt, len;
+
+		if (alioth_ib_read_word(phys, pos, &w))
+			break;
+
+		if ((w & 0xF0000000U) == 0x70000000U) {
+			type = 7;
+			op = (w >> 16) & 0x7f;
+			cnt = w & 0x3fff;
+			len = 1 + cnt;
+		} else if ((w & 0xF0000000U) == 0x40000000U) {
+			type = 4;
+			op = (w >> 8) & 0x3ffff;
+			cnt = w & 0x7f;
+			len = 1 + cnt;
+		} else if ((w & 0xC0000000U) == 0xC0000000U) {
+			type = 3;
+			op = (w >> 8) & 0xff;
+			cnt = (w >> 16) & 0x3fff;
+			len = 1 + cnt;
+		} else if ((w & 0xC0000000U) == 0U) {
+			type = 0;
+			op = w & 0x7fff;
+			cnt = (w >> 16) & 0x3fff;
+			len = 1 + cnt;
+		} else {
+			dev_info(device->dev,
+				 "DIAG ib%u pm4[%02u] @%03x: unknown %08x\n",
+				 ibno, npkt, pos * 4, w);
+			break;
+		}
+
+		dev_info(device->dev,
+			 "DIAG ib%u pm4[%02u] @%03x: t%u op=%02x%s cnt=%u len=%u\n",
+			 ibno, npkt, pos * 4, type, op,
+			 alioth_pm4_name(type, op), cnt, len);
+
+		if (len == 0 || pos + len > ALIOTH_IB_DUMP_WORDS)
+			break;
+		pos += len;
+		npkt++;
+	}
+}
+
 static char _pidname[TASK_COMM_LEN];
 
 static inline const char *_kgsl_context_comm(struct kgsl_context *context)
@@ -1751,6 +1880,7 @@ static void adreno_fault_header(struct kgsl_device *device,
 	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT) &&
 			atomic_inc_return(&alioth_fault_diag_seq) <= 2) {
 		unsigned int status3 = 0, int0 = 0, intmask = 0, cpint = 0;
+		unsigned int hwfault = 0, prot = 0;
 
 		adreno_readreg(adreno_dev, ADRENO_REG_RBBM_STATUS3, &status3);
 		adreno_readreg(adreno_dev, ADRENO_REG_RBBM_INT_0_STATUS, &int0);
@@ -1759,9 +1889,17 @@ static void adreno_fault_header(struct kgsl_device *device,
 			"DIAG fault regs: status3=%08x int0=%08x int0_mask=%08x\n",
 			status3, int0, intmask);
 		if (adreno_is_a6xx(adreno_dev)) {
-			/* A6XX_CP_INTERRUPT_STATUS = 0x823 (a6xx_reg.h) */
+			/* A6XX_CP_INTERRUPT_STATUS=0x823, CP_HW_FAULT=0x821,
+			 * CP_PROTECT_STATUS=0x824 (a6xx_reg.h) */
 			kgsl_regread(device, 0x823, &cpint);
-			dev_err(device->dev, "DIAG fault cp_int=%08x\n", cpint);
+			kgsl_regread(device, 0x821, &hwfault);
+			kgsl_regread(device, 0x824, &prot);
+			dev_err(device->dev,
+				"DIAG fault cp_int=%08x (opcode=%u ucode=%u hwt=%u prot=%u ahb=%u vsd=%u illegal=%u) hw_fault=%08x protect=%08x\n",
+				cpint, !!(cpint & BIT(0)), !!(cpint & BIT(1)),
+				!!(cpint & BIT(2)), !!(cpint & BIT(4)),
+				!!(cpint & BIT(5)), !!(cpint & BIT(6)),
+				!!(cpint & BIT(7)), hwfault, prot);
 			{
 				unsigned int scache = 0;
 
@@ -1785,43 +1923,36 @@ static void adreno_fault_header(struct kgsl_device *device,
 	adreno_readreg64(adreno_dev, ADRENO_REG_CP_IB2_BASE,
 					   ADRENO_REG_CP_IB2_BASE_HI, &ib2base);
 	adreno_readreg(adreno_dev, ADRENO_REG_CP_IB2_BUFSZ, &ib2sz);
-	/* opt bit23: read the first words of IB1/IB2 through the linear map
-	 * (the IB is System RAM, which arm64 ioremap() refuses to map) so we
-	 * can tell a valid PM4 stream from stale/zero memory.  This is the
-	 * CPU cache view, not proof of what the GPU saw. */
+	/*
+	 * opt bit23: dump the first 1000 dwords of IB1/IB2 plus a PM4 header
+	 * walk.  Under nommu CP_IBn_BASE is already physical; behind page
+	 * tables (opt bit 13) it is an IOVA, so translate it through the
+	 * default pagetable first.  The read goes through the linear map
+	 * because the IB is System RAM, which arm64 ioremap() refuses to map
+	 * (ioremap_allowed() WARNs and returns NULL); alioth_ib_read_word()
+	 * checks pfn_valid() per word so a stale IB register value cannot
+	 * fault the fault handler.
+	 */
 	if (ALIOTH_OPT(ALIOTH_OPT_FAULT_SNAPSHOT) &&
-	    atomic_read(&alioth_fault_diag_seq) <= 2 &&
-	    kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE) {
+	    atomic_read(&alioth_fault_diag_seq) <= 2) {
 		const uint64_t bases[2] = { ib1base, ib2base };
+		bool nommu = kgsl_mmu_get_mmutype(device) == KGSL_MMU_TYPE_NONE;
 		unsigned int k;
 
 		for (k = 0; k < 2; k++) {
-			u32 words[16];
-			unsigned int j;
-			void *va;
+			phys_addr_t phys;
 
 			if (!bases[k])
 				continue;
-			/*
-			 * Under nommu gpuaddr == physaddr and the IB is
-			 * ordinary System RAM, which arm64 ioremap() refuses
-			 * to map (ioremap_allowed() WARNs and returns NULL).
-			 * Read it through the linear map instead, but only
-			 * when the whole 64-byte window is mapped RAM: a
-			 * stale IB register value must not fault the fault
-			 * handler.
-			 */
-			va = __va(bases[k]);
-			if (!virt_addr_valid(va) ||
-			    !virt_addr_valid((void *)((unsigned long)va +
-						      sizeof(words) - 1)))
+			phys = nommu ? (phys_addr_t)bases[k] :
+				kgsl_iommu_iova_to_phys(&device->mmu, bases[k]);
+			if (!phys) {
+				dev_info(device->dev,
+					 "DIAG fault ib%u: no phys for gpuaddr %016llx\n",
+					 k + 1, (unsigned long long)bases[k]);
 				continue;
-			memcpy(words, va, sizeof(words));
-			for (j = 0; j < 16; j += 4)
-				dev_err(device->dev,
-					"DIAG fault ib%u+%02x: %08x %08x %08x %08x\n",
-					 k + 1, j * 4, words[j], words[j + 1],
-					 words[j + 2], words[j + 3]);
+			}
+			alioth_dump_pm4_ib(device, k + 1, phys);
 		}
 }
 

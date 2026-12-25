@@ -69,15 +69,14 @@ struct task_struct;
  * ladder records right after it still land, so this bit is the A/B for "is the
  * instrument what kills the boot". */
 #define ALIOTH_OPT_NO_PAYLOAD		(1U << 12)
-/* Force the GMU off the GPU SMMU (nommu, physical addresses) for an A/B.
- * bit 13 asks for sCR0.USFCFG=0 (unmatched streams bypass), bit 14 for
- * USFCFG=1 (abort).  MEASURED: USFCFG is locked at 1 -- a write of 0x230000
- * reads back 0x230400 -- so both variants end up in the same place, and
- * "physical addresses through bypass" is not a thing on this hardware.  The
- * real path (no bit set) is the vendor one: attach gmu_user/gmu_kernel to a
- * powered qsmmuv500 and hand the CM3 IOVAs (0x60000000). */
-#define ALIOTH_OPT_SMMU_USFCFG0		(1U << 13)
-#define ALIOTH_OPT_SMMU_USFCFG1		(1U << 14)
+/*
+ * Bits 13/14 used to be the SMMU_USFCFG0/1 A/B for forcing the GMU off the
+ * GPU SMMU through sCR0.USFCFG.  MEASURED: USFCFG is locked at 1 -- a write of
+ * 0x230000 reads back 0x230400 -- so both variants ended up in the same place
+ * ("physical addresses through bypass" is not a thing on this hardware) and
+ * the experiment is closed.  Bit 13 is reclaimed for ALIOTH_OPT_GPU_IOMMU
+ * below; bit 14 stays free.
+ */
 /* Overwrite the CM3 ITCM with a stub before the release.  The current stub
  * writes its own control word into DTCM, then reads ITCM, DTCM and the GMU
  * log buffer (handed over at gmu_mem_addr(), so IOVA when the SMMU is
@@ -87,17 +86,18 @@ struct task_struct;
  * only the firmware is broken". */
 #define ALIOTH_OPT_CM3_STUB		(1U << 15)
 /*
- * Bit 16: run the GPU MMU on the qsmmuv500 provider instead of the nommu
- * pass-through.  The provider (drivers/iommu/qcom-qsmmuv500.c) already
- * programs the context banks and owns the stream table; this bit makes
- * kgsl's IOMMU backend use it with a single global pagetable (all processes
- * share one IOVA space, no per-process TTBR0 switch, no preemption), so
- * every GPU buffer -- including scattered dma-buf imports -- is mapped
- * through real S1 page tables.  This is the same model the working
- * 12x-sm870-6.18 tree uses (its kgsl_iommu.c is the standard IOMMU API
- * client, arm-smmu owns the CB).  Off keeps the existing nommu path.
+ * Bit 13 (reclaimed from the retired SMMU_USFCFG0 A/B): run the GPU MMU on
+ * the qsmmuv500 provider instead of the nommu pass-through.  The provider
+ * (drivers/iommu/qcom-qsmmuv500.c) already programs the context banks and
+ * owns the stream table; this bit makes kgsl's IOMMU backend use it with a
+ * single global pagetable (all processes share one IOVA space, no per-process
+ * TTBR0 switch, no preemption), so every GPU buffer -- including scattered
+ * dma-buf imports -- is mapped through real S1 page tables.  This is the same
+ * model the working 12x-sm870-6.18 tree uses (its kgsl_iommu.c is the
+ * standard IOMMU API client, arm-smmu owns the CB).  Off keeps the existing
+ * nommu path.  NOTE: it must NOT share bit 16 with NO_PARTITION_IO below.
  */
-#define ALIOTH_OPT_GPU_IOMMU		(1U << 16)
+#define ALIOTH_OPT_GPU_IOMMU		(1U << 13)
 /*
  * Bit 20: never write the PS_HOLD register from the restart handler (and
  * skip the 10 s mdelay next to it).  The A/B for "is our own restart path

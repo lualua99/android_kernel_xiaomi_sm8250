@@ -3441,6 +3441,12 @@ void adreno_spin_idle_debug(struct adreno_device *adreno_dev,
 		kgsl_regread(device, A6XX_CP_INTERRUPT_STATUS, &cpint);
 		ALIOTH_PDIAG(ALIOTH_PDIAG_SGFSR, sgfsr);
 		ALIOTH_PDIAG(ALIOTH_PDIAG_CP_INT, cpint);
+		/* Also keep it in kmsg when the dump reaches us: pdiag only has
+		 * the raw value and is written even when the log is lost. */
+		dev_err(device->dev,
+			"DIAG spin-idle: cp_int=%08x (opcode=%u illegal=%u) hw_fault=%08x rbbm_status=%08x int0=%08x sGFSR=%08x\n",
+			cpint, !!(cpint & BIT(0)), !!(cpint & BIT(7)),
+			hwfault, status, intstatus, sgfsr);
 	}
 	ALIOTH_PDIAG(ALIOTH_PDIAG_RBBM_STATUS, status);
 	ALIOTH_PDIAG(ALIOTH_PDIAG_CP_HW_FAULT, hwfault);

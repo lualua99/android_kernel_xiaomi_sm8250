@@ -442,63 +442,13 @@ static int gmu_iommu_init(struct gmu_device *gmu, struct device_node *node)
 	 * still comes up and the log says exactly which side is missing.
 	 */
 	/*
-	 * alioth 6.1: the GPU SMMU's TCU half (sCR0 and up: SMR, S2CR, the
-	 * context banks) is clocked by gcc_gpu_memnoc_gfx, a BRANCH_HALT_VOTED
-	 * gate that only an external vote can open, and this tree votes
-	 * nothing (no msm_bus/icc).  Measured in md_g49_bc752ff9cb90_opt0450:
-	 * the block answers at 0x00 (ID and sCR0 read back) and wedges at
-	 * 0x800, so writes beyond that are silently posted and dropped and the
-	 * qsmmuv500 attach can never finish.
-	 *
-	 * Two variants in one image: bit 13 clears sCR0.USFCFG (bit 10) so
-	 * unmatched streams should bypass; bit 14 sets it so they abort.
-	 * Global fault reporting is disabled in either case, preserving
-	 * unrelated fields.
-	 *
-	 * MEASURED: sCR0.USFCFG cannot be changed from Linux -- with bit 13
-	 * set the write 0x230000 reads back as 0x230400 (md_g49_7674e8f3a3bf
-	 * /opt e450: "usfcfg=1 ... after=0x00230400 repaired=0").  Bits 1/2
-	 * (GFRE/GFIE) do take, so the block is writable; USFCFG is simply
-	 * held by the bootloader/secure side.  So "unmatched streams bypass"
-	 * is not achievable, and with an empty SMR table the GMU's SID 5 was
-	 * always the "abort" case.  What this path is good for, then, is only
-	 * "force nommu" (keep the GMU off the SMMU) as an A/B for the real
-	 * path -- the real path is the vendor one: attach the two GMU context
-	 * banks to a powered GPU SMMU and give the firmware IOVAs.
+	 * alioth 6.1: the old SMMU_USFCFG0/1 A/B (bits 13/14) lived here.  It
+	 * was retired after measuring that sCR0.USFCFG is locked at 1 (write
+	 * 0x230000 reads back 0x230400), so it never changed the outcome; bit
+	 * 13 is now ALIOTH_OPT_GPU_IOMMU.  The real GMU path is the vendor one:
+	 * attach gmu_user/gmu_kernel to a powered qsmmuv500 and hand the CM3
+	 * IOVAs (0x60000000).
 	 */
-	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG0) ||
-			ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG1)) {
-		void __iomem *smmu;
-		u32 before, after, readback;
-
-		smmu = devm_ioremap(&gmu->pdev->dev, 0x3da0000, 0x1000);
-		if (!smmu) {
-			dev_err(&gmu->pdev->dev, "DIAG smmu: ioremap failed\n");
-			return 0;
-		}
-
-		before = readl_relaxed(smmu);
-		after = before & ~(GMU_SMMU_SCR0_GFRE |
-				   GMU_SMMU_SCR0_GFIE |
-				   GMU_SMMU_SCR0_GCFGFRE |
-				   GMU_SMMU_SCR0_GCFGFIE);
-		if (ALIOTH_OPT(ALIOTH_OPT_SMMU_USFCFG1))
-			after |= GMU_SMMU_SCR0_USFCFG;
-		else
-			after &= ~GMU_SMMU_SCR0_USFCFG;
-		writel_relaxed(after, smmu);
-		wmb();
-		readback = readl_relaxed(smmu);
-
-		dev_err(&gmu->pdev->dev,
-			"DIAG smmu scr0: before=0x%08x wrote=0x%08x read=0x%08x USFCFG(bit10)=%u->%u\n",
-			before, after, readback,
-			!!(before & GMU_SMMU_SCR0_USFCFG),
-			!!(readback & GMU_SMMU_SCR0_USFCFG));
-		dev_err(&gmu->pdev->dev,
-			"DIAG smmu: GMU stays nommu, physical addresses\n");
-		return 0;
-	}
 
 	if (!KGSL_GMU_IOMMU_SUPPORTED) {
 		dev_info(&gmu->pdev->dev,

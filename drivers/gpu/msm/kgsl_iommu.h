@@ -7,6 +7,8 @@
 
 #include "kgsl_mmu.h"
 
+struct kgsl_mmu;
+
 /*
  * alioth 6.1: the vendor SMMU register-level API this backend was written
  * against (DOMAIN_ATTR_CONTEXT_BANK / TTBR0 / CONTEXTIDR / PROCID /
@@ -216,5 +218,14 @@ kgsl_iommu_reg(struct kgsl_iommu_context *ctx, enum kgsl_iommu_reg_map reg)
 #define KGSL_IOMMU_GET_CTX_REG(_ctx, REG) \
 		readl_relaxed(kgsl_iommu_reg((_ctx), KGSL_IOMMU_CTX_##REG))
 
+#if IS_ENABLED(CONFIG_QCOM_KGSL_IOMMU)
+/* Read-only IOVA -> physical for the default pagetable (fault diagnostics). */
+phys_addr_t kgsl_iommu_iova_to_phys(struct kgsl_mmu *mmu, u64 iova);
+#else
+static inline phys_addr_t kgsl_iommu_iova_to_phys(struct kgsl_mmu *mmu, u64 iova)
+{
+	return 0;
+}
+#endif
 
 #endif

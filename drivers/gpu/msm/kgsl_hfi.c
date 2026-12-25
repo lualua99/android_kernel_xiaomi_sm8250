@@ -23,7 +23,7 @@
 #include "kgsl_trace.h"
 
 /* adreno_a6xx_gmu.c: read-only SMMU/GCC bus snapshot for timeout diag */
-extern void alioth_diag_bus_window(struct gmu_device *gmu, bool repair_usfcfg);
+extern void alioth_diag_bus_window(struct gmu_device *gmu);
 
 #define HFI_QUEUE_OFFSET(i)		\
 		(ALIGN(sizeof(struct hfi_queue_table), SZ_16) + \
@@ -400,7 +400,7 @@ static void hfi_diag_timeout(struct gmu_device *gmu, uint32_t hdr)
 	dev_err(&gmu->pdev->dev,
 		"DIAG hfi q0csr: h2g_raw=%08x qtbl=%08x qtbl_info=%08x\n",
 		h2g, qtbl, qtbl_info);
-	alioth_diag_bus_window(gmu, false);
+	alioth_diag_bus_window(gmu);
 	/* Host-side read of the last message written to q0: proves what the
 	 * GMU actually consumed, without touching any GMU register.
 	 */
