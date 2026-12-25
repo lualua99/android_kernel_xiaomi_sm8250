@@ -10,6 +10,7 @@
 #include <linux/seq_file.h>
 #include <linux/delay.h>
 #include <linux/random.h>
+#include <linux/alioth_probe.h>
 #include <soc/qcom/scm.h>
 #include <soc/qcom/secure_buffer.h>
 
@@ -55,6 +56,25 @@
 
 static struct kgsl_mmu_pt_ops iommu_pt_ops;
 static bool need_iommu_sync;
+
+#if IS_ENABLED(CONFIG_QCOM_QSMMUV500)
+/* qcom-qsmmuv500.c: platform_bus_type.iommu_ops belongs to apps_smmu */
+extern struct iommu_domain *qsmmu_domain_alloc(unsigned int type);
+#endif
+
+/*
+ * alioth 6.1 (opt bit 16): let qcom-qsmmuv500 own the context bank and the
+ * stream table, and keep kgsl's IOMMU backend on the plain IOMMU API
+ * (iommu_map/iommu_map_sg/iommu_attach_device), the same model the working
+ * 12x-sm870-6.18 kgsl uses.  A single global pagetable is used, so the
+ * context bank is programmed once at attach and never switched; that avoids
+ * the removed vendor DOMAIN_ATTR_* API (CB number / TTBR0 / CONTEXTIDR).
+ */
+static inline bool kgsl_iommu_external_smmu(void)
+{
+	return ALIOTH_OPT(ALIOTH_OPT_GPU_IOMMU) &&
+		IS_ENABLED(CONFIG_QCOM_QSMMUV500);
+}
 
 const unsigned int kgsl_iommu_reg_list[KGSL_IOMMU_REG_MAX] = {
 	0x0,/* SCTLR */
@@ -1176,7 +1196,17 @@ _alloc_pt(struct device *dev, struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	if (iommu_pt == NULL)
 		return ERR_PTR(-ENOMEM);
 
-	iommu_pt->domain = iommu_domain_alloc(bus);
+	if (kgsl_iommu_external_smmu()) {
+#if IS_ENABLED(CONFIG_QCOM_QSMMUV500)
+		iommu_pt->domain =
+			qsmmu_domain_alloc(IOMMU_DOMAIN_UNMANAGED);
+#else
+		iommu_pt->domain = NULL;
+#endif
+	} else {
+		iommu_pt->domain = iommu_domain_alloc(bus);
+	}
+
 	if (iommu_pt->domain == NULL) {
 		kfree(iommu_pt);
 		return ERR_PTR(-ENODEV);
@@ -1292,10 +1322,20 @@ static int _init_global_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	 * 6.1: 原来是 get DOMAIN_ATTR_CONTEXT_BANK。cb_num 是后面算
 	 * ctx->regbase、做 TLB 维护、以及 CP_SMMU_APERTURE SCM 调用的输入，见
 	 * kgsl_iommu_no_domain_attr() 的说明。
+	 *
+	 * opt bit 16: qsmmuv500 owns the context bank (allocated and programmed
+	 * in its attach_dev), so kgsl does not need the CB number: there is a
+	 * single global pagetable, no TTBR0 switch and no TLB op from kgsl.
 	 */
-	ret = kgsl_iommu_no_domain_attr(device->dev, "CONTEXT_BANK");
-	if (ret)
-		goto done;
+	if (!kgsl_iommu_external_smmu()) {
+		ret = kgsl_iommu_no_domain_attr(device->dev, "CONTEXT_BANK");
+		if (ret)
+			goto done;
+	} else {
+		dev_info(device->dev,
+			 "DIAG gpu iommu: qsmmuv500 owns CB, single global pt, name=%u\n",
+			 (unsigned int)pt->name);
+	}
 
 done:
 	if (ret)
@@ -1311,6 +1351,13 @@ static int _init_secure_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	struct kgsl_iommu_pt *iommu_pt = NULL;
 	struct kgsl_iommu *iommu = _IOMMU_PRIV(mmu);
 	struct kgsl_iommu_context *ctx = &iommu->ctx[KGSL_IOMMU_CONTEXT_SECURE];
+
+	/* opt bit 16: SID2 cannot be routed on this firmware (HYP rejects the
+	 * SMR write) and there is no secure VMID/CB API, so secure mappings
+	 * stay unsupported instead of being mapped into the user CB.
+	 */
+	if (kgsl_iommu_external_smmu())
+		return -EPERM;
 
 	if (!mmu->secured)
 		return -EPERM;
@@ -1584,6 +1631,13 @@ static int _setup_user_context(struct kgsl_mmu *mmu)
 		return ret;
 
 	ctx->default_pt = mmu->defaultpagetable;
+
+	/*
+	 * opt bit 16: qsmmuv500 programmed SCTLR (M=1, CFIE/CFRE/AFE/TRE) when
+	 * it attached the domain; kgsl has no CB register window to touch.
+	 */
+	if (ctx->regbase == NULL)
+		return 0;
 
 	sctlr_val = KGSL_IOMMU_GET_CTX_REG(ctx, SCTLR);
 
@@ -2010,6 +2064,9 @@ static void kgsl_iommu_clear_fsr(struct kgsl_mmu *mmu)
 	struct kgsl_iommu_context  *ctx = &iommu->ctx[KGSL_IOMMU_CONTEXT_USER];
 	unsigned int sctlr_val;
 
+	if (ctx->regbase == NULL)
+		return;
+
 	if (ctx->default_pt != NULL && ctx->stalled_on_fault) {
 		kgsl_iommu_enable_clk(mmu);
 		KGSL_IOMMU_SET_CTX_REG(ctx, FSR, 0xffffffff);
@@ -2035,6 +2092,9 @@ static void kgsl_iommu_pagefault_resume(struct kgsl_mmu *mmu)
 {
 	struct kgsl_iommu *iommu = _IOMMU_PRIV(mmu);
 	struct kgsl_iommu_context *ctx = &iommu->ctx[KGSL_IOMMU_CONTEXT_USER];
+
+	if (ctx->regbase == NULL)
+		return;
 
 	if (ctx->default_pt != NULL && ctx->stalled_on_fault) {
 		/*
@@ -2123,6 +2183,12 @@ static int kgsl_iommu_set_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	if ((pt != mmu->defaultpagetable) && !kgsl_mmu_is_perprocess(mmu))
 		return 0;
 
+	/* opt bit 16: qsmmuv500 programmed TTBR0 at attach and it never
+	 * changes (single global pagetable); ctx->regbase is NULL here.
+	 */
+	if (ctx->regbase == NULL)
+		return 0;
+
 	kgsl_iommu_enable_clk(mmu);
 
 	ttbr0 = kgsl_mmu_pagetable_get_ttbr0(pt);
@@ -2183,7 +2249,7 @@ static int kgsl_iommu_set_pf_policy(struct kgsl_mmu *mmu,
 		return 0;
 
 	/* If not attached, policy will be updated during the next attach */
-	if (ctx->default_pt != NULL) {
+	if (ctx->default_pt != NULL && ctx->regbase != NULL) {
 		unsigned int sctlr_val;
 
 		kgsl_iommu_enable_clk(mmu);
@@ -2646,7 +2712,8 @@ static int _kgsl_iommu_cb_probe(struct kgsl_device *device,
 		return 0;
 	}
 
-	if (ctx->id == KGSL_IOMMU_CONTEXT_SECURE)
+	if (ctx->id == KGSL_IOMMU_CONTEXT_SECURE &&
+			!kgsl_iommu_external_smmu())
 		device->mmu.secured = true;
 
 	ctx->kgsldev = device;
@@ -2743,6 +2810,19 @@ static int _kgsl_iommu_probe(struct kgsl_device *device,
 		of_device_is_compatible(iommu_node, "qcom,qsmmu-v500"))
 		device->mmu.subtype = KGSL_IOMMU_SMMU_V500;
 
+	/*
+	 * opt bit 16: one global pagetable shared by every process, owned by
+	 * qsmmuv500.  Secure content is not supported in this mode (SID2
+	 * cannot be routed on this firmware), so keep mmu->secured clear and
+	 * never create a secure pagetable.
+	 */
+	if (kgsl_iommu_external_smmu()) {
+		device->mmu.features |= KGSL_MMU_GLOBAL_PAGETABLE;
+		device->mmu.secured = false;
+		dev_info(device->dev,
+			 "DIAG gpu iommu: opt bit16, qsmmuv500-owned CB, single global pt, secured=0\n");
+	}
+
 	return 0;
 }
 
@@ -2771,10 +2851,23 @@ static int kgsl_iommu_probe(struct kgsl_device *device)
 {
 	int i;
 
-	if (!KGSL_IOMMU_VENDOR_SMMU_SUPPORTED) {
+	if (!KGSL_IOMMU_VENDOR_SMMU_SUPPORTED &&
+			!kgsl_iommu_external_smmu()) {
 		dev_info(device->dev,
 			 "vendor SMMU register API unavailable, using nommu\n");
 		return -ENODEV;
+	}
+
+	if (kgsl_iommu_external_smmu()) {
+		struct device_node *smmu =
+			of_find_compatible_node(NULL, NULL, "qcom,qsmmu-v500");
+
+		if (!smmu) {
+			dev_info(device->dev,
+				 "gpu iommu: no qsmmuv500 provider, using nommu\n");
+			return -ENODEV;
+		}
+		of_node_put(smmu);
 	}
 
 	for (i = 0; i < ARRAY_SIZE(kgsl_dt_devices); i++) {

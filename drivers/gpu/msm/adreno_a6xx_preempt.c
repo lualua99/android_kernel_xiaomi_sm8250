@@ -775,6 +775,18 @@ int a6xx_preemption_init(struct adreno_device *adreno_dev)
 	if (kgsl_mmu_get_mmutype(device) != KGSL_MMU_TYPE_IOMMU)
 		return -ENODEV;
 
+	/*
+	 * alioth 6.1 opt bit 16: preemption switches TTBR0 per process, which
+	 * needs per-process pagetables (and the vendor TTBR0/CONTEXTIDR/CB
+	 * APIs).  The single global pagetable mode has neither, and the stock
+	 * a650_sqe.fw also rejects the KMD postamble's unprotected
+	 * PERFCTR_SRAM_INIT_CMD (the 12x-sm870-6.18 tree disables that
+	 * postamble for the same firmware), so keep preemption off and let
+	 * adreno_ringbuffer_probe() fall back to one ringbuffer.
+	 */
+	if (!kgsl_mmu_is_perprocess(&device->mmu))
+		return -ENODEV;
+
 	INIT_WORK(&preempt->work, _a6xx_preemption_worker);
 
 	timer_setup(&preempt->timer, _a6xx_preemption_timer, 0);

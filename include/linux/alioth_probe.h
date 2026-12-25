@@ -87,6 +87,18 @@ struct task_struct;
  * only the firmware is broken". */
 #define ALIOTH_OPT_CM3_STUB		(1U << 15)
 /*
+ * Bit 16: run the GPU MMU on the qsmmuv500 provider instead of the nommu
+ * pass-through.  The provider (drivers/iommu/qcom-qsmmuv500.c) already
+ * programs the context banks and owns the stream table; this bit makes
+ * kgsl's IOMMU backend use it with a single global pagetable (all processes
+ * share one IOVA space, no per-process TTBR0 switch, no preemption), so
+ * every GPU buffer -- including scattered dma-buf imports -- is mapped
+ * through real S1 page tables.  This is the same model the working
+ * 12x-sm870-6.18 tree uses (its kgsl_iommu.c is the standard IOMMU API
+ * client, arm-smmu owns the CB).  Off keeps the existing nommu path.
+ */
+#define ALIOTH_OPT_GPU_IOMMU		(1U << 16)
+/*
  * Bit 20: never write the PS_HOLD register from the restart handler (and
  * skip the 10 s mdelay next to it).  The A/B for "is our own restart path
  * the thing that resets the machine": the panic record says the handler ran

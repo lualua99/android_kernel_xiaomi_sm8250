@@ -1545,7 +1545,13 @@ no_clocks:
 	 * and before the GMU attach below picks its SMR slots (which allocates
 	 * CBs from the bottom, so reserve this one from the top).
 	 */
-	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_GPU_BYPASS)) {
+	/*
+	 * opt bit 16: the GPU now attaches its own domain to gfx3d_user, so
+	 * the pre-routed pass-through/identity CB is not used; skip it to
+	 * keep one more context bank free for the real mapping.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_SMMU_GPU_BYPASS) &&
+			!ALIOTH_OPT(ALIOTH_OPT_GPU_IOMMU)) {
 		int bcb = -1, b0 = -ENOSPC, b2 = -ENOSPC;
 		bool identity = ALIOTH_OPT(ALIOTH_OPT_KGSL_NO_SLUMBER);
 		unsigned int i;
