@@ -3348,6 +3348,42 @@ static bool alioth_panic_serror(u64 *esr, u64 *far, const char *buf, size_t len)
 	return found;
 }
 
+/*
+ * Capture the last ring window on a kernel-initiated shutdown.
+ *
+ * kernel_restart() prints "Restarting system[ with command '...']" and then
+ * calls kmsg_dump(KMSG_DUMP_SHUTDOWN) before machine_restart() masks IRQs, so
+ * this path can sleep and still write the tail slot.  Without it the ~100 ms
+ * between the last heartbeat tail flush and the reset are lost, and the
+ * restart source (kernel_restart cmd: dm-verity / alioth-auto / userspace
+ * reboot with a NULL cmd) is unreadable.
+ */
+static void alioth_shutdown_flush(void)
+{
+	static char rec[ALIOTH_BLOCK_SIZE];
+	int hlen, i;
+	size_t len;
+	loff_t off = ALIOTH_TAIL_OFF + (ALIOTH_TAIL_SLOTS - 1) *
+		ALIOTH_BLOCK_SIZE;
+
+	if (alioth_opt(ALIOTH_OPT_NO_PARTITION_IO))
+		return;
+	if (!alioth_dump_target() || !READ_ONCE(alioth_dump_layout_ok))
+		return;
+
+	memset(rec, 0, sizeof(rec));
+	hlen = scnprintf(rec, 64, "==== tail t=%ums shutdown cl=%d ====\n",
+			 (unsigned int)div_u64(ktime_get_ns(), 1000000),
+			 console_loglevel);
+	len = alioth_collect_log_buf(rec, sizeof(rec), hlen);
+	if (!len)
+		return;
+	if (alioth_submit_block(off, rec)) {
+		for (i = 0; i < 1000 && atomic_read(&alioth_ladder_inflight); i++)
+			msleep(1);
+	}
+}
+
 static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
 {
@@ -3367,6 +3403,7 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	 * stopped: that path must not sleep and therefore writes SDAM through
 	 * the regmap pointer resolved earlier (never nvmem_device_find()). */
 	if (reason == KMSG_DUMP_SHUTDOWN) {
+		alioth_shutdown_flush();
 		alioth_sdam_put_shutdown((u8)reason, (u8)system_state);
 		return;
 	}
