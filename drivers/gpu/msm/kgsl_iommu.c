@@ -566,7 +566,7 @@ static int _iommu_map_sg_sync_pc(struct kgsl_pagetable *pt,
 
 	_iommu_sync_mmu_pc(false);
 
-	if (mapped != total) {
+	if (!total || mapped != total) {
 		if (mapped)
 			_iommu_unmap_sync_pc(pt, addr, mapped);
 		dev_err(device->dev,
