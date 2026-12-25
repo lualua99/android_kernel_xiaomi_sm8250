@@ -3351,14 +3351,20 @@ static bool alioth_panic_serror(u64 *esr, u64 *far, const char *buf, size_t len)
 /*
  * Capture the last ring window on a kernel-initiated shutdown.
  *
- * kernel_restart() prints "Restarting system[ with command '...']" and then
- * calls kmsg_dump(KMSG_DUMP_SHUTDOWN) before machine_restart() masks IRQs, so
- * this path can sleep and still write the tail slot.  Without it the ~100 ms
- * between the last heartbeat tail flush and the reset are lost, and the
- * restart source (kernel_restart cmd: dm-verity / alioth-auto / userspace
- * reboot with a NULL cmd) is unreadable.
+ * This runs from the reboot notifier, not from kmsg_dump(KMSG_DUMP_SHUTDOWN):
+ * kernel_restart_prepare() calls device_shutdown() before kmsg_dump(), so by
+ * the time the dumper runs the UFS is already shut down and a block write
+ * either blocks in submit_bh() or never reaches flash.  Measured on
+ * 7fdf29417 (opt ae802440): auto-exit at 75 s hung inside the dumper's
+ * submit, machine_restart() was never entered (reset note stayed code 9),
+ * and the PMIC watchdog reset the board ~15 s later.
+ *
+ * reboot_notifier_list is called at the top of kernel_restart_prepare(), with
+ * the kernel_restart() cmd as the notifier data, while the block layer is
+ * still alive.  The header carries the cmd because "Restarting system with
+ * command '...'" is printed after the notifier chain returns.
  */
-static void alioth_shutdown_flush(void)
+static void alioth_shutdown_flush(const char *why)
 {
 	static char rec[ALIOTH_BLOCK_SIZE];
 	int hlen, i;
@@ -3372,9 +3378,9 @@ static void alioth_shutdown_flush(void)
 		return;
 
 	memset(rec, 0, sizeof(rec));
-	hlen = scnprintf(rec, 64, "==== tail t=%ums shutdown cl=%d ====\n",
+	hlen = scnprintf(rec, 64, "==== tail t=%ums %s cl=%d ====\n",
 			 (unsigned int)div_u64(ktime_get_ns(), 1000000),
-			 console_loglevel);
+			 why, console_loglevel);
 	len = alioth_collect_log_buf(rec, sizeof(rec), hlen);
 	if (!len)
 		return;
@@ -3383,6 +3389,33 @@ static void alioth_shutdown_flush(void)
 			msleep(1);
 	}
 }
+
+static int alioth_reboot_notify(struct notifier_block *nb,
+				unsigned long action, void *data)
+{
+	char why[96];
+
+	if (action == SYS_RESTART) {
+		const char *cmd = data;
+
+		scnprintf(why, sizeof(why), "shutdown cmd='%s'",
+			  cmd ? cmd : "");
+	} else if (action == SYS_HALT) {
+		scnprintf(why, sizeof(why), "halt");
+	} else if (action == SYS_POWER_OFF) {
+		scnprintf(why, sizeof(why), "poweroff");
+	} else {
+		return NOTIFY_DONE;
+	}
+	alioth_shutdown_flush(why);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block alioth_reboot_nb = {
+	.notifier_call = alioth_reboot_notify,
+	/* Run before any other notifier can quiesce a device we write to. */
+	.priority = 1024,
+};
 
 static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 				     enum kmsg_dump_reason reason)
@@ -3403,7 +3436,6 @@ static void alioth_bootlog_kmsg_dump(struct kmsg_dumper *dumper,
 	 * stopped: that path must not sleep and therefore writes SDAM through
 	 * the regmap pointer resolved earlier (never nvmem_device_find()). */
 	if (reason == KMSG_DUMP_SHUTDOWN) {
-		alioth_shutdown_flush();
 		alioth_sdam_put_shutdown((u8)reason, (u8)system_state);
 		return;
 	}
@@ -7702,6 +7734,7 @@ static int __init alioth_bootlog_init(void)
 
 	register_console(&alioth_tail_console);
 	kmsg_dump_register(&alioth_dumper);
+	register_reboot_notifier(&alioth_reboot_nb);
 
 	/* Read the previous boot's log first: the writer below starts replacing
 	 * it with this boot's log immediately. */
