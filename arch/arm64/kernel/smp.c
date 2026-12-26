@@ -33,6 +33,7 @@
 #include <linux/kernel_stat.h>
 #include <linux/kexec.h>
 #include <linux/kvm_host.h>
+#include <linux/alioth_probe.h>
 
 #include <asm/alternative.h>
 #include <asm/atomic.h>
@@ -873,6 +874,7 @@ static void do_handle_IPI(int ipinr)
 
 	if ((unsigned)ipinr < NR_IPI)
 		trace_ipi_entry_rcuidle(ipi_types[ipinr]);
+	ALIOTH_CTX_MARK(ALIOTH_CTX_IPI_ENTER, (u32)ipinr, 0);
 
 	switch (ipinr) {
 	case IPI_RESCHEDULE:

@@ -25,6 +25,7 @@
 #include <linux/smp.h>
 #include <linux/smpboot.h>
 #include <linux/alioth_evt.h>
+#include <linux/alioth_probe.h>
 #include <linux/tick.h>
 #include <linux/irq.h>
 #include <linux/wait_bit.h>
@@ -739,7 +740,9 @@ static inline void __irq_exit_rcu(void)
  */
 void irq_exit_rcu(void)
 {
+	ALIOTH_CTX_MARK(ALIOTH_CTX_IRQEXIT, 0, 0);
 	__irq_exit_rcu();
+	ALIOTH_CTX_RESTORE_SAMPLE(ALIOTH_CTX_IRQEXIT);
 	 /* must be last! */
 	lockdep_hardirq_exit();
 }
@@ -751,7 +754,9 @@ void irq_exit_rcu(void)
  */
 void irq_exit(void)
 {
+	ALIOTH_CTX_MARK(ALIOTH_CTX_IRQEXIT, 0, 0);
 	__irq_exit_rcu();
+	ALIOTH_CTX_RESTORE_SAMPLE(ALIOTH_CTX_IRQEXIT);
 	ct_irq_exit();
 	 /* must be last! */
 	lockdep_hardirq_exit();

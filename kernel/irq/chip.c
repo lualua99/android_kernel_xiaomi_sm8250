@@ -15,8 +15,10 @@
 #include <linux/kernel_stat.h>
 #include <linux/irqdomain.h>
 #include <linux/wakeup_reason.h>
+#include <linux/alioth_probe.h>
 
 #include <trace/events/irq.h>
+#include <asm/irq_regs.h>
 
 #include "internals.h"
 
@@ -941,8 +943,15 @@ void handle_percpu_devid_irq(struct irq_desc *desc)
 		chip->irq_ack(&desc->irq_data);
 
 	if (likely(action)) {
+		struct pt_regs *regs = get_irq_regs();
+		unsigned long sample_pc = regs ? regs->pc : 0;
+		u32 sample_pid = (u32)current->pid;
+
 		trace_irq_handler_entry(irq, action);
+		ALIOTH_CTX_MARK(ALIOTH_CTX_PIRQ_ENTER, irq,
+				(unsigned long)action->handler);
 		res = action->handler(irq, raw_cpu_ptr(action->percpu_dev_id));
+		ALIOTH_CTX_SAMPLE(sample_pc, sample_pid);
 		trace_irq_handler_exit(irq, action, res);
 	} else {
 		unsigned int cpu = smp_processor_id();

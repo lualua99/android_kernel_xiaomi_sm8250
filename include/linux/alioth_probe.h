@@ -487,8 +487,15 @@ enum alioth_ctx_kind {
 	ALIOTH_CTX_SYSCALL_EXIT,
 	ALIOTH_CTX_SMC_ENTER,
 	ALIOTH_CTX_SMC_EXIT,
+	ALIOTH_CTX_PIRQ_ENTER,	/* per-cpu IRQ handler entered */
+	ALIOTH_CTX_SAMPLE,		/* interrupted PC/pid after a per-cpu IRQ */
+	ALIOTH_CTX_IPI_ENTER,		/* do_handle_IPI: arg = IPI number */
+	ALIOTH_CTX_IRQEXIT,		/* irq_exit_rcu entered (restored on return) */
+	ALIOTH_CTX_IDLE_ENTER,		/* default_idle_call about to WFI */
 };
 extern void alioth_ctx_mark(u32 kind, u32 arg, unsigned long ip);
+extern void alioth_ctx_sample(unsigned long pc, u32 pid);
+extern void alioth_ctx_restore_sample(u32 only_if_kind);
 
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
@@ -521,6 +528,8 @@ extern void alioth_ctx_mark(u32 kind, u32 arg, unsigned long ip);
 #define ALIOTH_SMMU_HW_GEOM(n, p, u)	alioth_smmu_hw_geom(n, p, u)
 #define ALIOTH_HIT(i)			alioth_hit(i)
 #define ALIOTH_CTX_MARK(k, a, i)	alioth_ctx_mark((k), (a), (i))
+#define ALIOTH_CTX_SAMPLE(pc, pid)	alioth_ctx_sample((pc), (pid))
+#define ALIOTH_CTX_RESTORE_SAMPLE(k)	alioth_ctx_restore_sample((k))
 #define ALIOTH_NOTE_TICK()		alioth_tick()
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
@@ -560,6 +569,8 @@ extern void alioth_ctx_mark(u32 kind, u32 arg, unsigned long ip);
 #define ALIOTH_SMMU_HW_GEOM(n, p, u)	do { } while (0)
 #define ALIOTH_HIT(i)			do { } while (0)
 #define ALIOTH_CTX_MARK(k, a, i)	do { } while (0)
+#define ALIOTH_CTX_SAMPLE(pc, pid)	do { } while (0)
+#define ALIOTH_CTX_RESTORE_SAMPLE(k)	do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)
 #define ALIOTH_NOTE_TICK()		do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)

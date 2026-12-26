@@ -6080,6 +6080,13 @@ struct alioth_ctx_state {
 };
 
 static struct alioth_ctx_state alioth_ctx0;
+/* Saved interrupted context from the last per-cpu IRQ on CPU0.  Restored
+ * after a later IPI / irq_exit so the stall report still shows the code
+ * CPU0 was running at the last timer tick (every 4 ms at HZ=250). */
+static unsigned long alioth_ctx_sample_pc;
+static u32 alioth_ctx_sample_pid;
+static u32 alioth_ctx_sample_t;
+static bool alioth_ctx_sample_valid;
 
 static const char *alioth_ctx_name(u32 kind)
 {
@@ -6090,27 +6097,68 @@ static const char *alioth_ctx_name(u32 kind)
 	case ALIOTH_CTX_SYSCALL_EXIT: return "syscall-exit";
 	case ALIOTH_CTX_SMC_ENTER: return "smc-enter";
 	case ALIOTH_CTX_SMC_EXIT: return "smc-exit";
+	case ALIOTH_CTX_PIRQ_ENTER: return "pirq-enter";
+	case ALIOTH_CTX_SAMPLE: return "sample";
+	case ALIOTH_CTX_IPI_ENTER: return "ipi-enter";
+	case ALIOTH_CTX_IRQEXIT: return "irq-exit-rcu";
+	case ALIOTH_CTX_IDLE_ENTER: return "idle-enter";
 	default: return "?";
 	}
 }
 
-void alioth_ctx_mark(u32 kind, u32 arg, unsigned long ip)
+/* Single writer per CPU0: IRQs are saved so a nested mark cannot tear the
+ * seq/fields; the SDAM reader on another CPU still checks the seq. */
+static void alioth_ctx_put(u32 kind, u32 arg, unsigned long ip, u32 t_ms)
 {
 	struct alioth_ctx_state *c = &alioth_ctx0;
+	unsigned long flags;
 	u32 seq;
 
-	if (raw_smp_processor_id() != 0 ||
-	    !alioth_opt(ALIOTH_OPT_HANG_SAMPLE))
-		return;
+	local_irq_save(flags);
 	seq = READ_ONCE(c->seq);
 	WRITE_ONCE(c->seq, seq + 1);
 	smp_wmb();
 	WRITE_ONCE(c->kind, kind);
 	WRITE_ONCE(c->arg, arg);
 	WRITE_ONCE(c->ip, (u32)ip);
-	WRITE_ONCE(c->t_ms, alioth_boot_ms());
+	WRITE_ONCE(c->t_ms, t_ms);
 	smp_wmb();
 	WRITE_ONCE(c->seq, seq + 2);
+	local_irq_restore(flags);
+}
+
+void alioth_ctx_mark(u32 kind, u32 arg, unsigned long ip)
+{
+	if (raw_smp_processor_id() != 0 ||
+	    !alioth_opt(ALIOTH_OPT_HANG_SAMPLE))
+		return;
+	alioth_ctx_put(kind, arg, ip, alioth_boot_ms());
+}
+
+void alioth_ctx_sample(unsigned long pc, u32 pid)
+{
+	u32 t;
+
+	if (raw_smp_processor_id() != 0 ||
+	    !alioth_opt(ALIOTH_OPT_HANG_SAMPLE))
+		return;
+	t = alioth_boot_ms();
+	alioth_ctx_sample_pc = pc;
+	alioth_ctx_sample_pid = pid;
+	alioth_ctx_sample_t = t;
+	alioth_ctx_sample_valid = true;
+	alioth_ctx_put(ALIOTH_CTX_SAMPLE, pid, pc, t);
+}
+
+void alioth_ctx_restore_sample(u32 only_if_kind)
+{
+	if (raw_smp_processor_id() != 0 ||
+	    !alioth_opt(ALIOTH_OPT_HANG_SAMPLE) ||
+	    !alioth_ctx_sample_valid ||
+	    READ_ONCE(alioth_ctx0.kind) != only_if_kind)
+		return;
+	alioth_ctx_put(ALIOTH_CTX_SAMPLE, alioth_ctx_sample_pid,
+		       alioth_ctx_sample_pc, alioth_ctx_sample_t);
 }
 
 static void alioth_sdam_put_ctx(void)

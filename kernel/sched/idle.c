@@ -10,6 +10,8 @@
 /* Linker adds these: start and end of __cpuidle functions */
 extern char __cpuidle_text_start[], __cpuidle_text_end[];
 
+#include <linux/alioth_probe.h>
+
 /**
  * sched_idle_set_state - Record idle state for the current CPU.
  * @idle_state: State to record.
@@ -106,6 +108,7 @@ void __cpuidle default_idle_call(void)
 		ct_idle_enter();
 		lockdep_hardirqs_on(_THIS_IP_);
 
+		ALIOTH_CTX_MARK(ALIOTH_CTX_IDLE_ENTER, 0, 0);
 		arch_cpu_idle();
 
 		/*
