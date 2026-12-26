@@ -165,6 +165,7 @@ void __init alioth_probe_paint_band(u32 color, unsigned int bytes);
 static void alioth_sdam_put_merged(u32 hang_seq, u32 miss_mask, u32 ncpu);
 static void alioth_sdam_put_shutdown(u8 reason, u8 state);
 static void alioth_sdam_put_hits(void);
+static void alioth_sdam_put_ctx(void);
 static void alioth_sdam_put_panic(u8 reason, u8 state, u32 caller, u8 kind,
 				  u32 esr, u32 far, bool serror,
 				  u32 pc, u8 cpu);
@@ -2233,8 +2234,10 @@ static int alioth_hang_thread(void *unused)
 		 * milestone as well as the sampler's own progress: it is
 		 * written by this thread, which outlives the heartbeat by
 		 * ~1.4 s, so the last record is as late as the sampler gets. */
-		if ((seq % 5) == 0)
+		if ((seq % 5) == 0) {
 			alioth_sdam_put_merged(seq, miss_mask, a->hdr.ncpu);
+			alioth_sdam_put_ctx();
+		}
 
 		/*
 		 * Publish the round to the minidump partition.  The samples in
@@ -6059,6 +6062,93 @@ static u32 alioth_boot_ms(void)
 	return now - alioth_boot_ms_base;
 }
 
+/*
+ * CPU0 last-context marker (ver=23 in SDAM slot 0x9c).
+ *
+ * When CPU0 stops taking IPIs, its tick and UFS completion interrupts die
+ * with it, so the kmsg window cannot say where it stopped.  Record the last
+ * IRQ handler, syscall entry or SMC entry CPU0 entered; the hang thread
+ * mirrors the record into SDAM every 500 ms (SPMI still works after the
+ * block layer wedges), and the next boot prints "alioth: ctx ...".
+ */
+struct alioth_ctx_state {
+	u32 seq;
+	u32 kind;
+	u32 arg;
+	u32 ip;
+	u32 t_ms;
+};
+
+static struct alioth_ctx_state alioth_ctx0;
+
+static const char *alioth_ctx_name(u32 kind)
+{
+	switch (kind) {
+	case ALIOTH_CTX_IRQ_ENTER: return "irq-enter";
+	case ALIOTH_CTX_IRQ_EXIT: return "irq-exit";
+	case ALIOTH_CTX_SYSCALL_ENTER: return "syscall-enter";
+	case ALIOTH_CTX_SYSCALL_EXIT: return "syscall-exit";
+	case ALIOTH_CTX_SMC_ENTER: return "smc-enter";
+	case ALIOTH_CTX_SMC_EXIT: return "smc-exit";
+	default: return "?";
+	}
+}
+
+void alioth_ctx_mark(u32 kind, u32 arg, unsigned long ip)
+{
+	struct alioth_ctx_state *c = &alioth_ctx0;
+	u32 seq;
+
+	if (raw_smp_processor_id() != 0 ||
+	    !alioth_opt(ALIOTH_OPT_HANG_SAMPLE))
+		return;
+	seq = READ_ONCE(c->seq);
+	WRITE_ONCE(c->seq, seq + 1);
+	smp_wmb();
+	WRITE_ONCE(c->kind, kind);
+	WRITE_ONCE(c->arg, arg);
+	WRITE_ONCE(c->ip, (u32)ip);
+	WRITE_ONCE(c->t_ms, alioth_boot_ms());
+	smp_wmb();
+	WRITE_ONCE(c->seq, seq + 2);
+}
+
+static void alioth_sdam_put_ctx(void)
+{
+	u8 buf[16];
+	u32 seq, seq2, kind, arg, ip, t_ms;
+
+	if (alioth_opt(ALIOTH_OPT_NO_SDAM) || !alioth_sdam_resolve())
+		return;
+	if (!alioth_sdam_read_done)
+		return;
+
+	seq = READ_ONCE(alioth_ctx0.seq);
+	if (seq & 1)
+		return;
+	smp_rmb();
+	kind = READ_ONCE(alioth_ctx0.kind);
+	arg = READ_ONCE(alioth_ctx0.arg);
+	ip = READ_ONCE(alioth_ctx0.ip);
+	t_ms = READ_ONCE(alioth_ctx0.t_ms);
+	smp_rmb();
+	seq2 = READ_ONCE(alioth_ctx0.seq);
+	if (seq != seq2)
+		return;
+
+	buf[0] = ALIOTH_SDAM_V1_MAGIC;
+	buf[1] = 23;
+	buf[2] = 0;		/* CPU0 */
+	buf[3] = (u8)kind;
+	put_unaligned_le32(arg, buf + 4);
+	put_unaligned_le32(ip, buf + 8);
+	buf[12] = (u8)t_ms;
+	buf[13] = (u8)(t_ms >> 8);
+	buf[14] = (u8)(t_ms >> 16);
+	buf[15] = alioth_sdam_crc8(buf, 15);
+	alioth_sdam_write_at(ALIOTH_SDAM_SLOT_RAS, buf, sizeof(buf));
+}
+
 /* Candidate 31.6 s callbacks record their progress here.  The panic and
  * shutdown dumpers write this byte to SDAM, so the answer survives even when
  * the printk lines that follow the hit never make it to the partition. */
@@ -7112,6 +7202,17 @@ static void alioth_sdam_report(void)
 					      sizeof(buf));
 
 		pr_info("alioth: sras raw rc=%d %*phN\n", rrc, 16, buf);
+		if (rrc >= 0 && buf[0] == ALIOTH_SDAM_V1_MAGIC &&
+		    buf[1] == 23 && alioth_sdam_crc8(buf, 15) == buf[15]) {
+			u32 cip = get_unaligned_le32(buf + 8);
+			void *sip = (void *)(0xffffffc000000000UL | cip);
+
+			pr_info("alioth: ctx cpu=%u kind=%u(%s) arg=%#x ip=%#x sym=%pS t=%ums\n",
+				buf[2], buf[3], alioth_ctx_name(buf[3]),
+				get_unaligned_le32(buf + 4), cip, sip,
+				(u32)buf[12] | ((u32)buf[13] << 8) |
+					((u32)buf[14] << 16));
+		}
 		if (rrc >= 0 &&
 	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 19 &&
 	    alioth_sdam_crc8(buf, 15) == buf[15])

@@ -473,6 +473,23 @@ extern void alioth_smmu_hw_geom(u32 ncb, u32 pgshift, u32 numpage);
  */
 extern void alioth_hit(unsigned int id);
 
+/*
+ * CPU0 last-context breadcrumbs for the "CPU0 stops taking IPIs" stall
+ * (runsheet ㊴/㊵).  Record the last IRQ handler / syscall / SMC context
+ * entered on CPU0 in RAM; the hang thread mirrors it into SDAM (slot RAS
+ * 0x9c, ver=23) every 500 ms so it survives the reset.  Gated by
+ * ALIOTH_OPT_HANG_SAMPLE; the boot log prints it as "alioth: ctx ...".
+ */
+enum alioth_ctx_kind {
+	ALIOTH_CTX_IRQ_ENTER = 1,
+	ALIOTH_CTX_IRQ_EXIT,
+	ALIOTH_CTX_SYSCALL_ENTER,
+	ALIOTH_CTX_SYSCALL_EXIT,
+	ALIOTH_CTX_SMC_ENTER,
+	ALIOTH_CTX_SMC_EXIT,
+};
+extern void alioth_ctx_mark(u32 kind, u32 arg, unsigned long ip);
+
 #define ALIOTH_PROBE_START()	alioth_probe_start()
 #define ALIOTH_PROBE(n)		alioth_probe_site(n)
 /* Paint the whole panel in a stage colour; the last colour reached is where
@@ -503,6 +520,7 @@ extern void alioth_hit(unsigned int id);
 #define ALIOTH_PDIAG(i, v)		alioth_sdam_put_pdiag((i), (v))
 #define ALIOTH_SMMU_HW_GEOM(n, p, u)	alioth_smmu_hw_geom(n, p, u)
 #define ALIOTH_HIT(i)			alioth_hit(i)
+#define ALIOTH_CTX_MARK(k, a, i)	alioth_ctx_mark((k), (a), (i))
 #define ALIOTH_NOTE_TICK()		alioth_tick()
 #define ALIOTH_FUTEX_WAIT(u, o)		alioth_futex_wait(u, o)
 #define ALIOTH_FUTEX_WAKE(u, n)		alioth_futex_wake(u, n)
@@ -541,6 +559,7 @@ extern void alioth_hit(unsigned int id);
 #define ALIOTH_PDIAG(i, v)		do { } while (0)
 #define ALIOTH_SMMU_HW_GEOM(n, p, u)	do { } while (0)
 #define ALIOTH_HIT(i)			do { } while (0)
+#define ALIOTH_CTX_MARK(k, a, i)	do { } while (0)
 #define ALIOTH_LADDER(t, a)		do { } while (0)
 #define ALIOTH_NOTE_TICK()		do { } while (0)
 #define ALIOTH_FUTEX_WAIT(u, o)		do { } while (0)

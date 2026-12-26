@@ -51,7 +51,11 @@ static void invoke_syscall(struct pt_regs *regs, unsigned int scno,
 	if (scno < sc_nr) {
 		syscall_fn_t syscall_fn;
 		syscall_fn = syscall_table[array_index_nospec(scno, sc_nr)];
+		ALIOTH_CTX_MARK(ALIOTH_CTX_SYSCALL_ENTER, scno,
+				(unsigned long)syscall_fn);
 		ret = __invoke_syscall(regs, syscall_fn);
+		ALIOTH_CTX_MARK(ALIOTH_CTX_SYSCALL_EXIT, scno,
+				(unsigned long)syscall_fn);
 	} else {
 		ret = do_ni_syscall(regs, scno);
 	}

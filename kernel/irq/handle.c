@@ -13,6 +13,7 @@
 #include <linux/sched.h>
 #include <linux/interrupt.h>
 #include <linux/kernel_stat.h>
+#include <linux/alioth_probe.h>
 
 #include <asm/irq_regs.h>
 
@@ -155,7 +156,11 @@ irqreturn_t __handle_irq_event_percpu(struct irq_desc *desc)
 			lockdep_hardirq_threaded();
 
 		trace_irq_handler_entry(irq, action);
+		ALIOTH_CTX_MARK(ALIOTH_CTX_IRQ_ENTER, irq,
+				(unsigned long)action->handler);
 		res = action->handler(irq, action->dev_id);
+		ALIOTH_CTX_MARK(ALIOTH_CTX_IRQ_EXIT, irq,
+				(unsigned long)action->handler);
 		trace_irq_handler_exit(irq, action, res);
 
 		if (WARN_ONCE(!irqs_disabled(),"irq %u handler %pS enabled interrupts\n",

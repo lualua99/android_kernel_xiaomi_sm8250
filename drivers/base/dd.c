@@ -28,9 +28,21 @@
 #include <linux/pm_runtime.h>
 #include <linux/pinctrl/devinfo.h>
 #include <linux/slab.h>
+#include <linux/alioth_probe.h>
+#include <linux/timekeeping.h>
 
 #include "base.h"
 #include "power/power.h"
+
+/* Probe-order tail probe for the late deferred-probe retry seen right
+ * before CPU0 stops answering (runsheet ㊴/㊵).  Only the HANG_SAMPLE opt-in
+ * slot pays it, and only after 20 s so boot-time probes do not flood the
+ * 8 KiB text tail. */
+static bool alioth_probe_trace(void)
+{
+	return alioth_opt(ALIOTH_OPT_HANG_SAMPLE) &&
+	       ktime_get_boottime_ns() >= 20ULL * NSEC_PER_SEC;
+}
 
 /*
  * Deferred Probe infrastructure.
@@ -176,6 +188,10 @@ void driver_deferred_probe_trigger(void)
 {
 	if (!driver_deferred_probe_enable)
 		return;
+
+	if (alioth_probe_trace())
+		pr_err("alioth: defer-trigger caller=%pS\n",
+		       (void *)__builtin_return_address(0));
 
 	/*
 	 * A successful probe means that all the devices in the pending list
@@ -420,6 +436,9 @@ static void driver_bound(struct device *dev)
 	 * kick off retrying all pending devices
 	 */
 	driver_deferred_probe_del(dev);
+	if (alioth_probe_trace())
+		pr_err("alioth: bound dev=%s drv=%s\n",
+		       dev_name(dev), dev->driver->name);
 	driver_deferred_probe_trigger();
 
 	if (dev->bus)
@@ -796,11 +815,16 @@ void flush_deferred_probe_now(void)
 static int __driver_probe_device(struct device_driver *drv, struct device *dev)
 {
 	int ret = 0;
+	bool trace = alioth_probe_trace();
 
 	if (dev->p->dead || !device_is_registered(dev))
 		return -ENODEV;
 	if (dev->driver)
 		return -EBUSY;
+
+	if (trace)
+		pr_err("alioth: probe-enter dev=%s drv=%s\n",
+		       dev_name(dev), drv->name);
 
 	dev->can_match = true;
 	pr_debug("bus: '%s': %s: matched device %s with driver %s\n",
@@ -821,6 +845,9 @@ static int __driver_probe_device(struct device_driver *drv, struct device *dev)
 		pm_runtime_put(dev->parent);
 
 	pm_runtime_put_suppliers(dev);
+	if (trace)
+		pr_err("alioth: probe-exit dev=%s drv=%s ret=%d\n",
+		       dev_name(dev), drv->name, ret);
 	return ret;
 }
 
