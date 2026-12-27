@@ -4136,7 +4136,10 @@
 	 */
 	adsp: remoteproc@17300000 {
 		compatible = "qcom,sm8250-adsp-pas";
-		reg = <0x0 0x17300000 0x0 0x00100>;
+		/* &soc is #address-cells=1/#size-cells=1: the old 4-cell reg made
+		 * of_translate_address() return 0 and all three remoteprocs collide
+		 * on the device name "0.remoteproc" (only adsp ever registered). */
+		reg = <0x17300000 0x100>;
 		status = "ok";
 
 		/* Inputs from lpass; names are dictated by qcom_q6v5_init() */
@@ -4287,7 +4290,7 @@
 	 */
 	cdsp: remoteproc@8300000 {
 		compatible = "qcom,sm8250-cdsp-pas";
-		reg = <0x0 0x08300000 0x0 0x10000>;
+		reg = <0x8300000 0x10000>;
 		status = "ok";
 
 		interrupts-extended = <&intc GIC_SPI 578 IRQ_TYPE_LEVEL_HIGH>,
@@ -5114,7 +5117,7 @@
 	 */
 	slpi: remoteproc@5c00000 {
 		compatible = "qcom,sm8250-slpi-pas";
-		reg = <0x0 0x05c00000 0x0 0x4000>;
+		reg = <0x5c00000 0x4000>;
 		status = "ok";
 
 		/* Inputs from slpi */

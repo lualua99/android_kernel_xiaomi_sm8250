@@ -1868,7 +1868,11 @@ static void mhi_release_device(struct device *dev)
 }
 
 struct bus_type alioth_mhi_bus_type = {
-	.name = "mhi",
+	/* Upstream drivers/bus/mhi registers its own "mhi" bus from the same
+	 * postcore_initcall slot; two buses with the same name collide with
+	 * -EEXIST and one of them ends up with no devices.  QRTR-MHI/GNSS needs
+	 * the upstream one, cnss2 needs the vendor one, so both must live. */
+	.name = "mhi_qcom",
 	.dev_name = "mhi",
 	.match = mhi_match,
 };
