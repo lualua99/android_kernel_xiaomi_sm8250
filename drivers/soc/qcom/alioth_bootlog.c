@@ -4611,10 +4611,12 @@ void alioth_kgsl_open(int tgid, int ret)
 {
 	unsigned int err = ret < 0 ? (unsigned int)-ret : 0;
 
-	/* Reset note: 37 = success, 100+errno = failure (both survive a reset
-	 * even after the partition writer has wedged).  errno used to be capped
-	 * at 99 (anything >= 99 came back as 199); 155 is the largest value
-	 * that still fits one byte, so -ETIMEDOUT (110) now reads back as 210. */
+	/* Progress code: 37 = success, 100+errno = failure (both survive a
+	 * reset even after the partition writer has wedged).  errno used to be
+	 * capped at 99 (anything >= 99 came back as 199); 155 is the largest
+	 * value that still fits one byte, so -ETIMEDOUT (110) now reads back as
+	 * 210.  Since pitfall 7.54 this code goes to the 0xb4 trace bitmap, not
+	 * to the 8 B reset-note slot (which is reset-path codes only). */
 	if (!ret)
 		alioth_reset_note(37);
 	else
@@ -4699,8 +4701,9 @@ void alioth_kgsl_open_stage(const char *stage)
 	u8 code = alioth_kgsl_stage_code(stage);
 
 	/* The kmsg snapshot writer stalls around the time the GPU starts, so
-	 * mirror the stage into the 8 B SDAM reset note (ver=18) as well: the
-	 * next boot prints the last code reached even if nothing else landed. */
+	 * mirror the stage into the SDAM progress bitmap (0xb4) as well: the
+	 * next boot prints the union of every stage reached even if nothing
+	 * else landed.  The 8 B reset note is for reset-path codes only. */
 	if (code)
 		alioth_reset_note(code);
 	pr_err("alioth: kgsl open-stage %s pid=%d comm=%s\n",
@@ -6135,6 +6138,26 @@ void alioth_ctx_mark(u32 kind, u32 arg, unsigned long ip)
 	alioth_ctx_put(kind, arg, ip, alioth_boot_ms());
 }
 
+/*
+ * arg field of a SAMPLE record: bit31 marks a user PC.  pid_max is 2^22, so
+ * a pid never uses that bit.  The ip field is only 32 bits wide and a user PC
+ * (e.g. 0x7d0f71a210) is truncated by it; without this flag the reader
+ * re-added the kernel base (0xffffffc0...) and ran %pS on the residue, which
+ * printed an unrelated kernel symbol and pointed the investigation at the
+ * wrong function (pitfall 7.57).
+ */
+static u32 alioth_ctx_sample_arg(unsigned long pc, u32 pid)
+{
+	u32 arg = pid & 0x7fffffffU;
+
+	/* A canonical 48-bit user address has its top 16 bits clear; every
+	 * arm64 kernel text/data address lives above that.  pc == 0 (no regs)
+	 * stays kernel-style: nothing is known about it. */
+	if (pc && !(pc >> 48))
+		arg |= 0x80000000U;
+	return arg;
+}
+
 void alioth_ctx_sample(unsigned long pc, u32 pid)
 {
 	u32 t;
@@ -6147,7 +6170,7 @@ void alioth_ctx_sample(unsigned long pc, u32 pid)
 	alioth_ctx_sample_pid = pid;
 	alioth_ctx_sample_t = t;
 	alioth_ctx_sample_valid = true;
-	alioth_ctx_put(ALIOTH_CTX_SAMPLE, pid, pc, t);
+	alioth_ctx_put(ALIOTH_CTX_SAMPLE, alioth_ctx_sample_arg(pc, pid), pc, t);
 }
 
 void alioth_ctx_restore_sample(u32 only_if_kind)
@@ -6157,7 +6180,9 @@ void alioth_ctx_restore_sample(u32 only_if_kind)
 	    !alioth_ctx_sample_valid ||
 	    READ_ONCE(alioth_ctx0.kind) != only_if_kind)
 		return;
-	alioth_ctx_put(ALIOTH_CTX_SAMPLE, alioth_ctx_sample_pid,
+	alioth_ctx_put(ALIOTH_CTX_SAMPLE,
+		       alioth_ctx_sample_arg(alioth_ctx_sample_pc,
+					     alioth_ctx_sample_pid),
 		       alioth_ctx_sample_pc, alioth_ctx_sample_t);
 }
 
@@ -6227,7 +6252,22 @@ void alioth_hit(unsigned int id)
  *	4 = that write returned (the PMIC did not power down from it)
  *
  * [0]=0xA5 [1]=18 [2]=code [3]=cpu [4..6]=t_ms (24 bit LE) [7]=crc8 0..6.
+ *
+ * The slot is written ONLY for the reset-path codes 1/2/3/4/5/9.  The kgsl
+ * progress codes (20..99, 100+errno, 200..203) used to go through this same
+ * call and kept overwriting the note: the last one before the reset was
+ * e.g. 37 (kgsl open success) or 53 (_slumber after disable), so the next
+ * boot read a progress code where the reset path should be and the reset
+ * note was lost (pitfall 7.54).  Progress codes are recorded in the ORed
+ * bitmap at 0xb4 (alioth_sdam_trace) instead, which keeps the union of
+ * every code reached.  The 8 B note now names the reset path only.
  */
+static bool alioth_reset_note_is_path(u8 code)
+{
+	return code == 1 || code == 2 || code == 3 || code == 4 ||
+	       code == 5 || code == 9;
+}
+
 void alioth_reset_note(u8 code)
 {
 	u8 buf[ALIOTH_SDAM_RESET_LEN];
@@ -6243,21 +6283,25 @@ void alioth_reset_note(u8 code)
 			return;
 	}
 
-	t = alioth_boot_ms() & 0xffffff;
-	buf[0] = ALIOTH_SDAM_V1_MAGIC;
-	buf[1] = 18;
-	buf[2] = code;
-	buf[3] = (u8)smp_processor_id();
-	buf[4] = (u8)t;
-	buf[5] = (u8)(t >> 8);
-	buf[6] = (u8)(t >> 16);
-	buf[7] = alioth_sdam_crc8(buf, 7);
-	regmap_bulk_write(alioth_sdam_regmap,
-			  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET,
-			  buf, sizeof(buf));
-	regmap_bulk_write(alioth_sdam_regmap,
-			  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET2,
-			  buf, sizeof(buf));
+	/* Only a reset-path code may write the 8 B note; progress codes
+	 * only update the bitmap below (pitfall 7.54). */
+	if (alioth_reset_note_is_path(code)) {
+		t = alioth_boot_ms() & 0xffffff;
+		buf[0] = ALIOTH_SDAM_V1_MAGIC;
+		buf[1] = 18;
+		buf[2] = code;
+		buf[3] = (u8)smp_processor_id();
+		buf[4] = (u8)t;
+		buf[5] = (u8)(t >> 8);
+		buf[6] = (u8)(t >> 16);
+		buf[7] = alioth_sdam_crc8(buf, 7);
+		regmap_bulk_write(alioth_sdam_regmap,
+				  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET,
+				  buf, sizeof(buf));
+		regmap_bulk_write(alioth_sdam_regmap,
+				  alioth_sdam_base + ALIOTH_SDAM_SLOT_RESET2,
+				  buf, sizeof(buf));
+	}
 
 	/* Accumulate the code into the trace bitmap (0xb4).  The single
 	 * reset-note slot only ever holds the LAST code, so the open failure
@@ -7126,21 +7170,39 @@ static void alioth_sdam_report(void)
 		u32 k;
 
 		for (k = 0; k < 2; k++) {
+			u8 tmp[ALIOTH_SDAM_RESET_LEN];
+			bool b0_bad;
+
 			if (alioth_sdam_read_at(roff[k], buf,
 						ALIOTH_SDAM_RESET_LEN) < 0)
 				continue;
-			if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 18 &&
-			    alioth_sdam_crc8(buf, 7) == buf[7]) {
-				pr_info("alioth: sreset code=%u cpu=%u t=%ums slot=%#x\n",
-					buf[2], buf[3],
-					(u32)buf[4] | ((u32)buf[5] << 8) |
-						((u32)buf[6] << 16), roff[k]);
+			/* Another writer has been seen replacing byte 0 of the 0x5d
+			 * copy (0xa5 -> 0x68/0x59/...) while bytes 1..7 and the CRC
+			 * stayed intact: crc over 0xa5||bytes 1..6 matched every dump
+			 * 12-19..12-26.  Re-check with the magic put back, so the note
+			 * is not lost to that clobber (pitfall 7.54). */
+			b0_bad = buf[0] != ALIOTH_SDAM_V1_MAGIC;
+			memcpy(tmp, buf, sizeof(tmp));
+			tmp[0] = ALIOTH_SDAM_V1_MAGIC;
+			if (tmp[1] == 18 && alioth_sdam_crc8(tmp, 7) == tmp[7]) {
+				if (b0_bad)
+					pr_info("alioth: sreset code=%u cpu=%u t=%ums slot=%#x b0=%#x\n",
+						tmp[2], tmp[3],
+						(u32)tmp[4] | ((u32)tmp[5] << 8) |
+							((u32)tmp[6] << 16),
+						roff[k], (u32)buf[0]);
+				else
+					pr_info("alioth: sreset code=%u cpu=%u t=%ums slot=%#x\n",
+						tmp[2], tmp[3],
+						(u32)tmp[4] | ((u32)tmp[5] << 8) |
+							((u32)tmp[6] << 16),
+						roff[k]);
 				break;
 			}
-			if (buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 18)
+			if (tmp[1] == 18)
 				pr_info("alioth: sreset torn crc=%#x (calc=%#x) code=%u cpu=%u slot=%#x\n",
-					buf[7], alioth_sdam_crc8(buf, 7), buf[2],
-					buf[3], roff[k]);
+					tmp[7], alioth_sdam_crc8(tmp, 7), tmp[2],
+					tmp[3], roff[k]);
 		}
 	}
 
@@ -7253,13 +7315,23 @@ static void alioth_sdam_report(void)
 		if (rrc >= 0 && buf[0] == ALIOTH_SDAM_V1_MAGIC &&
 		    buf[1] == 23 && alioth_sdam_crc8(buf, 15) == buf[15]) {
 			u32 cip = get_unaligned_le32(buf + 8);
-			void *sip = (void *)(0xffffffc000000000UL | cip);
+			u32 carg = get_unaligned_le32(buf + 4);
+			u32 ct = (u32)buf[12] | ((u32)buf[13] << 8) |
+				 ((u32)buf[14] << 16);
 
-			pr_info("alioth: ctx cpu=%u kind=%u(%s) arg=%#x ip=%#x sym=%pS t=%ums\n",
-				buf[2], buf[3], alioth_ctx_name(buf[3]),
-				get_unaligned_le32(buf + 4), cip, sip,
-				(u32)buf[12] | ((u32)buf[13] << 8) |
-					((u32)buf[14] << 16));
+			/* bit31 of arg = user PC: the ip field is a truncated
+			 * user address, so do not re-add the kernel base and do
+			 * not run %pS on it (pitfall 7.57). */
+			if (buf[3] == ALIOTH_CTX_SAMPLE &&
+			    (carg & 0x80000000U))
+				pr_info("alioth: ctx cpu=%u kind=%u(%s) arg=%#x(pid %u) user_ip=%#x sym=user t=%ums\n",
+					buf[2], buf[3], alioth_ctx_name(buf[3]),
+					carg, carg & 0x7fffffffU, cip, ct);
+			else
+				pr_info("alioth: ctx cpu=%u kind=%u(%s) arg=%#x ip=%#x sym=%pS t=%ums\n",
+					buf[2], buf[3], alioth_ctx_name(buf[3]),
+					carg, cip,
+					(void *)(0xffffffc000000000UL | cip), ct);
 		}
 		if (rrc >= 0 &&
 	    buf[0] == ALIOTH_SDAM_V1_MAGIC && buf[1] == 19 &&
@@ -7663,7 +7735,11 @@ static void alioth_evt_beat(void)
 		return;
 	t = alioth_boot_ms();
 	if (!READ_ONCE(alioth_evt_on)) {
-		if (t < ALIOTH_EVT_LO_MS)
+		/* Open only inside [LO, HI).  Without the HI check a closed window
+		 * reopened on every beat after HI and printed
+		 * `alioth: evt window open t=<真实 ms> (24000ms..34000ms)` for the
+		 * rest of the boot (pitfall 7.55). */
+		if (t < ALIOTH_EVT_LO_MS || t >= ALIOTH_EVT_HI_MS)
 			return;
 		WRITE_ONCE(alioth_evt_on, true);
 		pr_info("alioth: evt window open t=%ums (%ums..%ums)\n",

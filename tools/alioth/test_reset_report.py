@@ -1017,6 +1017,104 @@ class TestFullDump(unittest.TestCase):
         self.assertNotIn("PS_HOLD writer         KERNEL", out)
 
 
+class TestHangDecodeAndNotes(unittest.TestCase):
+    """12-26/12-27: decode the hang rounds when only the live seal is
+    broken, keep bad CRC fail-closed, and read the byte0-damaged reset note."""
+
+    def setUp(self):
+        self._full = TestFullDump()
+        self._full.setUp()
+
+    def run_blob(self, blob):
+        return self._full.run_main(blob)
+
+    def _broken_seal(self, text, gen):
+        blob = bytearray(self._full.build_dump(full=True))
+        put(blob, 0, sealed_slot(text, gen=gen))
+        live = bytearray(blob[:mr.LIVE_BYTES])
+        m = re.search(rb"crc=([0-9a-f]{8})", live)
+        live[m.start(1):m.end(1)] = b"deadbeef"
+        put(blob, 0, bytes(live))
+        return blob
+
+    def test_hang_decoded_when_live_seal_invalid_but_boot_gen_printed(self):
+        # Real 12-26 dumps: live seal MISMATCH (the live text was still
+        # growing when the seal was written) while the 8 x 4 KiB hang slots
+        # are CRC-clean; the boot's own printk names the generation, so the
+        # record must be decoded instead of fail-closed (pitfall 7.56).
+        text = (b"<6>[    0.900000] alioth: boot_gen=00000002\n" +
+                base_text())
+        blob = self._broken_seal(text, 2)
+        set_hang(blob, [hang_record(7, 29000, [
+            "cpu0 ack=5 pc=ffffffc00816dd4c comm=sscrpcd preempt=1 "
+            "irqoff=1 miss=8"], miss=1, boot_gen=2)])
+        rc, out = self.run_blob(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("live seal   : MISMATCH", out)
+        self.assertIn("boot generation        UNKNOWN", out)
+        self.assertIn("recovered from boot_gen printk", out)
+        self.assertIn("cpu0 ack=5", out)
+        self.assertIn("cpu0 ack=5 pc=ffffffc00816dd4c", out)
+        self.assertTrue(re.search(r"hang samples\s+PRESENT", out))
+        self.assertNotIn("generation unavailable", out)
+        self.assertNotIn("PS_HOLD writer         KERNEL", out)
+
+    def test_hang_bad_crc_with_generation_stays_fail_closed(self):
+        text = b"<6>[    0.900000] alioth: boot_gen=00000003\n" + base_text()
+        blob = self._broken_seal(text, 3)
+        set_hang(blob, [hang_record(9, 30000, [
+            "cpu0 ack=9 pc=0x1 comm=x irqoff=1"], crc_ok=False,
+            boot_gen=3)])
+        rc, out = self.run_blob(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("no CRC-valid v2 round; bodies suppressed", out)
+        self.assertNotIn("cpu0 ack=9", out)
+        self.assertTrue(re.search(r"hang samples\s+UNKNOWN", out))
+
+    def test_hang_ambiguous_boot_gen_printk_stays_fail_closed(self):
+        text = (b"<6>[    0.900000] alioth: boot_gen=00000002\n"
+                b"<6>[    0.900000] alioth: boot_gen=00000003\n" +
+                base_text())
+        blob = self._broken_seal(text, 2)
+        set_hang(blob, [hang_record(7, 29000, ["cpu0 ack=5"],
+                                    boot_gen=2)])
+        rc, out = self.run_blob(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("ambiguous", out)
+        self.assertIn("generation unavailable", out)
+        self.assertNotIn("cpu0 ack=5", out)
+
+    def test_sreset_magic_byte_clobber_still_names_reset_path(self):
+        # A foreign writer replaces byte 0 of the 0x5d copy (0xa5 -> 0x68)
+        # while bytes 1..7 + CRC stay intact and match when the magic is put
+        # back.  The kernel prints that repaired record as
+        # "sreset code=... slot=0x5d b0=0x68"; it must still name the writer.
+        blob = bytearray(self._full.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: sreset code=3 cpu=0 "
+                b"t=31604ms slot=0x5d b0=0x68\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_blob(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("before the write", out)
+        self.assertIn("magic byte 0x5d clobbered", out)
+        self.assertTrue(re.search(r"PS_HOLD writer\s+KERNEL", out))
+
+    def test_progress_only_note_is_not_a_reset_path(self):
+        # 12-27 split: progress codes go to the 0xb4 bitmap and no longer
+        # overwrite the 8 B note.  An old dump whose note holds only a
+        # progress code (37 = kgsl open success) must not name a writer.
+        blob = bytearray(self._full.build_dump(full=True))
+        text = (b"<6>[    0.900000] alioth: sreset code=37 cpu=3 "
+                b"t=13520ms\n" + base_text())
+        put(blob, 0, sealed_slot(text, gen=0))
+        rc, out = self.run_blob(bytes(blob))
+        self.assertEqual(rc, 0)
+        self.assertIn("kgsl open success", out)
+        self.assertIn("no reset-path code", out)
+        self.assertTrue(re.search(r"PS_HOLD writer\s+UNKNOWN", out))
+        self.assertNotIn("PS_HOLD writer         KERNEL", out)
+
+
 class TestProbeControlFlow(unittest.TestCase):
     """Static control-flow checks for the C probe (no kernel harness here)."""
 

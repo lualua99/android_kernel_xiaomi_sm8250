@@ -596,6 +596,37 @@ def main():
             current_text += "\n" + blob[off:off + LATE_STRIDE].split(
                 b"\x00", 1)[0].decode("utf-8", "replace")
 
+    # The live seal is the authority for "this boot", but it is invalid in a
+    # large share of real dumps: the live text is still being appended to when
+    # the seal is written, so its length/CRC do not match (observed 12-26:
+    # live seal MISMATCH on every A6C02580 round while the hang records were
+    # CRC-clean).  That used to fail every ladder/hang record closed even
+    # though the records are CRC-checked and name their generation in the
+    # header.  Every 6.1 probe build prints its own "alioth: boot_gen=%08x"
+    # in init, and the live slot text is written by this boot, so a single
+    # unambiguous value there can pin record attribution.  It is used for
+    # filtering only: the printk text evidence (PS_HOLD) still requires a
+    # valid live seal (current_text stays empty), and a conflicting or absent
+    # value keeps the old fail-closed behaviour.
+    gen_note = ""
+    if live_gen is None:
+        live_txt = blob[:LIVE_BYTES].decode("utf-8", "replace")
+        cand = set(int(m, 16) for m in
+                   re.findall(r"alioth: boot_gen=([0-9a-f]{8})", live_txt))
+        if len(cand) == 1:
+            live_gen = cand.pop()
+            gen_note = " (recovered from boot_gen printk)"
+            print("  record generation: %08x from the boot_gen printk in the "
+                  "live slot; live text attribution stays fail-closed" %
+                  live_gen)
+        elif cand:
+            print("  record generation: ambiguous (%s); ladder/hang stay "
+                  "fail-closed" %
+                  ", ".join("%08x" % x for x in sorted(cand)))
+        else:
+            print("  record generation: unknown (no usable live seal and no "
+                  "boot_gen printk); ladder/hang stay fail-closed")
+
     section("0b sdam -- the only black box that survives the reset")
     # v1 (current) records: "sdam v1 seq=... t=...ms ... (slot A/B)".
     # The old "pmic sdam last beat=..." format is still accepted so dumps
@@ -1041,14 +1072,20 @@ def main():
                 name = "kgsl open FAILED errno=%d" % (code - 100)
             else:
                 name = "code %d" % code
-            print("  -> note code=%d (%s) cpu=%d%s%s" %
+            print("  -> note code=%d (%s) cpu=%d%s%s%s" %
                   (code, name, cpu,
                    " t=%sms" % t if t else "",
-                   "  [record torn, verify]" if "torn" in h else ""))
+                   "  [record torn, verify]" if "torn" in h else "",
+                   # Since 12-26 the kernel retries the 0x5d copy with the
+                   # magic put back: a foreign writer replaces byte 0 while
+                   # bytes 1..7 and the CRC stay intact.
+                   "  [magic byte 0x5d clobbered; crc over 0xa5 matched]"
+                   if " b0=" in h and "torn" not in h else ""))
         # ver=23 progress-code trace at SDAM 0xb4: the union of every code
         # alioth_reset_note() saw this boot (bit i = code 20+i for 20..99,
-        # bits 80..83 = codes 200..203).  Survives the final code overwriting
-        # the single reset-note slot.
+        # bits 80..83 = codes 200..203).  This is where progress codes are
+        # recorded now (the 8 B note at 0x55/0x5d is reset-path codes only,
+        # so a kgsl marker can no longer overwrite the reset path).
         tre = grep(lines, r"alioth: trace bits=([0-9a-f]+)", limit=4)
         if tre:
             hx = re.search(r"bits=([0-9a-f]+)", tre[-1]).group(1)
@@ -1092,10 +1129,21 @@ def main():
                   "was recorded")
             verdicts.append(("PS_HOLD writer", "RESTART-NO-PSHOLD",
                              "notes %s" % ",".join(str(c) for c in codes)))
+        else:
+            # Only progress/self-test codes: the slot holds no reset path.
+            # Before the 12-27 split this was the normal state of every
+            # dump -- the last kgsl marker (e.g. 37 = open success) had
+            # overwritten the note (pitfall 7.54).
+            print("     -> the note holds no reset-path code (only %s); it "
+                  "cannot name the PS_HOLD writer" %
+                  (",".join(str(c) for c in codes) or "none"))
+            verdicts.append(("PS_HOLD writer", "UNKNOWN",
+                             "note has no reset-path code (codes %s)" %
+                             (",".join(str(c) for c in codes) or "none")))
     else:
-        print("  no reset-path note: Linux never entered the restart path")
-        print("     -> PS_HOLD came from outside Linux (secure side / PMIC "
-              "trigger), or this build predates the note (ver=18)")
+        print("  no reset-path note: cannot name the PS_HOLD writer")
+        print("     -> either Linux did not enter the restart path, the note "
+              "was lost/never written, or this build predates ver=18")
         verdicts.append(("PS_HOLD writer", "UNKNOWN",
                          "no note: external writer or a dump without ver=18"))
 
@@ -1450,6 +1498,9 @@ def main():
             if live_gen is None:
                 print("  generation unavailable; %d record(s) fail-closed "
                       "(not proven stale)" % len(stale_hang))
+                print("  reason: no generation from the live seal, a late seal "
+                      "or the boot_gen printk; a CRC-valid record from an "
+                      "older boot cannot be excluded")
             else:
                 print("  %d record(s) from an older boot generation" %
                       len(stale_hang))
@@ -1467,9 +1518,18 @@ def main():
         if valid_hang:
             newest = valid_hang[-1]
             print("  newest valid v2: seq=%d t=%dms miss=0x%x cpus=%d "
-                  "len=%d crc=%08x" %
+                  "len=%d crc=%08x boot=%08x%s" %
                   (newest["seq"], newest["t_ms"], newest["miss"],
-                   newest["cpus"], newest["declared"], newest["crc"]))
+                   newest["cpus"], newest["declared"], newest["crc"],
+                   newest["boot_gen"], gen_note))
+            # Decode the per-CPU fields so the reader does not have to parse
+            # the raw body: ack (the last tick a CPU acked), pc/comm and the
+            # interrupt state are the evidence for the stall class.
+            body_txt = newest["body"].decode("utf-8", "replace")
+            acks = re.findall(r"^cpu(\d+) ack=(\d+)", body_txt, re.M)
+            if acks:
+                print("  decoded: %s" % " ".join("cpu%s ack=%s" % (c, a)
+                                                 for c, a in acks))
             verdicts.append(("hang samples", "PRESENT",
                              "%d valid rounds, newest seq=%d t=%dms" %
                              (len(valid_hang), newest["seq"], newest["t_ms"])))

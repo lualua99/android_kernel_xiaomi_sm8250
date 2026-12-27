@@ -944,8 +944,10 @@ void handle_percpu_devid_irq(struct irq_desc *desc)
 
 	if (likely(action)) {
 		struct pt_regs *regs = get_irq_regs();
-		unsigned long sample_pc = regs ? regs->pc : 0;
-		u32 sample_pid = (u32)current->pid;
+		/* With CONFIG_ALIOTH_BOOTLOG=n the two hooks below are no-ops and
+		 * these become unused locals, which -Werror rejects. */
+		unsigned long sample_pc __maybe_unused = regs ? regs->pc : 0;
+		u32 sample_pid __maybe_unused = (u32)current->pid;
 
 		trace_irq_handler_entry(irq, action);
 		ALIOTH_CTX_MARK(ALIOTH_CTX_PIRQ_ENTER, irq,
