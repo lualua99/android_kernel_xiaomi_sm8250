@@ -9683,6 +9683,16 @@ static char *qseecom_devnode(struct device *dev, umode_t *mode)
 	return NULL;
 }
 
+/*
+ * 6.1 ACK: setup_pdev_dma_masks() pre-sets dev->dma_parms to the
+ * device_dma_parameters embedded in every platform_device, so the kzalloc
+ * below never runs on a probe and the unconditional kfree() in
+ * qseecom_deinit_dev() freed an address inside the platform_device
+ * allocation (SLUB slab corruption when qseecom_probe fails). Only free
+ * the parameters when this driver allocated them.
+ */
+static bool qseecom_dma_parms_allocated;
+
 static int qseecom_init_dev(struct platform_device *pdev)
 {
 	int rc = 0;
@@ -9735,6 +9745,7 @@ static int qseecom_init_dev(struct platform_device *pdev)
 			rc = -ENOMEM;
 			goto exit_del_cdev;
 		}
+		qseecom_dma_parms_allocated = true;
 	}
 	dma_set_max_seg_size(qseecom.dev, 0xffffffffU);
 	return 0;
@@ -9753,8 +9764,11 @@ exit_unreg_chrdev_region:
 
 static void qseecom_deinit_dev(void)
 {
-	kfree(qseecom.dev->dma_parms);
-	qseecom.dev->dma_parms = NULL;
+	if (qseecom_dma_parms_allocated) {
+		kfree(qseecom.dev->dma_parms);
+		qseecom.dev->dma_parms = NULL;
+		qseecom_dma_parms_allocated = false;
+	}
 	cdev_del(&qseecom.cdev);
 	device_destroy(qseecom.driver_class, qseecom.qseecom_device_no);
 	class_destroy(qseecom.driver_class);
