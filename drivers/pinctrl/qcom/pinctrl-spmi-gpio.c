@@ -179,6 +179,7 @@ struct pmic_gpio_state {
 	struct gpio_chip chip;
 	u8 usid;
 	u8 pid_base;
+	u8 parent_cells;	/* #interrupt-cells of the parent irq domain */
 };
 
 static const struct pinconf_generic_params pmic_gpio_bindings[] = {
@@ -1011,6 +1012,28 @@ static int pmic_gpio_populate_parent_fwspec(struct gpio_chip *chip,
 
 	fwspec->fwnode = chip->irq.parent_domain->fwnode;
 
+	/*
+	 * Follow the parent domain's #interrupt-cells.  Both layouts carry the
+	 * peripheral address (0xc0 + the gpio index, i.e. parent_hwirq) and
+	 * interrupt bit 0 (one GPIO per peripheral); only the SPMI domain has
+	 * a slave id in front:
+	 *   3 = qcom,i2c-pmic  <peripheral, irq, type>   (pm8008@8)
+	 *   4 = spmi-pmic-arb  <usid, peripheral, irq, type>
+	 */
+	if (state->parent_cells == 3) {
+		fwspec->param_count = 3;
+		fwspec->param[0] = parent_hwirq;
+		fwspec->param[1] = 0;
+		fwspec->param[2] = parent_type;
+		return 0;
+	}
+	if (state->parent_cells != 4) {
+		dev_err_once(state->dev,
+			     "unsupported parent #interrupt-cells=%u\n",
+			     state->parent_cells);
+		return -EINVAL;
+	}
+
 	fwspec->param_count = 4;
 	fwspec->param[0] = state->usid;
 	fwspec->param[1] = parent_hwirq;
@@ -1057,9 +1080,8 @@ static int pmic_gpio_probe(struct platform_device *pdev)
 	struct pmic_gpio_pad *pad, *pads;
 	struct pmic_gpio_state *state;
 	struct gpio_irq_chip *girq;
-	const struct spmi_device *parent_spmi_dev;
 	int ret, npins, i;
-	u32 reg;
+	u32 reg, cells;
 
 	ret = of_property_read_u32(dev->of_node, "reg", &reg);
 	if (ret < 0) {
@@ -1068,6 +1090,27 @@ static int pmic_gpio_probe(struct platform_device *pdev)
 	}
 
 	npins = (uintptr_t) device_get_match_data(&pdev->dev);
+	if (!npins) {
+		u32 size = 0;
+
+		/*
+		 * 4.19-generic "qcom,spmi-gpio" nodes (pm8009 here) have no
+		 * match data; the peripheral window size gives the GPIO count,
+		 * the way the vendor 4.19 driver computed it.
+		 */
+		of_property_read_u32_index(dev->of_node, "reg", 1, &size);
+		npins = size / PMIC_GPIO_ADDRESS_RANGE;
+		if (!npins) {
+			dev_err(dev, "no GPIO count: no match data, no reg size\n");
+			return -EINVAL;
+		}
+	}
+
+	if (npins > ARRAY_SIZE(pmic_gpio_groups)) {
+		dev_err(dev, "%d GPIOs, only %zu pins are supported\n",
+			npins, ARRAY_SIZE(pmic_gpio_groups));
+		return -EINVAL;
+	}
 
 	state = devm_kzalloc(dev, sizeof(*state), GFP_KERNEL);
 	if (!state)
@@ -1077,8 +1120,10 @@ static int pmic_gpio_probe(struct platform_device *pdev)
 
 	state->dev = &pdev->dev;
 	state->map = dev_get_regmap(dev->parent, NULL);
-	parent_spmi_dev = to_spmi_device(dev->parent);
-	state->usid = parent_spmi_dev->usid;
+	if (!state->map) {
+		dev_err(dev, "parent %s has no regmap\n", dev_name(dev->parent));
+		return -EPROBE_DEFER;
+	}
 	state->pid_base = reg >> 8;
 
 	pindesc = devm_kcalloc(dev, npins, sizeof(*pindesc), GFP_KERNEL);
@@ -1134,6 +1179,25 @@ static int pmic_gpio_probe(struct platform_device *pdev)
 	parent_node = of_irq_find_parent(state->dev->of_node);
 	if (!parent_node)
 		return -ENXIO;
+
+	/*
+	 * The parent is an spmi_device for every PMIC on the SPMI bus, but a
+	 * plain i2c client for the camera PMIC (qcom,i2c-pmic: pm8008@8).
+	 * to_spmi_device() is a container_of, so calling it on the i2c client
+	 * would read an usid out of unrelated memory.  Take the usid from DT
+	 * instead, exactly as the SPMI bus does:
+	 * sdev->usid = parent node reg[0] (drivers/spmi/spmi.c).
+	 */
+	cells = 4;
+	of_property_read_u32(parent_node, "#interrupt-cells", &cells);
+	state->parent_cells = cells;
+	if (cells == 4 && dev->parent && dev->parent->of_node) {
+		u32 usid = 0;
+
+		if (!of_property_read_u32_index(dev->parent->of_node, "reg", 0,
+						&usid))
+			state->usid = (u8)usid;
+	}
 
 	parent_domain = irq_find_host(parent_node);
 	of_node_put(parent_node);
@@ -1204,6 +1268,8 @@ static const struct of_device_id pmic_gpio_of_match[] = {
 	{ .compatible = "qcom,pm7250b-gpio", .data = (void *) 12 },
 	{ .compatible = "qcom,pm7325-gpio", .data = (void *) 10 },
 	{ .compatible = "qcom,pm8005-gpio", .data = (void *) 4 },
+	/* PM8008 is a camera PMIC behind qcom,i2c-pmic and has 2 GPIOs */
+	{ .compatible = "qcom,pm8008-gpio", .data = (void *) 2 },
 	{ .compatible = "qcom,pm8019-gpio", .data = (void *) 6 },
 	/* pm8150 has 10 GPIOs with holes on 2, 5, 7 and 8 */
 	{ .compatible = "qcom,pm8150-gpio", .data = (void *) 10 },
@@ -1241,6 +1307,9 @@ static const struct of_device_id pmic_gpio_of_match[] = {
 	/* pmx55 has 11 GPIOs with holes on 3, 7, 10, 11 */
 	{ .compatible = "qcom,pmx55-gpio", .data = (void *) 11 },
 	{ .compatible = "qcom,pmx65-gpio", .data = (void *) 16 },
+	/* 4.19-generic fallback for vendor nodes with no specific compatible
+	 * (pm8009's 4 GPIOs here); npins come from the reg size. */
+	{ .compatible = "qcom,spmi-gpio" },
 	{ },
 };
 
