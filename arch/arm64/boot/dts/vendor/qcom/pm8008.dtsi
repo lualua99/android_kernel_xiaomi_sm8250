@@ -53,8 +53,16 @@ pm8008_9: qcom,pm8008@9 {
 	#address-cells = <1>;
 	#size-cells = <0>;
 
-	pinctrl-names = "default";
-	pinctrl-0 = <&pm8008_gpio1_active>;
+	/*
+	 * alioth 6.1: no pinctrl-0 here.  It pointed at pm8008_gpio1_active under
+	 * pm8008@8/pinctrl@c000, whose compatible is the 4.19-generic
+	 * "qcom,spmi-gpio" that 6.1 pinctrl-spmi-gpio does not match (and whose
+	 * probe assumes an spmi parent, while pm8008@8 is an i2c-pmic).  The
+	 * driver core runs pinctrl_bind_pins() before qcom-i2c-pmic probes, so a
+	 * pinctrl node with no pctldev defers this device for ever
+	 * (drivers/pinctrl/devicetree.c:129-143) and the PM8008 regulator never
+	 * registers.  Nothing consumes &pm8008_gpios, so drop the state.
+	 */
 
 	pm8008_regulators: qcom,pm8008-regulator {
 		compatible = "qcom,pm8008-regulator";
