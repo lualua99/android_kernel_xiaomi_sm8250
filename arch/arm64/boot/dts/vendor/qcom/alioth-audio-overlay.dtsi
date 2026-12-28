@@ -1,3 +1,4 @@
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "kona-audio-overlay.dtsi"
 
 &q6core {
@@ -87,5 +88,49 @@
 		pinctrl-names = "aud_active", "aud_sleep";
 		pinctrl-0 = <&sbu_uart_en_active>;
 		pinctrl-1 = <&sbu_uart_en_idle>;
+	};
+};
+
+/*
+ * 6.1 upstream SM8250 machine driver (sound/soc/qcom/sm8250.c).
+ *
+ * The vendor kona_snd node (kona-audio.dtsi) sits under &q6core, which has
+ * no 6.1 driver and is not a simple-bus: of_platform_bus_create() only
+ * recurses into children when the node matches of_default_bus_match_table
+ * (simple-bus/simple-mfd/isa/arm,amba-bus, drivers/of/platform.c:24-32,389-391),
+ * so kona_snd never becomes a platform device at all.  A node directly under
+ * &soc (which is a simple-bus) does, and qcom_snd_parse_of() needs a model and
+ * dai-link children (sound/soc/qcom/common.c:23-70).
+ *
+ * Only the front-end links are added for now: they bind to q6asmdai once
+ * ADSP/APR are up and need no codec.  The back-end links, audio-routing and
+ * the codec/macro/SWR/LPI-pinctrl nodes still need the upstream-style DT
+ * conversion (see audits/audio-followup-20261228/README.md).
+ */
+&soc {
+	alioth_snd: sound {
+		compatible = "qcom,sm8250-sndcard";
+		model = "kona-alioth-snd-card";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
 	};
 };

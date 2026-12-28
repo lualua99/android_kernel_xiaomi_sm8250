@@ -181,3 +181,23 @@
 		reg = <0x42>;
 	};
 };
+
+/*
+ * q6asm-dai needs at least one child node and derives its DAI count from
+ * them (sound/soc/qcom/qdsp6/q6asm-dai.c:1253-1257: "No dais found in DT"
+ * otherwise).  The base kona.dtsi node has none; board files that use the
+ * upstream SM8250 machine add dai@N like this (qrb5165-rb5.dts:884-896).
+ */
+&q6asmdai {
+	dai@0 {
+		reg = <0>;
+	};
+
+	dai@1 {
+		reg = <1>;
+	};
+
+	dai@2 {
+		reg = <2>;
+	};
+};
