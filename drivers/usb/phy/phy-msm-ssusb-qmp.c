@@ -1088,8 +1088,22 @@ static void msm_ssphy_qmp_enable_clks(struct msm_ssphy_qmp *phy, bool on)
 		if (phy->cfg_ahb_clk)
 			clk_prepare_enable(phy->cfg_ahb_clk);
 
+		/*
+		 * alioth 6.1: kona-usb.dtsi dropped "pipe_clk_ext_src" (the
+		 * vendor HW clock USB3_PHY_WRAPPER_GCC_USB30_PIPE_CLK has no
+		 * 6.1 equivalent), so phy->pipe_clk_ext_src is NULL here.
+		 * clk_set_parent(mux, NULL) in 6.1 does not write the mux:
+		 * clk_core_set_parent_nolock() only calls ops->set_parent for a
+		 * non-NULL parent, so it merely orphans the clock in software.
+		 * The disable path below does select XO, so a later enable could
+		 * never get the PHY pipe back.  Only switch when both the mux
+		 * and its pipe source exist; otherwise leave the mux at its
+		 * reset selection (input 0 = PHY pipe).
+		 */
 		//select PHY pipe clock
-		clk_set_parent(phy->pipe_clk_mux, phy->pipe_clk_ext_src);
+		if (phy->pipe_clk_mux && phy->pipe_clk_ext_src)
+			clk_set_parent(phy->pipe_clk_mux,
+					phy->pipe_clk_ext_src);
 		clk_prepare_enable(phy->pipe_clk);
 		phy->clk_enabled = true;
 	}
@@ -1098,7 +1112,9 @@ static void msm_ssphy_qmp_enable_clks(struct msm_ssphy_qmp *phy, bool on)
 		clk_disable_unprepare(phy->pipe_clk);
 
 		//select XO instead of PHY pipe clock
-		clk_set_parent(phy->pipe_clk_mux, phy->ref_clk_src);
+		if (phy->pipe_clk_mux && phy->pipe_clk_ext_src &&
+				phy->ref_clk_src)
+			clk_set_parent(phy->pipe_clk_mux, phy->ref_clk_src);
 
 		if (phy->cfg_ahb_clk)
 			clk_disable_unprepare(phy->cfg_ahb_clk);
