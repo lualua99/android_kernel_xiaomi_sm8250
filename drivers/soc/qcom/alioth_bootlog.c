@@ -2157,6 +2157,78 @@ static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
 			    (loff_t)slot * ALIOTH_BLOCK_SIZE, rec);
 }
 
+/*
+ * CPU0's GICv3 redistributor, read from another CPU (ALIOTH_OPT_GICR_READ).
+ *
+ * The hang sampler has just seen CPU0 stop taking IPIs; these four reads say
+ * whether the interrupt controller is still presenting work to it:
+ *
+ *   GICR_WAKER      (RD_base + 0x0014)  ProcessorSleep/ChildrenAsleep
+ *   GICR_ISENABLER0 (SGI_base + 0x0100) which SGIs/PPIs are enabled
+ *   GICR_ISPENDR0   (SGI_base + 0x0200) which are pending right now
+ *   GICR_ICACTIVER0 (SGI_base + 0x0380) 1 = inactive, 0 = active (acked,
+ *                                       EOI not done yet)
+ *
+ * SGI_base is RD_base + 0x10000 (see gic_data_rdist_sgi_base()), and the DT
+ * gives CPU0's RD_base as 0x17a60000 with a 0x20000 stride (kona.dtsi).
+ * Steady state on this tree: WAKER = 0x00000000, ISENABLER0 = 0x400000ff
+ * (SGIs 0..7 from gic_smp_init() plus PPI 30, the virtual arch timer = hwirq
+ * 16 + 14, chosen by arch_timer_select_ppi() because there is no EL2).
+ * Reading another CPU's redistributor is legal, but a sleeping/off one may
+ * read back as zero; record the value, do not assume the expected one.
+ *
+ * Only the hang kthread calls this (process context), so ioremap() is fine;
+ * the mapping is made lazily, and a failure is reported once and given up.
+ */
+#define ALIOTH_GICR0_PHYS		0x17a60000UL
+#define ALIOTH_GICR0_MAP_LEN		0x20000UL	/* RD_base + SGI_base */
+#define ALIOTH_GICR0_WAKER_OFF		0x0014
+#define ALIOTH_GICR0_SGI_BASE		0x10000
+#define ALIOTH_GICR0_ISENABLER0_OFF	0x0100
+#define ALIOTH_GICR0_ISPENDR0_OFF	0x0200
+#define ALIOTH_GICR0_ICACTIVER0_OFF	0x0380
+#define ALIOTH_GICR0_MAX_PRINTS		24
+
+static void __iomem *alioth_gicr0_va;
+static bool alioth_gicr0_done;
+static unsigned int alioth_gicr0_prints;
+
+static u32 alioth_boot_ms(void);	/* defined further down */
+
+static void alioth_gicr0_probe(u32 seq)
+{
+	u32 waker, isen, ispend, iact;
+
+	if (alioth_gicr0_done)
+		return;
+	/* First miss at once, then one sample every 500 ms: the freeze window
+	 * is a few seconds wide and the 8 KiB text tail is precious. */
+	if (alioth_gicr0_prints && (seq % 5) != 0)
+		return;
+	if (alioth_gicr0_prints >= ALIOTH_GICR0_MAX_PRINTS)
+		return;
+	if (!alioth_gicr0_va) {
+		alioth_gicr0_va = ioremap(ALIOTH_GICR0_PHYS,
+					  ALIOTH_GICR0_MAP_LEN);
+		if (!alioth_gicr0_va) {
+			alioth_gicr0_done = true;
+			pr_err("alioth: gicr0 ioremap failed, giving up\n");
+			return;
+		}
+	}
+
+	waker = readl_relaxed(alioth_gicr0_va + ALIOTH_GICR0_WAKER_OFF);
+	isen = readl_relaxed(alioth_gicr0_va + ALIOTH_GICR0_SGI_BASE +
+			     ALIOTH_GICR0_ISENABLER0_OFF);
+	ispend = readl_relaxed(alioth_gicr0_va + ALIOTH_GICR0_SGI_BASE +
+			       ALIOTH_GICR0_ISPENDR0_OFF);
+	iact = readl_relaxed(alioth_gicr0_va + ALIOTH_GICR0_SGI_BASE +
+			     ALIOTH_GICR0_ICACTIVER0_OFF);
+	alioth_gicr0_prints++;
+	pr_err("alioth: gicr0 waker=%08x isen=%08x ispend=%08x iact=%08x t=%ums\n",
+	       waker, isen, ispend, iact, alioth_boot_ms());
+}
+
 static int alioth_hang_thread(void *unused)
 {
 	struct alioth_hang_area *a = alioth_hang_area();
@@ -2211,6 +2283,19 @@ static int alioth_hang_thread(void *unused)
 			line = (unsigned long)&c->miss;
 			line &= ~(unsigned long)(L1_CACHE_BYTES - 1);
 			dcache_clean_poc(line, line + L1_CACHE_BYTES);
+		}
+
+		/* CPU0 has stopped acknowledging IPIs: sample its redistributor
+		 * (opt bit 14) while the hang thread is still alive.  Only this
+		 * thread touches the mapping, so no lock is needed.  A miss that
+		 * clears (CPU0 answered again) restarts the print budget, so a
+		 * transient early miss cannot eat the 24 lines the real freeze
+		 * needs. */
+		if (alioth_opt(ALIOTH_OPT_GICR_READ)) {
+			if (miss_mask & BIT(0))
+				alioth_gicr0_probe(seq);
+			else
+				alioth_gicr0_prints = 0;
 		}
 
 		a->hdr.seq = seq;
@@ -7463,11 +7548,20 @@ static void alioth_tz_log_capture_one(const char *tag,
 	static char buf[ALIOTH_TZLOG_CHUNK];
 	int n;
 
-	if (*printed >= ALIOTH_TZLOG_MAX_PRINTED)
-		return;
-
+	/*
+	 * Poll even after the ring-text budget is spent.  The tzdiag/psci
+	 * counter lines ("alioth: tzdiag: ...") are printed by the poller
+	 * itself (alioth_tz_log_poll() -> tzdbg_live_scan()), not returned
+	 * here, so the old early return cut exactly the window that matters:
+	 * measured 2026-12-27, the 256 KiB of ring text ran out at ~115 s
+	 * while CPU0 stopped at ~137 s.  The budget now limits only the ring
+	 * text, which is what *printed counts; the counters keep coming.
+	 */
 	n = poll(buf, sizeof(buf) - 1);
 	if (n <= 0)
+		return;
+
+	if (*printed >= ALIOTH_TZLOG_MAX_PRINTED)
 		return;
 
 	if ((u32)n > ALIOTH_TZLOG_MAX_PRINTED - *printed) {

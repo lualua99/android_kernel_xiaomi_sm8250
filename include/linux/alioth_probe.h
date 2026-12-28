@@ -70,12 +70,23 @@ struct task_struct;
  * instrument what kills the boot". */
 #define ALIOTH_OPT_NO_PAYLOAD		(1U << 12)
 /*
+ * Read CPU0's GICv3 redistributor from the hang thread once CPU0 stops
+ * acknowledging IPIs, and print one "alioth: gicr0 ..." line (WAKER,
+ * ISENABLER0, ISPENDR0, ICACTIVER0).  This is the split between the two
+ * remaining mechanisms: an IRQ-off CPU leaves its redistributor awake with
+ * the timer PPI pending (P1), while a redistributor that went to sleep or a
+ * PPI that got disabled is P2.  Off by default: this is the first MMIO read
+ * of the GICR from this file, and a read of a redistributor whose power
+ * domain is off is not free.
+ */
+#define ALIOTH_OPT_GICR_READ		(1U << 14)
+/*
  * Bits 13/14 used to be the SMMU_USFCFG0/1 A/B for forcing the GMU off the
  * GPU SMMU through sCR0.USFCFG.  MEASURED: USFCFG is locked at 1 -- a write of
  * 0x230000 reads back 0x230400 -- so both variants ended up in the same place
  * ("physical addresses through bypass" is not a thing on this hardware) and
  * the experiment is closed.  Bit 13 is reclaimed for ALIOTH_OPT_GPU_IOMMU
- * below; bit 14 stays free.
+ * below; bit 14 is reclaimed for ALIOTH_OPT_GICR_READ above.
  */
 /* Overwrite the CM3 ITCM with a stub before the release.  The current stub
  * writes its own control word into DTCM, then reads ITCM, DTCM and the GMU
