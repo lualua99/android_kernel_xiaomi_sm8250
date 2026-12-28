@@ -2171,9 +2171,11 @@ static void alioth_hang_publish(const struct alioth_hang_area *a, u32 seq,
  *
  * SGI_base is RD_base + 0x10000 (see gic_data_rdist_sgi_base()), and the DT
  * gives CPU0's RD_base as 0x17a60000 with a 0x20000 stride (kona.dtsi).
- * Steady state on this tree: WAKER = 0x00000000, ISENABLER0 = 0x400000ff
- * (SGIs 0..7 from gic_smp_init() plus PPI 30, the virtual arch timer = hwirq
- * 16 + 14, chosen by arch_timer_select_ppi() because there is no EL2).
+ * Steady state on this tree: WAKER = 0x00000000, ISENABLER0 = 0x080000ff
+ * (SGIs 0..7 from gic_smp_init() plus PPI 11 = hwirq 16 + 11 = 27, the
+ * virtual arch timer: the DT timer interrupts are PPI 13/14/11/12 and
+ * arch_timer_select_ppi() picks ARCH_TIMER_VIRT_PPI when there is no EL2;
+ * the boot banner says "virt/virt").  So the timer bit is bit27, not bit30.
  * Reading another CPU's redistributor is legal, but a sleeping/off one may
  * read back as zero; record the value, do not assume the expected one.
  *

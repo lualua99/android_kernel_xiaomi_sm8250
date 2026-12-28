@@ -833,6 +833,8 @@ static int pm8008_register_ldo(struct pm8008_regulator *pm8008_reg,
 	}
 
 	if (pm8008_reg->enable_ocp_broadcast) {
+		INIT_WORK(&pm8008_reg->notify_clients_work,
+				notify_clients_work);
 		pm8008_reg->nb.notifier_call = pm8008_ldo_cb;
 		rc = devm_regulator_register_notifier(pm8008_reg->en_supply,
 						 &pm8008_reg->nb);
@@ -841,8 +843,6 @@ static int pm8008_register_ldo(struct pm8008_regulator *pm8008_reg,
 				rc);
 			return rc;
 		}
-		INIT_WORK(&pm8008_reg->notify_clients_work,
-				notify_clients_work);
 	}
 
 	pr_debug("%s regulator registered\n", name);
@@ -1065,6 +1065,8 @@ static int pm8008_chip_probe(struct platform_device *pdev)
 			return rc;
 		}
 	}
+
+	platform_set_drvdata(pdev, chip);
 
 	pr_debug("PM8008 chip registered\n");
 	return 0;

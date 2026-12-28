@@ -197,6 +197,11 @@ static const struct clk_parent_data gcc_parent_data_5[] = {
  * resolved to -ENOENT.  Parent 0 is the PHY's pipe output (the 4.19 HW
  * clock USB3_PHY_WRAPPER_GCC_USB30_PIPE_CLK / USB3_UNI_PHY_SEC_GCC_USB30_
  * PIPE_CLK), 1 is the test clock and 2 is XO; same layout as 4.19.
+ * 4.19 provided parents 0/1 as gcc-kona clk_dummy objects; 6.1 has no
+ * clk_dummy, so those two names have no provider here and the mux stays
+ * orphan (clk core tolerates it; the PHY driver guards its clk_set_parent
+ * calls on pipe_clk_ext_src, see phy-msm-ssusb-qmp.c).  Parent 2 (bi_tcxo)
+ * resolves, so the mux is not enabled from this driver.
  */
 static const struct parent_map gcc_parent_map_6[] = {
 	{ P_USB3_PHY_WRAPPER_GCC_USB30_PIPE_CLK, 0 },
