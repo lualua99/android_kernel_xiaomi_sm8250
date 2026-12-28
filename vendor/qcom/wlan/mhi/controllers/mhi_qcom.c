@@ -878,9 +878,17 @@ static struct pci_device_id mhi_pcie_device_id[] = {
 	{PCI_DEVICE(MHI_PCIE_VENDOR_ID, 0x0301)},
 	{PCI_DEVICE(MHI_PCIE_VENDOR_ID, 0x0302)},
 	{PCI_DEVICE(MHI_PCIE_VENDOR_ID, 0x0303)},
-	{PCI_DEVICE(MHI_PCIE_VENDOR_ID, 0x0304)},
+	/*
+	 * alioth 6.1: 0x0304 and 0x0306 are deliberately NOT listed here.  They
+	 * are the SDX55M/modem MHI devices that upstream drivers/bus/mhi/host/
+	 * pci_generic.c also claims; QRTR-MHI rides the upstream mhi bus
+	 * (net/qrtr/mhi.c matches channel "IPCR"), so the modem must bind
+	 * mhi-pci-generic.  Letting this vendor driver claim 0306 makes which
+	 * one binds depend on link order and can leave QRTR with no device.
+	 * WLAN (cnss2) uses its own pci_driver and of_register_mhi_controller(),
+	 * not this id table, so it does not need these two entries.
+	 */
 	{PCI_DEVICE(MHI_PCIE_VENDOR_ID, 0x0305)},
-	{PCI_DEVICE(MHI_PCIE_VENDOR_ID, 0x0306)},
 	{PCI_DEVICE(MHI_PCIE_VENDOR_ID, MHI_PCIE_DEBUG_ID)},
 	{0},
 };
