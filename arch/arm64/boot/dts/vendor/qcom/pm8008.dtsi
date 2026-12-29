@@ -56,17 +56,17 @@ pm8008_9: qcom,pm8008@9 {
 	#size-cells = <0>;
 
 	/*
-	 * alioth 6.1: no pinctrl-0 here.  It pointed at pm8008_gpio1_active under
-	 * pm8008@8/pinctrl@c000; that node is now matched by pinctrl-spmi-gpio
-	 * (compatible qcom,pm8008-gpio + i2c-pmic parent, see the driver), so the
-	 * permanent defer described in fa32c6a47 is gone.  The state itself is
-	 * still left off on purpose: applying it makes pm8008@9 wait for
-	 * pm8008@8's gpio pctldev across two i2c devices, and whether the
-	 * pm8008 GPIO1 pad accepts this config is only provable on hardware.  To
-	 * restore (only after checking the pm8008@9 probe in dmesg):
-	 *   pinctrl-names = "default";
-	 *   pinctrl-0 = <&pm8008_gpio1_active>;
+	 * alioth 6.1: restored the vendor pinctrl-0 (same as alioth-4.19
+	 * pm8008.dtsi:56-57).  The state lives under pm8008@8/pinctrl@c000,
+	 * which 9e9170c40 now binds behind qcom,i2c-pmic; pm8008@8 is the first
+	 * i2c client and populates that child in i2c_pmic_probe(), so
+	 * pinctrl_bind_pins() on pm8008@9 either finds the pctldev or defers
+	 * (-EPROBE_DEFER from dt_to_map_one_config, CONFIG_MODULES=y) and is
+	 * retried.  All state properties are handled by pmic_gpio_config_set().
+	 * Not device-tested on 6.1 yet.
 	 */
+	pinctrl-names = "default";
+	pinctrl-0 = <&pm8008_gpio1_active>;
 
 	pm8008_regulators: qcom,pm8008-regulator {
 		compatible = "qcom,pm8008-regulator";
