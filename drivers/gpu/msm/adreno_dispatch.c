@@ -2344,6 +2344,9 @@ static int dispatcher_do_fault(struct adreno_device *adreno_dev)
 	if (fault == 0)
 		return 0;
 
+	/* alioth 6.1: dump the opt-bit2 ioctl ring before the snapshot. */
+	alioth_kgsl_ioctl_ring_dump("fault");
+
 	mutex_lock(&device->mutex);
 
 	/*

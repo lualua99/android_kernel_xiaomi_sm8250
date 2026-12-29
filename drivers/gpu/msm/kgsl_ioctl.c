@@ -4,6 +4,8 @@
  */
 
 #include <linux/alioth_probe.h>
+#include <linux/sched/clock.h>
+#include <linux/time.h>
 
 #include "kgsl_device.h"
 #include "kgsl_sync.h"
@@ -164,6 +166,87 @@ long kgsl_ioctl_helper(struct file *filep, unsigned int cmd, unsigned long arg,
 	return ret;
 }
 
+/*
+ * alioth 6.1: ring buffer of the last ALIOTH_KGSL_RING_MAX ioctl calls.
+ *
+ * Only opt bit2 (ALIOTH_OPT_KGSL_VERBOSE) fills it.  The 96-line trace
+ * budget in drivers/soc/qcom/alioth_bootlog.c is spent within 0.2-0.4 s of
+ * the first kgsl open, so it cannot say whether anything reached the GPU in
+ * the 12.8-13.6 s window before the CPU0 stall.  This ring keeps the most
+ * recent calls (unsampled, with a ms timestamp on the same clock printk
+ * uses) and prints nothing by itself: alioth_kgsl_ioctl_ring_dump() is
+ * called when the GPU goes to slumber (kgsl_idle_check) and when it faults
+ * (dispatcher_do_fault).  Default boots (bit2 clear) never touch it.
+ */
+#define ALIOTH_KGSL_RING_MAX	32
+
+struct alioth_kgsl_ring_entry {
+	u64 ms;			/* local_clock()/NSEC_PER_MSEC */
+	unsigned int nr;
+	int ret;
+	int pid;
+	char comm[TASK_COMM_LEN];
+};
+
+static struct alioth_kgsl_ring_entry alioth_kgsl_ring[ALIOTH_KGSL_RING_MAX];
+/* total records ever added (also the next slot index); 0 = empty */
+static unsigned int alioth_kgsl_ring_total;
+/* records already printed by the last dump */
+static unsigned int alioth_kgsl_ring_dumped;
+
+static void alioth_kgsl_ioctl_ring_add(unsigned int nr, long ret)
+{
+	struct alioth_kgsl_ring_entry *e;
+	unsigned int idx = alioth_kgsl_ring_total % ALIOTH_KGSL_RING_MAX;
+
+	e = &alioth_kgsl_ring[idx];
+	e->ms = local_clock() / NSEC_PER_MSEC;
+	e->nr = nr;
+	e->ret = (int)ret;
+	e->pid = task_pid_nr(current);
+	memcpy(e->comm, current->comm, TASK_COMM_LEN);
+	e->comm[TASK_COMM_LEN - 1] = '\0';
+	/*
+	 * Plain increment: a racing pair can drop one record, which is fine
+	 * for a diagnostic ring and avoids a locked op per ioctl.
+	 */
+	alioth_kgsl_ring_total++;
+}
+
+/*
+ * Print the records added since the last dump, never more than the ring
+ * holds.  Called from the idle (slumber) path and the fault path; a no-op
+ * unless bit2 is set and something new arrived, so a boot without bit2 or
+ * an idle GPU prints nothing at all.
+ */
+void alioth_kgsl_ioctl_ring_dump(const char *why)
+{
+	unsigned int total = READ_ONCE(alioth_kgsl_ring_total);
+	unsigned int start, i;
+
+	if (!ALIOTH_OPT(ALIOTH_OPT_KGSL_VERBOSE))
+		return;
+	if (total == alioth_kgsl_ring_dumped)
+		return;
+
+	start = alioth_kgsl_ring_dumped;
+	if (total - start > ALIOTH_KGSL_RING_MAX)
+		start = total - ALIOTH_KGSL_RING_MAX;
+
+	pr_info("alioth: kgsl ring %s total=%u from=%u to=%u\n",
+		why ? why : "?", total, start, total - 1);
+
+	for (i = start; i < total; i++) {
+		struct alioth_kgsl_ring_entry *e =
+			&alioth_kgsl_ring[i % ALIOTH_KGSL_RING_MAX];
+
+		pr_info("alioth: kgsl ring ms=%llu nr=%u ret=%d pid=%d comm=%s\n",
+			e->ms, e->nr, e->ret, e->pid, e->comm);
+	}
+
+	alioth_kgsl_ring_dumped = total;
+}
+
 long kgsl_ioctl(struct file *filep, unsigned int cmd, unsigned long arg)
 {
 	struct kgsl_device_private *dev_priv = filep->private_data;
@@ -190,6 +273,13 @@ long kgsl_ioctl(struct file *filep, unsigned int cmd, unsigned long arg)
 	 * ret is long and _IOC_NR() is unsigned int, matching the probe.
 	 */
 	ALIOTH_KGSL_IOCTL(_IOC_NR(cmd), ret);
+
+	/*
+	 * alioth 6.1: keep the last calls for the idle/fault ring dump, only
+	 * on bit2 (KGSL_VERBOSE) boots.  Prints nothing here.
+	 */
+	if (ALIOTH_OPT(ALIOTH_OPT_KGSL_VERBOSE))
+		alioth_kgsl_ioctl_ring_add(_IOC_NR(cmd), ret);
 
 	return ret;
 }

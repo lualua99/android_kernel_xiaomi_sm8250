@@ -428,6 +428,14 @@ long kgsl_ioctl_gpuobj_import(struct kgsl_device_private *dev_priv,
 					unsigned int cmd, void *data);
 long kgsl_ioctl_gpuobj_sync(struct kgsl_device_private *dev_priv,
 					unsigned int cmd, void *data);
+
+/*
+ * alioth 6.1: ring buffer of the last ioctl calls, kept only for opt bit2
+ * (ALIOTH_OPT_KGSL_VERBOSE).  Filled in kgsl_ioctl.c and dumped from the
+ * idle (slumber) and fault paths; a no-op when bit2 is clear.
+ */
+void alioth_kgsl_ioctl_ring_dump(const char *why);
+
 long kgsl_ioctl_gpu_command(struct kgsl_device_private *dev_priv,
 				unsigned int cmd, void *data);
 long kgsl_ioctl_gpuobj_set_info(struct kgsl_device_private *dev_priv,

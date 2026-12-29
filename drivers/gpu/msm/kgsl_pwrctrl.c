@@ -2637,6 +2637,14 @@ done:
 					jiffies +
 					device->pwrctrl.interval_timeout);
 	}
+	/*
+	 * alioth 6.1: the GPU went to slumber (or stayed there) - dump the
+	 * ioctl ring kept for opt bit2.  A no-op unless bit2 is set and new
+	 * records arrived since the last dump.
+	 */
+	if (device->state == KGSL_STATE_SLUMBER)
+		alioth_kgsl_ioctl_ring_dump("slumber");
+
 	kgsl_pwrscale_update(device);
 	mutex_unlock(&device->mutex);
 }
