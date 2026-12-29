@@ -44,6 +44,7 @@
 #include <linux/processor.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
+#include <linux/smp.h>	/* smp_call_function_single(), IPI ping */
 #include <linux/string.h>
 #include <linux/sched/signal.h>	/* send_sig, for_each_process */
 #include <linux/uaccess.h>
@@ -2231,6 +2232,103 @@ static void alioth_gicr0_probe(u32 seq)
 	       waker, isen, ispend, iact, alioth_boot_ms());
 }
 
+/*
+ * CPU0 IPI ping (opt bit14, one shot).
+ *
+ * The GICR reads above say what the interrupt controller is presenting to
+ * CPU0; they cannot say whether CPU0 would take an interrupt that reaches
+ * it.  Send one asynchronous IPI to CPU0 and watch a flag the callback sets:
+ * an ack means CPU0 still takes interrupts, so a freeze with pending timer
+ * work is in the timer/clock or delivery path (or CPU0 was in WFI and this
+ * IPI woke it); no ack after 200 ms means CPU0 is not taking IPIs at all
+ * (IRQ-off spin or a dead core).  Read together with gicr0 ispend/isen.
+ *
+ * This must be one-shot.  smp_call_function_single(wait=0) queues the
+ * caller's per-CPU csd_data and returns; if CPU0 never executes it, that
+ * CSD stays queued and every later wait=0 call on the same CPU spins in
+ * csd_lock() -- so never call this from a normal path, only from the hang
+ * kthread once CPU0 has missed two consecutive beats.
+ *
+ * The poll is non-blocking: it rides the 100 ms sampler beat and expires at
+ * a 200 ms deadline (alioth_boot_ms(), jiffies based), so the sampler
+ * neither sleeps (a sleeping thread is never woken on this port) nor adds
+ * a long udelay/busy wait.  t= uses alioth_boot_ms() like gicr0/ctx;
+ * silent= is CNTVCT-derived time since CPU0's last ack (alioth_hang_now()
+ * minus cpu[0].t_ns), i.e. how long CPU0 has been silent at report time.
+ */
+#define ALIOTH_IPI0_TIMEOUT_MS	200
+
+static atomic_t alioth_ipi0_acked = ATOMIC_INIT(0);
+static bool alioth_ipi0_tried;
+static bool alioth_ipi0_pending;
+static u32 alioth_ipi0_sent_ms;
+static u32 alioth_ipi0_deadline_ms;
+static u64 alioth_ipi0_sent_cyc;
+
+static void alioth_ipi0_fn(void *unused)
+{
+	atomic_set(&alioth_ipi0_acked, 1);
+}
+
+static u32 alioth_ipi0_silent_ms(void)
+{
+	struct alioth_hang_area *a = alioth_hang_area();
+	u64 last = READ_ONCE(a->cpu[0].t_ns);
+	u64 now;
+
+	if (!last)
+		return 0;
+	now = alioth_hang_now();
+	if (now <= last)
+		return 0;
+	return (u32)div_u64(now - last, 1000000ULL);
+}
+
+static void alioth_ipi0_report(int err, bool acked, bool timeout, u32 miss)
+{
+	u32 now = alioth_boot_ms();
+	u64 cyc = read_sysreg(cntvct_el0) - alioth_ipi0_sent_cyc;
+
+	pr_err("alioth: ipi0 sent=%d err=%d acked=%d timeout=%d wait=%ums silent=%ums cntvct_delta=%llu miss=%u t=%ums\n",
+	       err == 0, err, acked, timeout, now - alioth_ipi0_sent_ms,
+	       alioth_ipi0_silent_ms(), (unsigned long long)cyc, miss, now);
+}
+
+static void alioth_ipi0_send(u32 miss)
+{
+	int ret;
+
+	if (alioth_ipi0_tried)
+		return;
+	alioth_ipi0_tried = true;
+	atomic_set(&alioth_ipi0_acked, 0);
+	alioth_ipi0_sent_ms = alioth_boot_ms();
+	alioth_ipi0_deadline_ms = alioth_ipi0_sent_ms + ALIOTH_IPI0_TIMEOUT_MS;
+	alioth_ipi0_sent_cyc = read_sysreg(cntvct_el0);
+
+	/* wait=0: never block the sampler on a CPU that may not take it. */
+	ret = smp_call_function_single(0, alioth_ipi0_fn, NULL, 0);
+	if (ret) {
+		alioth_ipi0_report(ret, false, false, miss);
+		return;
+	}
+	alioth_ipi0_pending = true;
+}
+
+static void alioth_ipi0_poll(u32 miss)
+{
+	bool acked;
+
+	if (!alioth_ipi0_pending)
+		return;
+	acked = atomic_read(&alioth_ipi0_acked) != 0;
+	if (!acked &&
+	    (s32)(alioth_boot_ms() - alioth_ipi0_deadline_ms) < 0)
+		return;
+	alioth_ipi0_pending = false;
+	alioth_ipi0_report(0, acked, !acked, miss);
+}
+
 static int alioth_hang_thread(void *unused)
 {
 	struct alioth_hang_area *a = alioth_hang_area();
@@ -2294,10 +2392,19 @@ static int alioth_hang_thread(void *unused)
 		 * transient early miss cannot eat the 24 lines the real freeze
 		 * needs. */
 		if (alioth_opt(ALIOTH_OPT_GICR_READ)) {
-			if (miss_mask & BIT(0))
+			if (miss_mask & BIT(0)) {
+				u32 miss0;
+
 				alioth_gicr0_probe(seq);
-			else
+				/* One-shot IPI ping after two consecutive
+				 * missed beats (~200 ms): a single transient
+				 * miss must not consume the CSD slot. */
+				miss0 = READ_ONCE(a->cpu[0].miss);
+				if (miss0 >= 2)
+					alioth_ipi0_send(miss0);
+			} else {
 				alioth_gicr0_prints = 0;
+			}
 		}
 
 		a->hdr.seq = seq;
@@ -2334,6 +2441,12 @@ static int alioth_hang_thread(void *unused)
 		 * CPU was when the machine stopped.
 		 */
 		alioth_hang_publish(a, seq, miss_mask);
+
+		/* Report the one-shot CPU0 IPI ping (opt bit14) as soon as
+		 * the ack is visible, or at its 200 ms deadline.  The send
+		 * happened above; the first poll here is a few ms later (after
+		 * the partition write) and later polls ride the 100 ms beat. */
+		alioth_ipi0_poll(READ_ONCE(a->cpu[0].miss));
 
 		alioth_spin_ms(ALIOTH_HANG_PERIOD_MS);
 	}
