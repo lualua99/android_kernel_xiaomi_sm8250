@@ -13,6 +13,7 @@
 #include <linux/device.h>
 #include <linux/mhi.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
 #include <linux/timer.h>
@@ -858,6 +859,27 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	mhi_cntrl->iova_stop = (dma_addr_t)DMA_BIT_MASK(info->dma_data_width);
 	mhi_cntrl->fw_image = info->fw;
 	mhi_cntrl->edl_image = info->edl;
+
+	/*
+	 * alioth 6.1: the SDX55M firmware on Android lives in the modem
+	 * partition as /vendor/firmware_mnt/image/sdx55m/sbl1.mbn, i.e. without
+	 * the upstream "qcom/" prefix.  The 4.19 vendor MHI driver used
+	 * "sdx55m/sbl1.mbn" too (alioth-4.19 drivers/bus/mhi/controllers/
+	 * mhi_qcom.c:27).  The 6.1 firmware loader searches
+	 * /vendor/firmware_mnt/image/ and falls back to ueventd (which has
+	 * /firmware/image/ in firmware_directories), so the vendor name
+	 * resolves; "qcom/sdx55m/sbl1.mbn" does not exist on any search path.
+	 * These images are only requested when the modem reports PBL/EDL
+	 * (MHI_FW_LOAD_CAPABLE, host/internal.h:60); a modem already booted
+	 * to AMSS by the bootloader never requests them.  Restrict the
+	 * override to the generic QCOM SDX55M info on kona so other SDX55
+	 * boards keep the upstream linux-firmware path.
+	 */
+	if (info == &mhi_qcom_sdx55_info &&
+	    of_machine_is_compatible("qcom,kona")) {
+		mhi_cntrl->fw_image = "sdx55m/sbl1.mbn";
+		mhi_cntrl->edl_image = "sdx55m/edl.mbn";
+	}
 
 	mhi_cntrl->read_reg = mhi_pci_read_reg;
 	mhi_cntrl->write_reg = mhi_pci_write_reg;
