@@ -2812,6 +2812,61 @@ static int _init(struct kgsl_device *device)
 	return status;
 }
 
+/*
+ * alioth 6.1 (2026-12-29): one-shot ACTIVE-state DCVS vote probe.
+ *
+ * Bit 31 (DCVS_NO_ACTIVE) drops HFI votes only while device->state is
+ * KGSL_STATE_ACTIVE.  Since bit13 (S1 page tables) the simple_ondemand
+ * governor never raises the GPU level on this tree: all 11 dumps from
+ * 12-25..12-26 have zero "DIAG dcvs ... state=2" lines, so bit31 is
+ * dormant and its A/B has no judge (audits/gpu-hfi-20261227 §3/§9).
+ *
+ * With ALIOTH_OPT_DCVS_ACTIVE_PROBE set, the first _wake() that lands in
+ * ACTIVE asks for the maximum power level once.  kgsl_pwrctrl_pwrlevel_change()
+ * then calls gmu_core_dcvs_set() with state=2, exactly the message bit31
+ * suppresses (bit31 on: "DIAG dcvs no-active"; bit31 off: "DIAG dcvs ...
+ * state=2" over HFI, or "DIAG dcvs active-oob" with bit21).
+ *
+ * RISK: if the CM3 does not ACK an ACTIVE-state vote (the open question),
+ * the 100 ms HFI timeout path runs: snapshot + ADRENO_GMU_FAULT +
+ * dispatcher recovery.  Use only in a diagnostic slot.
+ *
+ * _wake() is called with device->mutex held (kgsl_pwrctrl_change_state),
+ * so a plain static flag is enough for the one-shot.
+ */
+static bool alioth_dcvs_active_probe_done;
+
+static void alioth_dcvs_active_probe(struct kgsl_device *device)
+{
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	unsigned int target;
+
+	if (!ALIOTH_OPT(ALIOTH_OPT_DCVS_ACTIVE_PROBE) ||
+			alioth_dcvs_active_probe_done)
+		return;
+
+	alioth_dcvs_active_probe_done = true;
+	target = pwr->max_pwrlevel;
+
+	/*
+	 * kgsl_pwrctrl_pwrlevel_change() returns without a vote when the
+	 * requested level equals the current one.  The DT initial level is not
+	 * max, but if it ever is, set GMU_DCVS_REPLAY so gmu_core_dcvs_set()
+	 * sends the vote anyway (it clears the flag after the vote).
+	 */
+	if (pwr->active_pwrlevel == target)
+		set_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
+
+	dev_info(device->dev,
+		"DIAG dcvs active-probe: opt=0x%08x state=%u active=%u target=%u max=%u min=%u replay=%d comm=%s pid=%d\n",
+		ALIOTH_OPT_BITS(), device->state, pwr->active_pwrlevel,
+		target, pwr->max_pwrlevel, pwr->min_pwrlevel,
+		test_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags),
+		current->comm, current->pid);
+
+	kgsl_pwrctrl_pwrlevel_change(device, target);
+}
+
 /**
  * _wake() - Power up the GPU from a slumber state
  * @device - Pointer to the kgsl_device struct
@@ -2885,6 +2940,9 @@ static int _wake(struct kgsl_device *device)
 		status = -EINVAL;
 		break;
 	}
+	/* alioth 6.1: one-shot ACTIVE-state DCVS vote, opt bit28. */
+	if (!status && device->state == KGSL_STATE_ACTIVE)
+		alioth_dcvs_active_probe(device);
 	return status;
 }
 

@@ -158,12 +158,36 @@ struct task_struct;
  *          without the SError can be told apart from one that panicked
  *   bit28  run regulator cleanup in log-only mode: enumerate and print
  *          the regulators it would disable, but do not call
- *          _regulator_do_disable()
+ *          _regulator_do_disable()  [retired 2026-12-29; see below]
  */
 #define ALIOTH_OPT_NO_REG_CLEANUP	(1U << 25)
 #define ALIOTH_OPT_NO_BUFIO_WORK	(1U << 26)
 #define ALIOTH_OPT_AUTO_EXIT		(1U << 27)
-#define ALIOTH_OPT_REG_CLEANUP_LOG_ONLY	(1U << 28)
+/*
+ * 2026-12-29: the 31.6 s SError root cause is closed (f68943219) and the
+ * bit28 A/B (R3 opt=18000400, 12-20) has no remaining users.  bit28 is
+ * reclaimed for ALIOTH_OPT_DCVS_ACTIVE_PROBE below; the old macro stays
+ * defined as 0 so drivers/regulator/core.c still compiles and its check is
+ * dead (ALIOTH_OPT(0) is always false).
+ */
+#define ALIOTH_OPT_REG_CLEANUP_LOG_ONLY	0U
+/*
+ * Bit 28 (reclaimed from the retired REG_CLEANUP_LOG_ONLY): one-shot
+ * ACTIVE-state DCVS vote probe for the bit31 A/B.
+ *
+ * Since bit13 (S1 page tables) every dump has zero "DIAG dcvs ... state=2"
+ * lines: the simple_ondemand governor never raises the level, so bit31
+ * (DCVS_NO_ACTIVE) is dormant and its A/B cannot be judged (gpu-hfi audit
+ * §3/§9).  With this bit set, the first _wake() that lands in ACTIVE asks
+ * for pwr->max_pwrlevel once; gmu_core_dcvs_set() then emits a state=2 vote
+ * that bit31 drops ("DIAG dcvs no-active") or that goes over HFI
+ * ("DIAG dcvs ... state=2") in the bit31-off slot.
+ *
+ * RISK: if the CM3 does not ACK an ACTIVE vote, the 100 ms HFI timeout path
+ * (snapshot + ADRENO_GMU_FAULT + dispatcher recovery) runs.  Diagnostic
+ * slot only.
+ */
+#define ALIOTH_OPT_DCVS_ACTIVE_PROBE	(1U << 28)
 /*
  * Bit 29: route the GPU's own stream IDs through the qsmmuv500 stream table
  * with S2CR.TYPE=BYPASS (gfx3d_user SID 0 mask 0x401, gfx3d_secure SID 2
