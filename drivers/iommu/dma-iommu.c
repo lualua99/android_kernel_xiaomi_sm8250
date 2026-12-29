@@ -23,6 +23,7 @@
 #include <linux/memremap.h>
 #include <linux/mm.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/of_iommu.h>
 #include <linux/pci.h>
 #include <linux/scatterlist.h>
@@ -1655,6 +1656,78 @@ static const struct dma_map_ops iommu_dma_ops = {
 	.max_mapping_size       = iommu_dma_max_mapping_size,
 };
 
+#ifdef CONFIG_OF
+/*
+ * alioth: 4.19 (arch/arm64/mm/dma-mapping.c) honoured the vendor
+ * "qcom,iommu-dma-addr-pool" property and narrowed a device's IOVA window to
+ * it.  The 6.1 generic DMA-IOMMU glue dropped that, so context banks with a
+ * fixed firmware/shared carveout would get the default 32-bit window.
+ * Read the pool from the device node, or from the node named by its
+ * "qcom,iommu-group" phandle, exactly as the 4.19 code did.
+ */
+static int iommu_dma_parse_addr_pool(struct device *dev,
+				     struct device_node *np,
+				     u64 *base, u64 *size)
+{
+	const __be32 *ranges;
+	int len, naddr, nsize;
+
+	ranges = of_get_property(np, "qcom,iommu-dma-addr-pool", &len);
+	if (!ranges)
+		return -ENOENT;
+
+	len /= sizeof(*ranges);
+	naddr = of_n_addr_cells(np);
+	nsize = of_n_size_cells(np);
+	if (!naddr || !nsize || len < naddr + nsize) {
+		dev_err(dev, "Invalid qcom,iommu-dma-addr-pool\n");
+		return -EINVAL;
+	}
+
+	*base = of_read_number(ranges, naddr);
+	*size = of_read_number(ranges + naddr, nsize);
+	return 0;
+}
+
+static bool iommu_dma_get_qcom_addr_pool(struct device *dev, u64 *base,
+					 u64 *limit)
+{
+	struct device_node *group;
+	u64 pool_base, pool_size;
+	int ret;
+
+	if (!dev->of_node)
+		return false;
+
+	group = of_parse_phandle(dev->of_node, "qcom,iommu-group", 0);
+	if (group) {
+		ret = iommu_dma_parse_addr_pool(dev, group, &pool_base,
+						&pool_size);
+		of_node_put(group);
+	} else {
+		ret = iommu_dma_parse_addr_pool(dev, dev->of_node, &pool_base,
+						&pool_size);
+	}
+	if (ret)
+		return false;
+
+	if (!pool_size || pool_base + pool_size - 1 < pool_base) {
+		dev_err(dev, "Invalid qcom,iommu-dma-addr-pool base/size\n");
+		return false;
+	}
+
+	*base = pool_base;
+	*limit = pool_base + pool_size - 1;
+	return true;
+}
+#else
+static inline bool iommu_dma_get_qcom_addr_pool(struct device *dev, u64 *base,
+						 u64 *limit)
+{
+	return false;
+}
+#endif
+
 /*
  * The IOMMU core code allocates the default DMA domain, which the underlying
  * IOMMU driver needs to support via the dma-iommu layer.
@@ -1671,8 +1744,20 @@ void iommu_setup_dma_ops(struct device *dev, u64 dma_base, u64 dma_limit)
 	 * underlying IOMMU driver needs to support via the dma-iommu layer.
 	 */
 	if (iommu_is_dma_domain(domain)) {
+		bool has_pool;
+
+		has_pool = iommu_dma_get_qcom_addr_pool(dev, &dma_base,
+							&dma_limit);
 		if (iommu_dma_init_domain(domain, dma_base, dma_limit, dev))
 			goto out_err;
+		/*
+		 * 6.1 caps IOVA allocations with the device mask and
+		 * bus_dma_limit, not 4.19's iovad->end_pfn; apply the pool end
+		 * only after the domain initialised successfully.
+		 */
+		if (has_pool && (!dev->bus_dma_limit ||
+				 dma_limit < dev->bus_dma_limit))
+			dev->bus_dma_limit = dma_limit;
 		dev->dma_ops = &iommu_dma_ops;
 	}
 
