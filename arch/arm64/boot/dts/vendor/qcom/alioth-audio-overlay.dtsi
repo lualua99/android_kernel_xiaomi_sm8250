@@ -108,13 +108,62 @@
  *
  * Only the front-end links are added for now: they bind to q6asmdai once
  * ADSP/APR are up and need no codec.  The codec/macro/SWR/LPI-pinctrl nodes
- * are added in the block below; BE dai-links and audio-routing are the next
- * step (see audits/audio-followup-20261228/README.md).
+ * are added in the block below; the BE links and audio-routing only use
+ * widgets that exist in those 6.1 drivers (no WSA/cs35l41 widgets here;
+ * alioth drives its speakers with cs35l41, not WSA881x).
  */
 &soc {
 	alioth_snd: sound {
 		compatible = "qcom,sm8250-sndcard";
 		model = "kona-alioth-snd-card";
+
+		audio-routing =
+			"AMIC1", "MIC BIAS1",
+			"MIC BIAS1", "Analog Mic1",
+			"AMIC2", "MIC BIAS2",
+			"MIC BIAS2", "Analog Mic2",
+			"AMIC3", "MIC BIAS3",
+			"MIC BIAS3", "Analog Mic3",
+			"AMIC4", "MIC BIAS3",
+			"MIC BIAS3", "Analog Mic4",
+			"AMIC5", "MIC BIAS4",
+			"MIC BIAS4", "Analog Mic5",
+			"IN1_HPHL", "HPHL_OUT",
+			"IN2_HPHR", "HPHR_OUT",
+			"IN3_AUX", "AUX_OUT",
+			"TX SWR_ADC0", "ADC1_OUTPUT",
+			"TX SWR_ADC1", "ADC2_OUTPUT",
+			"TX SWR_ADC2", "ADC3_OUTPUT",
+			"TX SWR_ADC3", "ADC4_OUTPUT",
+			"RX_TX DEC0_INP", "TX DEC0 MUX",
+			"RX_TX DEC1_INP", "TX DEC1 MUX",
+			"RX_TX DEC2_INP", "TX DEC2 MUX",
+			"RX_TX DEC3_INP", "TX DEC3 MUX",
+			"VA_AIF1 CAP", "VA_SWR_CLK",
+			"VA_AIF2 CAP", "VA_SWR_CLK",
+			"VA_AIF3 CAP", "VA_SWR_CLK",
+			"VA DMIC0", "VA MIC BIAS3",
+			"VA DMIC1", "VA MIC BIAS3",
+			"VA DMIC2", "VA MIC BIAS1",
+			"VA DMIC3", "VA MIC BIAS1",
+			"VA DMIC4", "VA MIC BIAS4",
+			"VA DMIC5", "VA MIC BIAS4",
+			"VA SWR_ADC0", "VA_SWR_CLK",
+			"VA SWR_ADC1", "VA_SWR_CLK",
+			"VA SWR_ADC2", "VA_SWR_CLK",
+			"VA SWR_ADC3", "VA_SWR_CLK",
+			"VA SWR_MIC0", "VA_SWR_CLK",
+			"VA SWR_MIC1", "VA_SWR_CLK",
+			"VA SWR_MIC2", "VA_SWR_CLK",
+			"VA SWR_MIC3", "VA_SWR_CLK",
+			"VA SWR_MIC4", "VA_SWR_CLK",
+			"VA SWR_MIC5", "VA_SWR_CLK",
+			"VA SWR_MIC6", "VA_SWR_CLK",
+			"VA SWR_MIC7", "VA_SWR_CLK",
+			"VA SWR_ADC0", "ADC1_OUTPUT",
+			"VA SWR_ADC1", "ADC2_OUTPUT",
+			"VA SWR_ADC2", "ADC3_OUTPUT",
+			"VA SWR_ADC3", "ADC4_OUTPUT";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
@@ -134,6 +183,47 @@
 			link-name = "MultiMedia3";
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+			cpu {
+				sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+			};
+			codec {
+				sound-dai = <&alioth_wcd938x 0>, <&alioth_swr1 0>,
+					    <&alioth_rxmacro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+			};
+			codec {
+				sound-dai = <&alioth_wcd938x 1>, <&alioth_swr2 0>,
+					    <&alioth_txmacro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
+		va-dai-link {
+			link-name = "VA Capture";
+			cpu {
+				sound-dai = <&q6afedai VA_CODEC_DMA_TX_0>;
+			};
+			codec {
+				sound-dai = <&alioth_vamacro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
 			};
 		};
 	};
