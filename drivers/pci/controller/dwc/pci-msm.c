@@ -4242,7 +4242,6 @@ static int msm_pcie_get_resources(struct msm_pcie_dev_t *dev,
 					struct platform_device *pdev)
 {
 	int i, ret = 0;
-	struct resource *res;
 	struct msm_pcie_irq_info_t *irq_info;
 
 	PCIE_DBG(dev, "PCIe: RC%d: entry\n", dev->rc_idx);
@@ -4267,13 +4266,21 @@ static int msm_pcie_get_resources(struct msm_pcie_dev_t *dev,
 	for (i = 0; i < MSM_PCIE_MAX_IRQ; i++) {
 		irq_info = &dev->irq[i];
 
-		res = platform_get_resource_byname(pdev, IORESOURCE_IRQ,
-							   irq_info->name);
-		if (!res) {
+		/*
+		 * alioth 6.1: of_device_alloc() no longer populates IORESOURCE_IRQ
+		 * resources (4.19 did), so platform_get_resource_byname() always
+		 * returned NULL here.  platform_get_irq_byname_optional() asks
+		 * of_irq_get_byname() first, which is how DT interrupts are
+		 * resolved on 6.1; missing IRQs stay optional (num = 0).
+		 */
+		ret = platform_get_irq_byname_optional(pdev, irq_info->name);
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		if (ret < 0) {
 			PCIE_DBG(dev, "PCIe: RC%d: can't find IRQ # for %s.\n",
 				dev->rc_idx, irq_info->name);
 		} else {
-			irq_info->num = res->start;
+			irq_info->num = ret;
 			PCIE_DBG(dev, "IRQ # for %s is %d.\n", irq_info->name,
 					irq_info->num);
 		}
