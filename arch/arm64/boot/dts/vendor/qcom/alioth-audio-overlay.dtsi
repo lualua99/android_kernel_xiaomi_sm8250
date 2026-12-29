@@ -106,16 +106,19 @@
  * &soc (which is a simple-bus) does, and qcom_snd_parse_of() needs a model and
  * dai-link children (sound/soc/qcom/common.c:23-70).
  *
- * Only the front-end links are added for now: they bind to q6asmdai once
- * ADSP/APR are up and need no codec.  The codec/macro/SWR/LPI-pinctrl nodes
- * are added in the block below; the BE links and audio-routing only use
- * widgets that exist in those 6.1 drivers (no WSA/cs35l41 widgets here;
- * alioth drives its speakers with cs35l41, not WSA881x).
+ * The front-end links bind to q6asmdai; the back-end links bind to the
+ * WCD938x/SWR/VA codecs and to the two CS35L41 speaker amps on the tertiary
+ * TDM port (one BE link, TERTIARY_TDM_RX_0).  The cs35l41 nodes live in
+ * alioth-sm8250.dtsi (&qupv3_se3_i2c); its DAPM path is internal
+ * (AMP Playback -> ASPRX1 -> PCM Source(ASP) -> CLASS H -> Main AMP -> SPK),
+ * so no card-level audio-routing entries are needed for it.  No WSA881x.
  */
 &soc {
 	alioth_snd: sound {
 		compatible = "qcom,sm8250-sndcard";
 		model = "kona-alioth-snd-card";
+		pinctrl-names = "default";
+		pinctrl-0 = <&alioth_tert_tdm_active>;
 
 		audio-routing =
 			"AMIC1", "MIC BIAS1",
@@ -226,6 +229,26 @@
 				sound-dai = <&q6routing>;
 			};
 		};
+		/*
+		 * The two CS35L41 amps (alioth-sm8250.dtsi, sound-name-prefix
+		 * SPK/RCV) hang off the tertiary TDM bus.  The vendor card used
+		 * two TDM RX links with both amps in each; the working mainline
+		 * alioth board uses one TERTIARY_TDM_RX_0 link with both amps.
+		 * The machine driver must still set the TDM slots and the
+		 * per-codec channel map (spk -> slot 0, rcv -> slot 1).
+		 */
+		speaker-dai-link {
+			link-name = "Tertiary TDM Playback";
+			cpu {
+				sound-dai = <&q6afedai TERTIARY_TDM_RX_0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+			codec {
+				sound-dai = <&cs35l41_spk 0>, <&cs35l41_rcv 0>;
+			};
+		};
 	};
 };
 /*
@@ -236,13 +259,14 @@
  * They all defer until ADSP/APR register q6afecc (the clocks come from it);
  * the vendor equivalents under &q6core / &bolero are left untouched.
  *
- * WSA macro / swr0 / wsa881x are intentionally absent: alioth uses cs35l41
- * speaker amps (alioth-sm8250.dtsi) and the vendor card has
+ * WSA macro / swr0 / wsa881x are intentionally absent: alioth uses the two
+ * CS35L41 speaker amps in alioth-sm8250.dtsi and the vendor card has
  * qcom,wsa-max-devs = <0>.
  *
- * BE dai-links and audio-routing are deliberately not added yet (see
- * audits/audio-followup-20261228/README.md); the FE-only card stays
- * independent of this codec/macro graph.
+ * The BE dai-links live in alioth_snd above.  Note: the 6.1 sm8250 machine
+ * driver does not yet configure TDM backends (no snd_soc_dai_set_tdm_slot /
+ * set_channel_map, no codec BCLK); without that the speaker PCM is rejected
+ * by the ADSP with -EINVAL.  See audits/unresolved-20261229/README.md.
  */
 &soc {
 	#address-cells = <1>;
@@ -439,5 +463,82 @@
 		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
 		qcom,rx-device = <&alioth_wcd_rx>;
 		qcom,tx-device = <&alioth_wcd_tx>;
+	};
+};
+
+/*
+ * Fixed 3.7 V system rail used as the CS35L41 VP supply (same value as the
+ * mainline alioth board's vph-pwr-regulator).  The vendor DT had no VA/VP
+ * supplies at all; the 6.1 cs35l41 driver asks for both.
+ */
+&soc {
+	alioth_vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+	};
+};
+
+/*
+ * Tertiary TDM settings for the two CS35L41 amps.  q6afe-dai picks these up
+ * from a child node of &q6afedai (sound/soc/qcom/qdsp6/q6afe-dai.c:995-1045);
+ * the values are the vendor tdm_tert_rx group's
+ * (msm-audio-lpass.dtsi:613-635).  Without a child node the sync settings
+ * stay 0 and the ADSP TDM port will not start.
+ */
+&q6afedai {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	qtdm@38 {
+		reg = <TERTIARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <1>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+	};
+};
+
+/*
+ * TDM pins for the amps.  The vendor tert_tdm_* states live under &q6core
+ * (kona-pinctrl.dtsi:1770-1884), which has no 6.1 driver, so they are never
+ * applied.  sck/ws are gpio133/135; gpio134 (mi2s2_data0) is the amps' VI
+ * sense coming back, gpio137 (mi2s2_data1) is the audio to their ASP_SDIN.
+ * The node name is unique so it cannot merge with an upstream/board state.
+ */
+&tlmm {
+	alioth_tert_tdm_active: alioth-tert-tdm-state {
+		sck-pins {
+			pins = "gpio133";
+			function = "mi2s2_sck";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		din-pins {
+			pins = "gpio134";
+			function = "mi2s2_data0";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio135";
+			function = "mi2s2_ws";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		dout-pins {
+			pins = "gpio137";
+			function = "mi2s2_data1";
+			drive-strength = <8>;
+			bias-disable;
+		};
 	};
 };

@@ -264,6 +264,9 @@ static int q6tdm_hw_params(struct snd_pcm_substream *substream,
 	tdm->data_align_type = dai_data->priv[dai->id].data_align;
 	tdm->sync_src = dai_data->priv[dai->id].sync_src;
 	tdm->sync_mode = dai_data->priv[dai->id].sync_mode;
+	tdm->data_out_enable = dai_data->priv[dai->id].data_out_enable;
+	tdm->invert_sync = dai_data->priv[dai->id].invert_sync;
+	tdm->data_delay = dai_data->priv[dai->id].data_delay;
 
 	return 0;
 }
@@ -404,9 +407,30 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 		}
 		break;
 	case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
-		q6afe_tdm_port_prepare(dai_data->port[dai->id],
-					&dai_data->port_config[dai->id].tdm);
-		break;
+		{
+			struct q6afe_tdm_cfg *t = &dai_data->port_config[dai->id].tdm;
+
+			/*
+			 * The ADSP answers a bad TDM parameter with one undifferentiated
+			 * ADSP_EBADPARAM on AFE_PORT_CMD_SET_PARAM_V2, so the only way to
+			 * tell which field it disliked is to see what was sent. Enable
+			 * with: echo 'file q6afe-dai.c +p' > \
+			 *   /sys/kernel/debug/dynamic_debug/control
+			 */
+			dev_dbg(dai->dev,
+				"TDM port %d: %u ch, %u Hz, %u bit, fmt %u, sync mode %u src %u, %u slots of %u, mask 0x%x, data_out %u, invert_sync %u, delay %u, align %u, chmap %u %u %u %u %u %u %u %u\n",
+				dai->id, t->num_channels, t->sample_rate, t->bit_width,
+				t->data_format, t->sync_mode, t->sync_src,
+				t->nslots_per_frame, t->slot_width, t->slot_mask,
+				t->data_out_enable, t->invert_sync, t->data_delay,
+				t->data_align_type,
+				t->ch_mapping[0], t->ch_mapping[1], t->ch_mapping[2],
+				t->ch_mapping[3], t->ch_mapping[4], t->ch_mapping[5],
+				t->ch_mapping[6], t->ch_mapping[7]);
+
+			q6afe_tdm_port_prepare(dai_data->port[dai->id], t);
+			break;
+		}
 	case WSA_CODEC_DMA_RX_0 ... RX_CODEC_DMA_RX_7:
 		q6afe_cdc_dma_port_prepare(dai_data->port[dai->id],
 					   &dai_data->port_config[dai->id].dma_cfg);

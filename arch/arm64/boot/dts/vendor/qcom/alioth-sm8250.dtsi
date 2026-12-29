@@ -460,53 +460,59 @@ this file is for attribution only of alioth
 &qupv3_se3_i2c {
 	status = "ok";
 
-        /* Speaker */
-	cs35l41@40 {
+	/*
+	 * 6.1 upstream cs35l41 driver (sound/soc/codecs/cs35l41*.c).
+	 * The vendor 4.19 DT used vendor-only properties; the upstream
+	 * binding (Documentation/devicetree/bindings/sound/cirrus,cs35l41.yaml)
+	 * wants VA/VP supplies, cirrus,gpio2-* and cirrus,boost-type, and
+	 * sound-name-prefix replaces the vendor codec_conf prefixes
+	 * (techpack/audio/asoc/kona.c:247-260: 0040 = SPK, 0041 = RCV).
+	 * The machine driver still has to set the channel map (0040 -> slot 0,
+	 * 0041 -> slot 1, the vendor's cirrus,right-channel-amp) and the TDM
+	 * slots; see alioth-audio-overlay.dtsi and the 12-29 speaker report.
+	 */
+	cs35l41_spk: cs35l41@40 {
 		#sound-dai-cells = <1>;
 		compatible = "cirrus,cs35l41";
-		reset-gpios = <&tlmm 114 0>;
 		reg = <0x40>;
-		pinctrl-names = "cs35l41_irq_speaker";
+		VA-supply = <&S4A>;
+		VP-supply = <&alioth_vph_pwr>;
+		reset-gpios = <&tlmm 114 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
 		pinctrl-0 = <&cs35l41_int_speaker>;
 		interrupt-parent = <&tlmm>;
-		interrupts = <113 8>;
-		cirrus,temp-warn_threshold = <3>;
+		interrupts = <113 IRQ_TYPE_LEVEL_LOW>;
+		cirrus,boost-type = <0>;
 		cirrus,boost-peak-milliamp = <4000>;
 		cirrus,boost-ind-nanohenry = <1000>;
 		cirrus,boost-cap-microfarad = <15>;
 		cirrus,asp-sdout-hiz = <3>;
-		//cirrus,right-channel-amp;
-		sound-name-prefix = "RCV";
-		cirrus,gpio-config2 {
-			cirrus,gpio-src-select = <0x4>;
-			cirrus,gpio-output-enable;
-		};
-
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		sound-name-prefix = "SPK";
 	};
+
 	/* Receiver */
-	cs35l41@41 {
+	cs35l41_rcv: cs35l41@41 {
 		#sound-dai-cells = <1>;
 		compatible = "cirrus,cs35l41";
-		reset-gpios = <&tlmm 114 0>;
 		reg = <0x41>;
-		pinctrl-names = "cs35l41_irq_speaker_rcv";
+		VA-supply = <&S4A>;
+		VP-supply = <&alioth_vph_pwr>;
+		reset-gpios = <&tlmm 114 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
 		pinctrl-0 = <&cs35l41_int_speaker_rcv>;
 		interrupt-parent = <&tlmm>;
-		interrupts = <112 8>;
-		cirrus,temp-warn_threshold = <3>;
+		interrupts = <112 IRQ_TYPE_LEVEL_LOW>;
+		cirrus,boost-type = <0>;
 		cirrus,boost-peak-milliamp = <4000>;
 		cirrus,boost-ind-nanohenry = <1000>;
 		cirrus,boost-cap-microfarad = <15>;
-		cirrus,right-channel-amp;
 		cirrus,asp-sdout-hiz = <3>;
-		//sound-name-prefix = "RCV";
-		cirrus,gpio-config2 {
-			cirrus,gpio-src-select = <0x4>;
-			cirrus,gpio-output-enable;
-		};
-
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		sound-name-prefix = "RCV";
 	};
-
 };
 
 &qupv3_se11_i2c {
