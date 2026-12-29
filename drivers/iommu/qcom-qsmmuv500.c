@@ -72,6 +72,9 @@
 #define QSMMU_ID2_OAS			GENMASK(7, 4)
 #define QSMMU_ID2_IAS			GENMASK(3, 0)
 
+/* Global fault status (architected SMMU-500 GR0).  Read-only here. */
+#define QSMMU_GR0_sGFSR			0x48
+
 /* Global TLB maintenance */
 #define QSMMU_GR0_TLBIVMID		0x64
 #define QSMMU_GR0_TLBIALLNSNH		0x68
@@ -170,6 +173,9 @@
 #define QSMMU_CB_FSRRESTORE		0x5c
 #define QSMMU_CB_FSYNR0			0x68
 #define QSMMU_CB_FAR			0x60
+#define QSMMU_CB_RESUME			0x8
+#define QSMMU_FSR_SS			BIT(30)
+#define QSMMU_FSYNR0_WNR		BIT(4)
 
 #define QSMMU_CB_S1_TLBIASID		0x610
 #define QSMMU_CB_TLBSYNC		0x7f0
@@ -201,10 +207,12 @@ struct qsmmu_device;
 struct qsmmu_domain {
 	struct iommu_domain	domain;
 	struct qsmmu_device	*qs;
+	struct device		*dev;
 	struct io_pgtable_ops	*pgtbl_ops;
 	struct io_pgtable_cfg	pgtbl_cfg;
 	int			cbndx;
 	u16			asid;
+	bool			stall_on_fault;
 };
 
 #define QSMMU_MAX_ACTLR		16
@@ -231,6 +239,8 @@ struct qsmmu_device {
 
 	/* Context banks inherited from the firmware stream table */
 	DECLARE_BITMAP(cb_used, QSMMU_MAX_CBS);
+	/* Attached domain per context bank (for fault reporting) */
+	struct qsmmu_domain	*domains[QSMMU_MAX_CBS];
 	struct qsmmu_sid	sids[QSMMU_MAX_SIDS];
 	int			num_sids;
 
@@ -770,13 +780,18 @@ static void qsmmu_cb_program(struct qsmmu_domain *d, bool enable)
 		return;
 
 	/*
-	 * No stall-on-fault for these context banks: the GMU/GPU firmware
-	 * handles the abort itself, and kgsl explicitly asks for
-	 * FAULT_MODEL_NO_STALL.  HUPCF stays clear as well, matching the
-	 * vendor default for non-GPU context banks.
+	 * 4.19 parity: the GPU context banks (gfx3d_user/gfx3d_secure,
+	 * compatible qcom,smmu-kgsl-cb) run with stall-on-fault
+	 * (SCTLR.CFCFG=1, the 4.19 arm-smmu default when the client has no
+	 * qcom,iommu-faults property), while the GMU context banks asked
+	 * for FAULT_MODEL_NO_STALL (kgsl_gmu.c).  d->stall_on_fault is set
+	 * in qsmmu_attach_dev() from the client's DT compatible.  HUPCF
+	 * stays clear as in 4.19.
 	 */
 	sctlr = QSMMU_SCTLR_CFIE | QSMMU_SCTLR_CFRE | QSMMU_SCTLR_AFE |
 		QSMMU_SCTLR_TRE | QSMMU_SCTLR_S1_ASIDPNE | QSMMU_SCTLR_M;
+	if (d->stall_on_fault)
+		sctlr |= QSMMU_SCTLR_CFCFG;
 	CB_WR(qs, cb, QSMMU_CB_SCTLR, sctlr);
 	qsmmu_tlb_sync_cb(qs, cb);
 
@@ -922,6 +937,13 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 	fwid = fwspec->ids[0];
 	sid = FIELD_GET(QSMMU_SMR_ID, fwid);
 	mask = FIELD_GET(QSMMU_SMR_MASK, fwid);
+	d->dev = dev;
+	/*
+	 * 4.19: gfx3d_user/gfx3d_secure default to stall-on-fault; only the
+	 * GMU context banks asked for FAULT_MODEL_NO_STALL (kgsl_gmu.c).
+	 */
+	d->stall_on_fault = of_device_is_compatible(dev->of_node,
+						   "qcom,smmu-kgsl-cb");
 	dev_info(dev, "DIAG attach: sid=0x%x mask=0x%x", sid, mask);
 
 	/*
@@ -1045,6 +1067,9 @@ static int qsmmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 
 	dev_info(dev, "attached SID 0x%x mask 0x%x to CB%d (asid %u)\n",
 		 sid, mask, cb, d->asid);
+	mutex_lock(&qs->lock);
+	qs->domains[cb] = d;
+	mutex_unlock(&qs->lock);
 	/* Drop the vote as soon as the registers are programmed, like the
 	 * vendor driver does.  Keeping it held here meant gmu_disable_gdsc()
 	 * could never collapse CX on slumber and spun in its 5 s timeout
@@ -1078,6 +1103,7 @@ static void qsmmu_detach_dev(struct iommu_domain *domain, struct device *dev)
 		dev_warn(d->qs->dev, "detach: failed to enable vdd\n");
 	qsmmu_cb_program(d, false);
 	mutex_lock(&d->qs->lock);
+	d->qs->domains[d->cbndx] = NULL;
 	clear_bit(d->cbndx, d->qs->cb_used);
 	mutex_unlock(&d->qs->lock);
 	d->cbndx = -1;
@@ -1219,6 +1245,31 @@ struct iommu_domain *qsmmu_domain_alloc(unsigned int type)
 	return qsmmu_alloc_domain(type);
 }
 EXPORT_SYMBOL_GPL(qsmmu_domain_alloc);
+
+/**
+ * qsmmu_domain_cb_base() - architected CB register block of a domain
+ * @domain: domain returned by qsmmu_domain_alloc()
+ *
+ * Returns the virtual address of the context bank registers (SCTLR, TTBR0,
+ * FSR, FAR, ...) that qsmmuv500 assigned to this domain, or NULL when the
+ * domain is not attached.  kgsl uses it to set its per-context regbase so
+ * kgsl_iommu_fault_handler() can read the CB state in S1 mode (4.19 got the
+ * same information from DOMAIN_ATTR_CONTEXT_BANK).
+ */
+void __iomem *qsmmu_domain_cb_base(struct iommu_domain *domain)
+{
+	struct qsmmu_domain *d;
+
+	if (!domain || domain->ops != &qsmmu_domain_ops)
+		return NULL;
+
+	d = to_qsmmu_domain(domain);
+	if (d->cbndx < 0 || !d->qs)
+		return NULL;
+
+	return qsmmu_cb(d->qs, d->cbndx);
+}
+EXPORT_SYMBOL_GPL(qsmmu_domain_cb_base);
 
 static struct iommu_device *qsmmu_probe_device(struct device *dev)
 {
@@ -1649,15 +1700,90 @@ static int qsmmu_parse_actlr(struct qsmmu_device *qs)
 }
 
 /**
+ * qsmmu_report_cb_fault() - report a latched CB fault to the domain client
+ *
+ * 6.1 has no context-fault IRQ (4.19 used arm-smmu's per-CB interrupt).
+ * The kgsl dispatcher calls qsmmu_diag_stall() on its hang path, so that is
+ * where a latched CB FSR is turned into the same report_iommu_fault() call
+ * 4.19's arm_smmu_context_fault() made.  kgsl_iommu_fault_handler() then
+ * decides (per its pagefault policy) whether to set ADRENO_IOMMU_PAGE_FAULT
+ * and schedule the normal recovery.
+ */
+static void qsmmu_report_cb_fault(struct qsmmu_device *qs, int cb,
+				  struct qsmmu_domain *d)
+{
+	u32 fsr, fsynr0;
+	u64 far;
+	int flags, ret;
+
+	fsr = qsmmu_cb_read(qs, cb, QSMMU_CB_FSR);
+	if (!(fsr & QSMMU_FSR_FAULT))
+		return;
+
+	fsynr0 = qsmmu_cb_read(qs, cb, QSMMU_CB_FSYNR0);
+	far = readq_relaxed(qsmmu_cb(qs, cb) + QSMMU_CB_FAR);
+	flags = (fsynr0 & QSMMU_FSYNR0_WNR) ?
+		IOMMU_FAULT_WRITE : IOMMU_FAULT_READ;
+
+	dev_err_ratelimited(qs->dev,
+		"CB%d context fault: fsr=0x%08x fsynr0=0x%08x far=0x%016llx\n",
+		cb, fsr, fsynr0, far);
+
+	ret = report_iommu_fault(&d->domain, d->dev, far, flags);
+	if (ret == -EBUSY) {
+		/*
+		 * The client took ownership: it disabled CFIE and will clear
+		 * FSR and write RESUME from its recovery path, like 4.19's
+		 * arm-smmu did when the handler returned -EBUSY.
+		 */
+		return;
+	}
+
+	/*
+	 * Nobody took ownership (no handler, or the client only logged the
+	 * fault).  Clear the fault and terminate a stalled transaction so
+	 * the SMMU does not stay wedged; same sequence as the 4.19 handler.
+	 */
+	qsmmu_cb_write(qs, cb, QSMMU_CB_FSR, fsr);
+	wmb();
+	if (fsr & QSMMU_FSR_SS)
+		qsmmu_cb_write(qs, cb, QSMMU_CB_RESUME, 1);
+}
+
+static void qsmmu_report_faults(struct qsmmu_device *qs)
+{
+	struct qsmmu_domain *domains[QSMMU_MAX_CBS];
+	unsigned int i, n = qs->num_cb;
+
+	if (n > QSMMU_MAX_CBS)
+		n = QSMMU_MAX_CBS;
+
+	/*
+	 * Snapshot the attached domains under the lock; the report call may
+	 * take the client's mutexes, so it must not run under qs->lock.
+	 */
+	mutex_lock(&qs->lock);
+	for (i = 0; i < n; i++)
+		domains[i] = qs->domains[i];
+	mutex_unlock(&qs->lock);
+
+	for (i = 0; i < n; i++)
+		if (domains[i])
+			qsmmu_report_cb_fault(qs, i, domains[i]);
+}
+
+/**
  * qsmmu_diag_stall() - SMMU state dump for the render-stall path
  *
  * Called from dispatcher_do_fault() when RBBM_STATUS3 says
- * SMMU_STALLED_ON_FAULT but no pagefault was latched (sGFSR=0, no CB
- * FSR).  Prints the three TCU status registers 4.19 printed on
+ * SMMU_STALLED_ON_FAULT but no pagefault was latched.  Prints the three
+ * TCU status registers 4.19 printed on
  * "SMMUV2 may be deadlocked" (which TBUs are powered / acked the last
  * sync+invalidate / whether a TCU sync or invalidation is still in
  * progress), the full stream table, and the SCTLR/ACTLR/FSR of the
  * context banks in use.  CB5 is HYP-protected and is never touched.
+ * A latched CB fault is then reported through report_iommu_fault() so
+ * the kgsl fault handler (and its recovery) runs in S1 mode.
  */
 void qsmmu_diag_stall(void)
 {
@@ -1673,10 +1799,11 @@ void qsmmu_diag_stall(void)
 	}
 
 	dev_err(qs->dev,
-		"DIAG stall: tbu_pwr=0x%08x sync_inv_ack=0x%08x tcu_progress=0x%08x\n",
+		"DIAG stall: tbu_pwr=0x%08x sync_inv_ack=0x%08x tcu_progress=0x%08x sGFSR=0x%08x\n",
 		readl_relaxed(qsmmu_gr0(qs) + QSMMU_TBU_PWR_STATUS),
 		readl_relaxed(qsmmu_gr0(qs) + QSMMU_STATS_SYNC_INV_TBU_ACK),
-		readl_relaxed(qsmmu_gr0(qs) + QSMMU_MMU2QSS_SAFE_WAIT_CNTR));
+		readl_relaxed(qsmmu_gr0(qs) + QSMMU_MMU2QSS_SAFE_WAIT_CNTR),
+		qsmmu_gr0_read(qs, QSMMU_GR0_sGFSR));
 
 	for (i = 0; i < qs->num_smr; i++)
 		dev_err(qs->dev, "DIAG stall: SMR[%u]=0x%08x S2CR[%u]=0x%08x\n",
@@ -1693,6 +1820,8 @@ void qsmmu_diag_stall(void)
 			readl_relaxed(qsmmu_cb(qs, i) + QSMMU_CB_ACTLR),
 			readl_relaxed(qsmmu_cb(qs, i) + QSMMU_CB_FSR));
 	}
+
+	qsmmu_report_faults(qs);
 
 	qsmmu_power_put(qs);
 }

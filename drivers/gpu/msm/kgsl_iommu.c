@@ -61,6 +61,7 @@ static atomic_t alioth_iommu_map_seq = ATOMIC_INIT(0);
 #if IS_ENABLED(CONFIG_QCOM_QSMMUV500)
 /* qcom-qsmmuv500.c: platform_bus_type.iommu_ops belongs to apps_smmu */
 extern struct iommu_domain *qsmmu_domain_alloc(unsigned int type);
+extern void __iomem *qsmmu_domain_cb_base(struct iommu_domain *domain);
 #endif
 
 /*
@@ -973,9 +974,19 @@ static int kgsl_iommu_fault_handler(struct iommu_domain *domain,
 	 * 存在，含义见函数开头 stalled 的说明：无 stall model，一律按 stalled
 	 * 处理。注意 6.1 arm-smmu 收到 -EBUSY 后仍会清 FSR（arm-smmu.c:420），
 	 * 所以 GPU 侧必须自己停住，不能指望 SMMU 把事务挂住等重放。
+	 *
+	 * 6.1 opt bit 16 (qsmmuv500 S1): 没有 fault IRQ，fault 只能在 dispatcher
+	 * 的 hang 路径里由 qsmmu_diag_stall() -> report_iommu_fault() 发现；
+	 * 此时 GPU 已经 stall 在 fault 上（dispatcher 已消费掉 SOFT_FAULT）。
+	 * 如果还要求 GPUHALT policy 位，默认 policy=0 时 fault 会被记下但永远
+	 * 不会触发 reset，GPU 就卡死在已置位的 gpu_fault 上。因此 S1 模式下
+	 * 只要 handler 被调用就按 stalled 处理并接管恢复（policy 位仍决定是否
+	 * 提前把电源状态切到 AWARE）。
 	 */
-	if (!fault_ret_flag && test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE,
-		&adreno_dev->ft_pf_policy) && stalled) {
+	if (!fault_ret_flag && stalled &&
+	    (kgsl_iommu_external_smmu() ||
+	     test_bit(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE,
+		      &adreno_dev->ft_pf_policy))) {
 		uint32_t sctlr_val;
 
 		ret = -EBUSY;
@@ -1359,9 +1370,25 @@ static int _init_global_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 		if (ret)
 			goto done;
 	} else {
+		/*
+		 * opt bit 16: the fault handler registered above needs
+		 * ctx->regbase to read FSR/TTBR0/CONTEXTIDR and to disable
+		 * CFIE.  qsmmuv500 knows the CB it assigned; ask it for the
+		 * CB register block (4.19 got the same base from
+		 * DOMAIN_ATTR_CONTEXT_BANK).
+		 */
+#if IS_ENABLED(CONFIG_QCOM_QSMMUV500)
+		ctx->regbase = qsmmu_domain_cb_base(iommu_pt->domain);
+#else
+		ctx->regbase = NULL;
+#endif
 		dev_info(device->dev,
-			 "DIAG gpu iommu: qsmmuv500 owns CB, single global pt, name=%u\n",
-			 (unsigned int)pt->name);
+			 "DIAG gpu iommu: qsmmuv500 owns CB, single global pt, name=%u, fault regbase=%s\n",
+			 (unsigned int)pt->name,
+			 ctx->regbase ? "set" : "missing");
+		if (!ctx->regbase)
+			dev_warn(device->dev,
+				 "DIAG gpu iommu: qsmmuv500 returned no CB base; page faults will not be reported\n");
 	}
 
 done:
@@ -1660,9 +1687,14 @@ static int _setup_user_context(struct kgsl_mmu *mmu)
 	ctx->default_pt = mmu->defaultpagetable;
 
 	/*
-	 * opt bit 16: qsmmuv500 programmed SCTLR (M=1, CFIE/CFRE/AFE/TRE) when
-	 * it attached the domain; kgsl has no CB register window to touch.
+	 * opt bit 16: qsmmuv500 owns SCTLR for the context banks it programmed
+	 * (stall model per client, 4.19 parity); kgsl must not overwrite it.
+	 * ctx->regbase is now set for fault reporting, so check the mode, not
+	 * regbase, before writing SCTLR.
 	 */
+	if (kgsl_iommu_external_smmu())
+		return 0;
+
 	if (ctx->regbase == NULL)
 		return 0;
 
@@ -2217,10 +2249,12 @@ static int kgsl_iommu_set_pt(struct kgsl_mmu *mmu, struct kgsl_pagetable *pt)
 	if ((pt != mmu->defaultpagetable) && !kgsl_mmu_is_perprocess(mmu))
 		return 0;
 
-	/* opt bit 16: qsmmuv500 programmed TTBR0 at attach and it never
-	 * changes (single global pagetable); ctx->regbase is NULL here.
+	/* opt bit 16: qsmmuv500 owns TTBR0/CONTEXTIDR and programs them at
+	 * attach; there is a single global pagetable, so there is nothing to
+	 * switch.  ctx->regbase is set for fault reporting now, so test the
+	 * mode explicitly.
 	 */
-	if (ctx->regbase == NULL)
+	if (kgsl_iommu_external_smmu() || ctx->regbase == NULL)
 		return 0;
 
 	kgsl_iommu_enable_clk(mmu);
@@ -2280,6 +2314,13 @@ static int kgsl_iommu_set_pf_policy(struct kgsl_mmu *mmu,
 	if ((adreno_dev->ft_pf_policy &
 		BIT(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE)) ==
 		(pf_policy & BIT(KGSL_FT_PAGEFAULT_GPUHALT_ENABLE)))
+		return 0;
+
+	/*
+	 * opt bit 16: SCTLR is owned by qsmmuv500, which programs the stall
+	 * model per context bank; do not rewrite CFCFG/HUPCF from here.
+	 */
+	if (kgsl_iommu_external_smmu())
 		return 0;
 
 	/* If not attached, policy will be updated during the next attach */
