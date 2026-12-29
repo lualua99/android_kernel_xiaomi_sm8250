@@ -12,6 +12,7 @@
 #include <linux/firmware.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/kobject.h>
 #include <linux/module.h>
 #include <linux/of_address.h>
 #include <linux/of_device.h>
@@ -21,9 +22,13 @@
 #include <linux/qcom_scm.h>
 #include <linux/regulator/consumer.h>
 #include <linux/remoteproc.h>
+#include <linux/slab.h>
 #include <linux/soc/qcom/mdt_loader.h>
+#include <linux/string.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/soc/qcom/smem_state.h>
+#include <linux/sysfs.h>
+#include <linux/workqueue.h>
 #include <soc/qcom/alioth_pas_legacy.h>
 
 #include "qcom_common.h"
@@ -47,6 +52,23 @@ struct adsp_data {
 	const char *ssr_name;
 	const char *sysmon_name;
 	int ssctl_id;
+};
+
+/*
+ * alioth: /sys/kernel/boot_adsp and /sys/kernel/boot_cdsp, the ends the
+ * Android init and the audio/compute HALs use instead of the vendor
+ * adsp-loader/cdsp-loader modules (which cannot load here: 4.19 vermagic).
+ * Same contract as /sys/kernel/boot_slpi in drivers/sensors/sensors_ssc.c:
+ * write 1 to boot to bring the rproc up, 0 to shut it down, and 1 to ssr
+ * to restart it.  Writes never fail because the rproc is already up; the
+ * actual boot/restart runs from a work item so a 60 s firmware fallback
+ * cannot block init.
+ */
+struct alioth_boot_kobj {
+	struct kobject kobj;
+	struct rproc *rproc;
+	struct work_struct boot_work;
+	struct work_struct ssr_work;
 };
 
 struct qcom_adsp {
@@ -93,6 +115,9 @@ struct qcom_adsp {
 	 * SCM interface instead.  See alioth_pas_legacy.c.
 	 */
 	bool legacy_pas;
+
+	/* /sys/kernel/boot_adsp or boot_cdsp, NULL when not applicable */
+	struct alioth_boot_kobj *boot_kobj;
 };
 
 void adsp_segment_dump(struct rproc *rproc, struct rproc_dump_segment *segment,
@@ -527,12 +552,174 @@ static int adsp_alloc_memory_region(struct qcom_adsp *adsp)
 	return 0;
 }
 
+static void alioth_boot_work(struct work_struct *work)
+{
+	struct alioth_boot_kobj *b = container_of(work, struct alioth_boot_kobj,
+						  boot_work);
+	int ret;
+
+	/*
+	 * The vendor adsp-loader/cdsp-loader only pull the subsystem when it
+	 * is down.  Calling rproc_boot() on an already running rproc would
+	 * only raise rproc->power and turn a later boot=0 / ssr shutdown into
+	 * a no-op, so skip it the way the vendor loaders skip a loaded image.
+	 */
+	if (b->rproc->state == RPROC_RUNNING ||
+	    b->rproc->state == RPROC_ATTACHED)
+		return;
+
+	ret = rproc_boot(b->rproc);
+	if (ret)
+		dev_err(&b->rproc->dev, "alioth: %s boot failed: %d\n",
+			kobject_name(&b->kobj), ret);
+}
+
+static void alioth_ssr_work(struct work_struct *work)
+{
+	struct alioth_boot_kobj *b = container_of(work, struct alioth_boot_kobj,
+						  ssr_work);
+	int ret;
+
+	ret = rproc_shutdown(b->rproc);
+	if (ret)
+		dev_err(&b->rproc->dev, "alioth: %s shutdown failed: %d\n",
+			kobject_name(&b->kobj), ret);
+
+	ret = rproc_boot(b->rproc);
+	if (ret)
+		dev_err(&b->rproc->dev, "alioth: %s restart failed: %d\n",
+			kobject_name(&b->kobj), ret);
+}
+
+static ssize_t alioth_boot_store(struct kobject *kobj,
+				 struct kobj_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct alioth_boot_kobj *b = container_of(kobj, struct alioth_boot_kobj,
+						  kobj);
+	int boot;
+
+	if (kstrtoint(buf, 10, &boot) < 0)
+		return -EINVAL;
+
+	if (boot == 1)
+		schedule_work(&b->boot_work);
+	else if (boot == 0)
+		rproc_shutdown(b->rproc);
+
+	return count;
+}
+
+static ssize_t alioth_ssr_store(struct kobject *kobj,
+				struct kobj_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct alioth_boot_kobj *b = container_of(kobj, struct alioth_boot_kobj,
+						  kobj);
+	int ssr;
+
+	if (kstrtoint(buf, 10, &ssr) < 0)
+		return -EINVAL;
+
+	if (ssr != 1)
+		return -EINVAL;
+
+	schedule_work(&b->ssr_work);
+
+	return count;
+}
+
+static struct kobj_attribute alioth_boot_attr =
+	__ATTR(boot, 0220, NULL, alioth_boot_store);
+static struct kobj_attribute alioth_ssr_attr =
+	__ATTR(ssr, 0220, NULL, alioth_ssr_store);
+
+static struct attribute *alioth_boot_attrs[] = {
+	&alioth_boot_attr.attr,
+	&alioth_ssr_attr.attr,
+	NULL,
+};
+
+static const struct attribute_group alioth_boot_group = {
+	.attrs = alioth_boot_attrs,
+};
+
+static void alioth_boot_kobj_release(struct kobject *kobj)
+{
+	kfree(container_of(kobj, struct alioth_boot_kobj, kobj));
+}
+
+static const struct kobj_type alioth_boot_ktype = {
+	.release = alioth_boot_kobj_release,
+	.sysfs_ops = &kobj_sysfs_ops,
+};
+
+static int alioth_boot_sysfs_add(struct qcom_adsp *adsp, const char *name)
+{
+	struct alioth_boot_kobj *b;
+	int ret;
+
+	b = kzalloc(sizeof(*b), GFP_KERNEL);
+	if (!b)
+		return -ENOMEM;
+
+	b->rproc = adsp->rproc;
+	INIT_WORK(&b->boot_work, alioth_boot_work);
+	INIT_WORK(&b->ssr_work, alioth_ssr_work);
+
+	ret = kobject_init_and_add(&b->kobj, &alioth_boot_ktype, kernel_kobj,
+				   "%s", name);
+	if (ret) {
+		kobject_put(&b->kobj);
+		return ret;
+	}
+
+	ret = sysfs_create_group(&b->kobj, &alioth_boot_group);
+	if (ret) {
+		kobject_del(&b->kobj);
+		kobject_put(&b->kobj);
+		return ret;
+	}
+
+	adsp->boot_kobj = b;
+
+	return 0;
+}
+
+static void alioth_boot_sysfs_del(struct qcom_adsp *adsp)
+{
+	struct alioth_boot_kobj *b = adsp->boot_kobj;
+
+	if (!b)
+		return;
+
+	adsp->boot_kobj = NULL;
+	sysfs_remove_group(&b->kobj, &alioth_boot_group);
+	cancel_work_sync(&b->boot_work);
+	cancel_work_sync(&b->ssr_work);
+	kobject_del(&b->kobj);
+	kobject_put(&b->kobj);
+}
+
+static const char *alioth_boot_sysfs_name(const struct adsp_data *desc)
+{
+	if (!desc->sysmon_name)
+		return NULL;
+	if (!strcmp(desc->sysmon_name, "adsp"))
+		return "boot_adsp";
+	if (!strcmp(desc->sysmon_name, "cdsp"))
+		return "boot_cdsp";
+
+	return NULL;
+}
+
 static int adsp_probe(struct platform_device *pdev)
 {
 	const struct adsp_data *desc;
 	struct qcom_adsp *adsp;
 	struct rproc *rproc;
 	const char *fw_name;
+	const char *boot_name;
 	const struct rproc_ops *ops = &adsp_ops;
 	bool legacy_pas = false;
 	int ret;
@@ -638,6 +825,15 @@ static int adsp_probe(struct platform_device *pdev)
 	if (ret)
 		goto detach_proxy_pds;
 
+	boot_name = alioth_boot_sysfs_name(desc);
+	if (boot_name) {
+		ret = alioth_boot_sysfs_add(adsp, boot_name);
+		if (ret)
+			dev_warn(&pdev->dev,
+				 "failed to create /sys/kernel/%s: %d\n",
+				 boot_name, ret);
+	}
+
 	return 0;
 
 detach_proxy_pds:
@@ -653,6 +849,7 @@ static int adsp_remove(struct platform_device *pdev)
 {
 	struct qcom_adsp *adsp = platform_get_drvdata(pdev);
 
+	alioth_boot_sysfs_del(adsp);
 	rproc_del(adsp->rproc);
 
 	qcom_q6v5_deinit(&adsp->q6v5);
