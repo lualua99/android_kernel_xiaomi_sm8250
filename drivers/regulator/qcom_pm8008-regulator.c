@@ -568,7 +568,8 @@ static unsigned int pm8008_regulator_get_mode(struct regulator_dev *rdev)
 			LDO_STATUS1_REG(pm8008_reg->base), &reg, 1);
 	if (rc < 0) {
 		pm8008_err(pm8008_reg, "failed to get mode rc=%d\n", rc);
-		return rc;
+		/* unsigned return: do not leak a negative errno as a mode */
+		return REGULATOR_MODE_INVALID;
 	}
 
 	return ((reg & MODE_STATE_MASK) == MODE_STATE_NPM)
@@ -886,8 +887,10 @@ static int pm8008_parse_regulator(struct regmap *regmap, struct device *dev)
 	/* parse each subnode and register regulator for regulator child */
 	for_each_available_child_of_node(dev->of_node, child) {
 		pm8008_reg = devm_kzalloc(dev, sizeof(*pm8008_reg), GFP_KERNEL);
-		if (!pm8008_reg)
+		if (!pm8008_reg) {
+			of_node_put(child);
 			return -ENOMEM;
+		}
 
 		pm8008_reg->regmap = regmap;
 		pm8008_reg->of_node = child;
@@ -903,6 +906,7 @@ static int pm8008_parse_regulator(struct regmap *regmap, struct device *dev)
 		if (rc < 0) {
 			pr_err("failed to register regulator %s rc=%d\n",
 					name, rc);
+			of_node_put(child);
 			return rc;
 		}
 	}
@@ -1093,7 +1097,8 @@ static struct platform_driver pm8008_regulator_driver = {
 	},
 	.probe		= pm8008_regulator_probe,
 };
-module_platform_driver(pm8008_regulator_driver);
+/* Kconfig is bool; builtin_platform_driver avoids a second module_init() */
+builtin_platform_driver(pm8008_regulator_driver);
 
 static const struct of_device_id pm8008_chip_match_table[] = {
 	{
@@ -1111,7 +1116,7 @@ static struct platform_driver pm8008_chip_driver = {
 	.probe		= pm8008_chip_probe,
 	.remove		= pm8008_chip_remove,
 };
-module_platform_driver(pm8008_chip_driver);
+builtin_platform_driver(pm8008_chip_driver);
 
 MODULE_DESCRIPTION("QPNP PM8008 PMIC Regulator Driver");
 MODULE_LICENSE("GPL v2");

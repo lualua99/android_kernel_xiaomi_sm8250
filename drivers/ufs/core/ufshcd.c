@@ -1763,8 +1763,18 @@ static void ufshcd_exit_clk_scaling(struct ufs_hba *hba)
 		return;
 
 	ufshcd_remove_clk_scaling_sysfs(hba);
-	destroy_workqueue(hba->clk_scaling.workq);
+	/*
+	 * alioth 6.1: remove devfreq before destroying the workqueue.  The
+	 * devfreq monitor (devfreq_wq) can call ufshcd_devfreq_target() ->
+	 * queue_work(hba->clk_scaling.workq) at any time; destroying the
+	 * workqueue first leaves it with a dangling pointer and unbind
+	 * oopses in __queue_work (seen in the VM ufs-test stress log).
+	 * devfreq_remove_device() sends DEVFREQ_GOV_STOP, whose
+	 * devfreq_monitor_stop() does cancel_delayed_work_sync(), so no
+	 * monitor is running once it returns.
+	 */
 	ufshcd_devfreq_remove(hba);
+	destroy_workqueue(hba->clk_scaling.workq);
 	hba->clk_scaling.is_initialized = false;
 }
 
