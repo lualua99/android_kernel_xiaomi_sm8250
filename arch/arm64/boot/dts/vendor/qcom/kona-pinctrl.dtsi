@@ -1,20 +1,16 @@
 &soc {
-	tlmm: pinctrl@f100000 {
+	tlmm: pinctrl@f000000 {
 		compatible = "qcom,sm8250-pinctrl", "qcom,kona-pinctrl";
 		/*
-		 * Upstream pinctrl-sm8250 takes three named tiles, not the vendor's
-		 * single 16 MiB region (2026-12-02 `adfdad252` did this and the board
-		 * vanished at ~0.7 s with no dump; `0825ca6a8` reverted it).  That was
-		 * before the built-in DT, the SPMI/PDC work and the panel's optional
-		 * reset path; the 12-27 QEMU boot of this layout (see status 7) no
-		 * longer shows an early crash, so re-try it as its own device A/B.
-		 * If the board still disappears at 0.7 s, keep the 0825ca6a8 note in
-		 * mind: it is a TLMM/early-boot interaction, not a DT typo.
+		 * Left as the vendor DTB declares it: one 16 MiB region.  The 6.1
+		 * pinctrl-sm8250 wants three named tiles ("west"/"south"/"north"),
+		 * so its probe fails with "invalid resource" and no GPIO consumer
+		 * can get a line - but switching the node to the upstream tile
+		 * layout made the kernel vanish at ~0.7 s on this board (no dump,
+		 * no panic), so the panel driver is instead built to work without
+		 * its reset GPIO for now.  Revisit together with the SPMI/PDC work.
 		 */
-		reg = <0x0f100000 0x300000>,
-		      <0x0f500000 0x300000>,
-		      <0x0f900000 0x300000>;
-		reg-names = "west", "south", "north";
+		reg = <0x0F000000 0x1000000>;
 		interrupts = <GIC_SPI 208 IRQ_TYPE_LEVEL_HIGH>;
 		gpio-controller;
 		#gpio-cells = <2>;
